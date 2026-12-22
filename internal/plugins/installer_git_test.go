@@ -109,3 +109,20 @@ func TestInstallerGitCloneAndLSRemoteLocalRepo(t *testing.T) {
 		t.Fatalf("cloned SHA commit = %q, want %q", shaCommit, head)
 	}
 }
+
+func TestFetchPluginSourceDirRejectsUNCAndDeviceLocalPaths(t *testing.T) {
+	mgr := NewManager(t.TempDir(), nil)
+	badPaths := []string{
+		`\\192.0.2.1\share`,
+		`//192.0.2.1/share`,
+		`\\?\C:\Windows`,
+		`\\.\pipe\demo`,
+		`\??\C:\Windows`,
+		`file://192.0.2.1/share`,
+	}
+	for _, raw := range badPaths {
+		if _, _, err := mgr.fetchPluginSourceDir(context.Background(), "local", raw, "", "", t.TempDir()); err == nil {
+			t.Errorf("fetchPluginSourceDir(local, %q) succeeded, want error", raw)
+		}
+	}
+}

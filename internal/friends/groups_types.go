@@ -1,10 +1,9 @@
 package friends
 
 import (
-	"path/filepath"
 	"strings"
-	"unicode"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -123,29 +122,7 @@ type IncomingMessageEvent struct {
 
 // SanitizeFileName strips path separators and unsafe characters from untrusted remote filenames.
 func SanitizeFileName(raw string) string {
-	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
-	base = strings.TrimSpace(base)
-	if base == "" || base == "." || base == ".." {
-		return "file.bin"
-	}
-	var b strings.Builder
-	count := 0
-	for _, r := range base {
-		if r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' || unicode.IsControl(r) {
-			b.WriteByte('_')
-		} else {
-			b.WriteRune(r)
-		}
-		count++
-		if count >= 96 {
-			break
-		}
-	}
-	out := strings.Trim(strings.TrimSpace(b.String()), ".")
-	if out == "" {
-		return "file.bin"
-	}
-	return out
+	return procutil.SanitizeFileName(raw, "file.bin", 96)
 }
 
 // ParseGroupMentions extracts matching @owner/cat or unique @cat targets from message text.

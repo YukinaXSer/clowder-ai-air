@@ -201,8 +201,7 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("visual directory unavailable"))
 		return
 	}
-	target := filepath.Join(dir, name)
-	resolved, err := resolveWithinRoot(target, dir)
+	resolved, err := procutil.ResolveWithinRoot(dir, name, procutil.ResolveRootOptions{RequireExisting: true})
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, http.StatusNotFound, errors.New("visual not found"))
@@ -393,6 +392,9 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 		if statErr != nil {
 			return "", "", statErr
 		}
+		if procutil.IsUNCOrDevicePath(candEval) {
+			return "", "", os.ErrPermission
+		}
 		return candEval, matchRootForPath(candEval, ownRoots), nil
 	}
 
@@ -403,6 +405,10 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 		joined := filepath.Join(root, trimmed)
 		candEval, rErr := procutil.EvalPath(joined)
 		if rErr == nil {
+			if procutil.IsUNCOrDevicePath(candEval) {
+				lastPermErr = os.ErrPermission
+				continue
+			}
 			return candEval, matchRootForPath(candEval, ownRoots), nil
 		}
 		if errors.Is(rErr, os.ErrPermission) {
@@ -446,10 +452,10 @@ func writeOpenFileError(w http.ResponseWriter, cleanPath string, err error) {
 }
 
 func isSafeVisualFilename(name string) bool {
-	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
+	if strings.HasPrefix(name, ".") {
 		return false
 	}
-	if strings.ContainsAny(name, `/\`) {
+	if err := procutil.ValidateFSSegment(name); err != nil {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
@@ -480,15 +486,42 @@ func resolveWithinRoot(candidate, root string) (string, error) {
 		}
 		return "", err
 	}
+	if procutil.IsUNCOrDevicePath(rootEval) {
+		return "", os.ErrPermission
+	}
 	candAbs, err := filepath.Abs(candidate)
 	if err != nil {
 		return "", err
+	}
+	if procutil.IsUNCOrDevicePath(candAbs) {
+		return "", os.ErrPermission
+	}
+	if procutil.SamePath(candAbs, rootAbs) || procutil.SamePath(candAbs, rootEval) {
+		return rootEval, nil
+	}
+	for _, base := range []string{rootAbs, rootEval} {
+		if procutil.HasPathPrefix(candAbs, base) {
+			if rel, rErr := filepath.Rel(base, candAbs); rErr == nil && rel != "" && rel != "." &&
+				rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				res, wErr := procutil.ResolveWithinRoot(rootEval, rel, procutil.ResolveRootOptions{
+					RequireExisting: true,
+					AllowOSSegments: true,
+				})
+				if wErr != nil {
+					if errors.Is(wErr, procutil.ErrPathOutsideRoot) || errors.Is(wErr, procutil.ErrPathUNCOrDevice) {
+						return "", os.ErrPermission
+					}
+					return "", wErr
+				}
+				return res, nil
+			}
+		}
 	}
 	candEval, err := procutil.EvalPath(candAbs)
 	if err != nil {
 		return "", err
 	}
-	if !isPathWithin(candEval, rootEval) {
+	if procutil.IsUNCOrDevicePath(candEval) || !isPathWithin(candEval, rootEval) {
 		return "", os.ErrPermission
 	}
 	return candEval, nil

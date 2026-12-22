@@ -497,9 +497,15 @@ func buildMCPViews(lib *Library) []MCPServer {
 func buildProjectViews(lib *Library) []ProjectView {
 	projects := make([]ProjectView, 0, len(lib.Projects))
 	for _, p := range lib.Projects {
-		fi, serr := os.Stat(p.Dir)
-		exists := serr == nil && fi.IsDir()
-		_, inGit := gitOf(p.Dir)
+		exists := false
+		inGit := false
+		if !procutil.IsUNCOrDevicePath(p.Dir) {
+			fi, serr := libraryPathStat(p.Dir)
+			exists = serr == nil && fi.IsDir()
+			if exists {
+				_, inGit = gitOf(p.Dir)
+			}
+		}
 		instr := p.Instr
 		truncated := false
 		if v, ok := store.ClipBytes(instr, store.MaxContentBytes); ok {

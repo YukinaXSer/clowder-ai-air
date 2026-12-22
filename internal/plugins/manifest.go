@@ -474,23 +474,17 @@ func resolveAssetFile(pluginDir, rel string, allowAssetsFallback bool) (string, 
 		candidates = []string{path.Join("assets", cleaned), cleaned}
 	}
 	for _, cand := range candidates {
-		target := filepath.Join(absRoot, filepath.FromSlash(cand))
-		absTarget, err := filepath.Abs(target)
-		if err != nil || !procutil.HasPathPrefix(absTarget, absRoot) {
-			return "", errors.New("asset path escapes plugin directory")
-		}
-		if st, err := os.Stat(absTarget); err == nil && !st.IsDir() {
-			realRoot, err := procutil.EvalPath(absRoot)
-			if err != nil {
-				return "", err
+		realTarget, err := procutil.ResolveWithinRoot(absRoot, cand, procutil.ResolveRootOptions{RequireExisting: true})
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
-			realTarget, err := procutil.EvalPath(absTarget)
-			if err != nil {
-				return "", err
-			}
-			if !procutil.HasPathPrefix(realTarget, realRoot) {
+			if errors.Is(err, procutil.ErrPathOutsideRoot) {
 				return "", errors.New("asset symlink escapes plugin directory")
 			}
+			return "", errors.New("asset path escapes plugin directory")
+		}
+		if st, err := os.Stat(realTarget); err == nil && !st.IsDir() {
 			return realTarget, nil
 		}
 	}

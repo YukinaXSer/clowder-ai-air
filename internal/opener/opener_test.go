@@ -208,3 +208,25 @@ func TestPOSIXCommands(t *testing.T) {
 		t.Errorf("unexpected D-Bus arguments: %q", args)
 	}
 }
+
+func TestOpenerRejectsUNCAndDevicePathsBeforeStat(t *testing.T) {
+	badPaths := []string{
+		`\\192.0.2.1\share\doc.txt`,
+		`//192.0.2.1/share/doc.txt`,
+		`\\?\C:\Windows\win.ini`,
+		`\\.\pipe\demo`,
+		`\??\C:\Windows\win.ini`,
+		`file://192.0.2.1/share/doc.txt`,
+	}
+	for _, raw := range badPaths {
+		if _, err := ValidateDefaultOpenPath(raw); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("ValidateDefaultOpenPath(%q) err = %v, want os.ErrPermission", raw, err)
+		}
+		if err := RevealPath(raw); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("RevealPath(%q) err = %v, want os.ErrPermission", raw, err)
+		}
+		if err := OpenFile(raw); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("OpenFile(%q) err = %v, want os.ErrPermission", raw, err)
+		}
+	}
+}

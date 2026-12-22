@@ -337,13 +337,22 @@ func isBlockedPathForType(path string, isDir bool) bool {
 }
 
 func existingPath(absPath string) (string, bool, error) {
-	if strings.ContainsRune(absPath, 0) || !filepath.IsAbs(absPath) {
+	if strings.ContainsRune(absPath, 0) {
+		return "", false, errors.New("expected an absolute path without NUL")
+	}
+	if procutil.IsUNCOrDevicePath(absPath) {
+		return "", false, fmt.Errorf("%w: %w", procutil.ErrPathUNCOrDevice, os.ErrPermission)
+	}
+	if !filepath.IsAbs(absPath) {
 		return "", false, errors.New("expected an absolute path without NUL")
 	}
 	if HasNTFSADS(absPath) {
 		return "", false, fmt.Errorf("cannot access alternate data stream path: %w", os.ErrPermission)
 	}
 	clean := filepath.Clean(absPath)
+	if procutil.IsUNCOrDevicePath(clean) {
+		return "", false, fmt.Errorf("%w: %w", procutil.ErrPathUNCOrDevice, os.ErrPermission)
+	}
 	info, err := os.Stat(clean)
 	if err != nil {
 		return "", false, err
@@ -364,6 +373,9 @@ func ValidateDefaultOpenPath(absPath string) (string, error) {
 	realPath, err := procutil.EvalPath(clean)
 	if err != nil {
 		return "", err
+	}
+	if procutil.IsUNCOrDevicePath(realPath) {
+		return "", fmt.Errorf("%w: %w", procutil.ErrPathUNCOrDevice, os.ErrPermission)
 	}
 	realInfo, err := os.Stat(realPath)
 	if err != nil {

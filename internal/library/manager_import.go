@@ -2,6 +2,7 @@ package library
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,7 +82,19 @@ func (m *Manager) ImportFromMagpie(sourceDir string, dryRun, takeover bool) (Imp
 	if strings.TrimSpace(sourceDir) == "" {
 		sourceDir = m.magpieDir
 	} else {
-		sourceDir = filepath.Clean(expandHome(sourceDir, m.homeDir))
+		res, err := procutil.ValidateLocalDir(sourceDir, procutil.LocalDirOptions{
+			ExpandHome:    true,
+			HomeDir:       m.homeDir,
+			AllowRelative: true,
+			Stat:          libraryPathStat,
+		})
+		if err != nil {
+			if errors.Is(err, procutil.ErrPathUNCOrDevice) {
+				return ImportMagpieResult{}, fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", strings.TrimSpace(sourceDir))
+			}
+			return ImportMagpieResult{}, fmt.Errorf("invalid Magpie source directory %s: %w", strings.TrimSpace(sourceDir), err)
+		}
+		sourceDir = res.Path
 	}
 
 	raw, err := os.ReadFile(filepath.Join(sourceDir, "library.json"))
@@ -159,13 +172,20 @@ func previewMagpieImport(
 		MCPImported:      len(src.MCP),
 		ProjectsImported: len(src.Projects),
 	}
+	skillsRoot := filepath.Join(magpieLibDir, "skills")
 	for _, sk := range src.Skills {
-		skSrc := filepath.Join(magpieLibDir, "skills", sk.Name)
-		if fi, serr := os.Stat(skSrc); serr == nil && fi.IsDir() {
-			res.SkillsImported++
-		} else {
-			res.Skipped = append(res.Skipped, "skill:"+sk.Name+" (missing folder)")
+		if err := validateSkillName(sk.Name); err != nil {
+			res.Skipped = append(res.Skipped, "skill:"+sk.Name+" (invalid name)")
+			continue
 		}
+		skSrc, rErr := procutil.ResolveWithinRoot(skillsRoot, sk.Name, procutil.ResolveRootOptions{RequireExisting: true})
+		if rErr == nil {
+			if fi, serr := os.Stat(skSrc); serr == nil && fi.IsDir() {
+				res.SkillsImported++
+				continue
+			}
+		}
+		res.Skipped = append(res.Skipped, "skill:"+sk.Name+" (missing folder)")
 	}
 	return res
 }
@@ -182,6 +202,9 @@ func (m *Manager) importMagpieInstructions(
 	for _, s := range setsToImport {
 		var textPath string
 		if s.File != "" {
+			if procutil.IsUNCOrDevicePath(s.File) {
+				continue
+			}
 			textPath = s.File
 		} else if s.ID == "" || s.ID == DefaultSetID {
 			textPath = filepath.Join(magpieLibDir, "instructions.md")
@@ -264,8 +287,16 @@ func (m *Manager) importMagpieSkills(
 		existingSkills[sk.Name] = i
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	skillsRoot := filepath.Join(magpieLibDir, "skills")
 	for _, sk := range src.Skills {
-		skSrc := filepath.Join(magpieLibDir, "skills", sk.Name)
+		if err := validateSkillName(sk.Name); err != nil {
+			res.Skipped = append(res.Skipped, fmt.Sprintf("skill:%s (invalid name)", sk.Name))
+			continue
+		}
+		skSrc, rErr := procutil.ResolveWithinRoot(skillsRoot, sk.Name, procutil.ResolveRootOptions{RequireExisting: true})
+		if rErr != nil {
+			continue
+		}
 		fi, serr := os.Stat(skSrc)
 		if serr != nil || !fi.IsDir() {
 			continue
@@ -303,7 +334,7 @@ func (m *Manager) importMagpieSkills(
 
 func importMagpieProjects(lib *Library, src *magpieLibraryJSON, filterKnown func([]string) []string) {
 	for _, sp := range src.Projects {
-		if strings.TrimSpace(sp.Dir) == "" {
+		if strings.TrimSpace(sp.Dir) == "" || procutil.IsUNCOrDevicePath(sp.Dir) {
 			continue
 		}
 		p := findOrAddProject(lib, sp.Dir)

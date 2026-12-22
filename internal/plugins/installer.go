@@ -109,14 +109,23 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 func (m *Manager) fetchPluginSourceDir(ctx context.Context, srcType, src, subpath, ref, tmpDir string) (string, string, error) {
 	switch srcType {
 	case "local":
-		st, err := os.Stat(src)
+		res, err := procutil.ValidateLocalDir(src, procutil.LocalDirOptions{
+			ExpandHome:    true,
+			AllowRelative: true,
+		})
 		if err != nil {
-			return "", "", fmt.Errorf("本地插件路径不存在: %w", err)
+			switch {
+			case errors.Is(err, procutil.ErrPathUNCOrDevice):
+				return "", "", fmt.Errorf("不支持 UNC、设备或远端 file:// 插件源路径：%s", strings.TrimSpace(src))
+			case errors.Is(err, procutil.ErrPathNotDir):
+				return "", "", fmt.Errorf("本地插件路径必须是目录: %s", src)
+			case errors.Is(err, procutil.ErrPathIsRoot):
+				return "", "", fmt.Errorf("本地插件路径不能是文件系统或盘符根目录: %s", src)
+			default:
+				return "", "", fmt.Errorf("本地插件路径不存在: %w", err)
+			}
 		}
-		if !st.IsDir() {
-			return "", "", fmt.Errorf("本地插件路径必须是目录: %s", src)
-		}
-		return src, "", nil
+		return res.Path, "", nil
 	case "git":
 		if ps, ok := m.matchPluginSourceForURL(src); ok && ps.HasFetchHook() {
 			return m.fetchFromActivePluginSource(ctx, ps, src, subpath, ref, tmpDir)
@@ -218,9 +227,15 @@ func discoverPluginsInDir(rootDir, subpath string) ([]discoveredPlugin, error) {
 	}
 	if subpath != "" {
 		cleanSub := filepath.Clean(filepath.FromSlash(subpath))
-		target := filepath.Join(absRoot, cleanSub)
-		if !procutil.HasPathPrefix(target, absRoot) {
-			return nil, fmt.Errorf("subpath %q 越界", subpath)
+		target, rErr := procutil.ResolveWithinRoot(absRoot, cleanSub, procutil.ResolveRootOptions{
+			AllowRoot:       true,
+			RequireExisting: true,
+		})
+		if rErr != nil {
+			if errors.Is(rErr, procutil.ErrPathOutsideRoot) || errors.Is(rErr, procutil.ErrInvalidSegment) || errors.Is(rErr, procutil.ErrPathUNCOrDevice) {
+				return nil, fmt.Errorf("subpath %q 越界", subpath)
+			}
+			return nil, rErr
 		}
 		mf, err := ParseManifest(target)
 		if err != nil {
@@ -262,9 +277,14 @@ func discoverPluginsFromCollection(absRoot string) ([]discoveredPlugin, bool, er
 		if rel == "" || rel == "." {
 			continue
 		}
-		target := filepath.Join(absRoot, rel)
-		if !procutil.HasPathPrefix(target, absRoot) {
-			return nil, false, fmt.Errorf("合集路径 %q 越界", item.Path)
+		target, rErr := procutil.ResolveWithinRoot(absRoot, rel, procutil.ResolveRootOptions{
+			RequireExisting: true,
+		})
+		if rErr != nil {
+			if errors.Is(rErr, procutil.ErrPathOutsideRoot) || errors.Is(rErr, procutil.ErrInvalidSegment) || errors.Is(rErr, procutil.ErrPathUNCOrDevice) {
+				return nil, false, fmt.Errorf("合集路径 %q 越界", item.Path)
+			}
+			return nil, false, fmt.Errorf("合集插件 %q 无效: %w", item.Path, rErr)
 		}
 		mf, err := ParseManifest(target)
 		if err != nil {

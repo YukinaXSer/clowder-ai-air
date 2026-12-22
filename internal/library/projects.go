@@ -1,6 +1,7 @@
 package library
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,6 +125,9 @@ type gitRepoInfo struct {
 
 // gitOf walks up from dir looking for a .git directory or worktree .git file.
 func gitOf(dir string) (gitRepoInfo, bool) {
+	if strings.TrimSpace(dir) == "" || procutil.IsUNCOrDevicePath(dir) {
+		return gitRepoInfo{}, false
+	}
 	for cur := filepath.Clean(dir); ; {
 		g := filepath.Join(cur, ".git")
 		if fi, err := os.Stat(g); err == nil {
@@ -236,27 +240,27 @@ func writeProjectGitExclude(projectDir string, relPaths []string) error {
 }
 
 func insideProject(projectDir, target string) bool {
-	base := filepath.Clean(projectDir)
-	if realBase, err := procutil.EvalPath(base); err == nil {
-		base = realBase
-	}
-	abs := filepath.Clean(target)
-	// First verify lexical containment (case-insensitively on Windows).
-	if !procutil.HasPathPrefix(abs, base) && !procutil.HasPathPrefix(abs, projectDir) {
+	if strings.TrimSpace(projectDir) == "" || strings.TrimSpace(target) == "" ||
+		procutil.IsUNCOrDevicePath(projectDir) || procutil.IsUNCOrDevicePath(target) {
 		return false
 	}
-	// Resolve symlinks on the nearest existing ancestor directory (NOT the final leaf if the leaf itself is a managed symlink).
-	check := filepath.Dir(abs)
-	for {
-		if realCheck, err := procutil.EvalPath(check); err == nil {
-			return procutil.HasPathPrefix(realCheck, base)
-		}
-		up := filepath.Dir(check)
-		if up == check {
-			return false
-		}
-		check = up
+	baseAbs, err := filepath.Abs(projectDir)
+	if err != nil {
+		return false
 	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(baseAbs, targetAbs)
+	if err != nil || rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	_, err = procutil.ResolveWithinRoot(baseAbs, rel, procutil.ResolveRootOptions{
+		PreserveLeafSymlink: true,
+		AllowOSSegments:     true,
+	})
+	return err == nil
 }
 
 func (m *Manager) syncProjects(lib *Library, res *SyncResult) {
@@ -266,16 +270,15 @@ func (m *Manager) syncProjects(lib *Library, res *SyncResult) {
 }
 
 func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
-	if procutil.IsUNCOrDevicePath(p.Dir) {
+	if _, err := procutil.ValidateLocalDir(p.Dir, procutil.LocalDirOptions{Stat: libraryPathStat}); err != nil {
+		msg := "project directory does not exist"
+		if errors.Is(err, procutil.ErrPathUNCOrDevice) {
+			msg = "UNC, device, and remote file:// paths are not supported"
+		} else if errors.Is(err, procutil.ErrPathIsRoot) {
+			msg = "filesystem or drive root cannot be used as a project directory"
+		}
 		res.Problems = append(res.Problems, Problem{
-			Scope: p.Dir, Kind: "project", Error: "UNC, device, and remote file:// paths are not supported",
-		})
-		return
-	}
-	fi, err := libraryPathStat(p.Dir)
-	if err != nil || !fi.IsDir() {
-		res.Problems = append(res.Problems, Problem{
-			Scope: p.Dir, Kind: "project", Error: "project directory does not exist",
+			Scope: p.Dir, Kind: "project", Error: msg,
 		})
 		return
 	}
@@ -783,10 +786,8 @@ func (m *Manager) removeProject(lib *Library, dir string) (SyncResult, error) {
 	p.Skills = nil
 	p.Servers = nil
 	res := SyncResult{}
-	if !procutil.IsUNCOrDevicePath(p.Dir) {
-		if fi, err := libraryPathStat(p.Dir); err == nil && fi.IsDir() {
-			m.syncProject(lib, p, &res)
-		}
+	if _, err := procutil.ValidateLocalDir(p.Dir, procutil.LocalDirOptions{Stat: libraryPathStat}); err == nil {
+		m.syncProject(lib, p, &res)
 	}
 	lib.Projects = slices.Delete(lib.Projects, idx, idx+1)
 	return res, nil

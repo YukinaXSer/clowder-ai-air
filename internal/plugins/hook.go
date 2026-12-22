@@ -64,7 +64,7 @@ func (h *HookSpec) resolveCommand(pluginDir string) []string {
 	copy(out, cmd)
 	if pluginDir != "" && len(out) > 0 {
 		first := strings.TrimSpace(out[0])
-		if first != "" && !filepath.IsAbs(first) {
+		if first != "" && !filepath.IsAbs(first) && !procutil.IsUNCOrDevicePath(first) {
 			cand := filepath.Join(pluginDir, filepath.FromSlash(first))
 			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 				out[0] = cand

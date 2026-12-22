@@ -108,47 +108,27 @@ func (s *Store) findLegacyProjectByPathKey(ctx context.Context, pathKey string) 
 // It rejects empty paths, UNC/device/remote file:// paths, relative paths,
 // filesystem/drive roots, and paths that do not exist or are not directories.
 func ValidateProjectPath(dirPath string) (string, error) {
-	trimmed := strings.TrimSpace(dirPath)
-	if trimmed == "" {
-		return "", fmt.Errorf("%w: project path is required", ErrInvalidProjectPath)
-	}
-	if procutil.IsUNCOrDevicePath(trimmed) {
-		return "", fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
-	}
-	if !filepath.IsAbs(trimmed) {
-		return "", fmt.Errorf("%w: project path must be an absolute directory path", ErrInvalidProjectPath)
-	}
-	cleanPath := filepath.Clean(trimmed)
-	if cleanPath == "" || cleanPath == "." || !filepath.IsAbs(cleanPath) {
-		return "", fmt.Errorf("%w: project path must be an absolute directory path", ErrInvalidProjectPath)
-	}
-	if procutil.IsUNCOrDevicePath(cleanPath) {
-		return "", fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
-	}
-	if procutil.IsFilesystemRoot(cleanPath) || filepath.Dir(cleanPath) == cleanPath {
-		return "", fmt.Errorf("%w: filesystem or drive root cannot be used as a project directory", ErrInvalidProjectPath)
-	}
-	info, err := os.Stat(cleanPath)
+	res, err := procutil.ValidateLocalDir(dirPath, procutil.LocalDirOptions{})
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%w: project directory does not exist: %s", ErrInvalidProjectPath, cleanPath)
-		}
-		return "", fmt.Errorf("%w: cannot access project directory %s: %v", ErrInvalidProjectPath, cleanPath, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%w: project path is not a directory: %s", ErrInvalidProjectPath, cleanPath)
-	}
-	canonicalPath := procutil.CanonicalPath(cleanPath)
-	if canonicalPath != "" {
-		if procutil.IsUNCOrDevicePath(canonicalPath) {
+		clean := filepath.Clean(strings.TrimSpace(dirPath))
+		switch {
+		case errors.Is(err, procutil.ErrPathEmpty):
+			return "", fmt.Errorf("%w: project path is required", ErrInvalidProjectPath)
+		case errors.Is(err, procutil.ErrPathUNCOrDevice):
 			return "", fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
-		}
-		if procutil.IsFilesystemRoot(canonicalPath) || filepath.Dir(canonicalPath) == canonicalPath {
+		case errors.Is(err, procutil.ErrPathNotAbs):
+			return "", fmt.Errorf("%w: project path must be an absolute directory path", ErrInvalidProjectPath)
+		case errors.Is(err, procutil.ErrPathIsRoot):
 			return "", fmt.Errorf("%w: filesystem or drive root cannot be used as a project directory", ErrInvalidProjectPath)
+		case errors.Is(err, procutil.ErrPathNotDir):
+			return "", fmt.Errorf("%w: project path is not a directory: %s", ErrInvalidProjectPath, clean)
+		case errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("%w: project directory does not exist: %s", ErrInvalidProjectPath, clean)
+		default:
+			return "", fmt.Errorf("%w: cannot access project directory %s: %v", ErrInvalidProjectPath, clean, err)
 		}
-		cleanPath = canonicalPath
 	}
-	return cleanPath, nil
+	return res.Path, nil
 }
 
 func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Project, error) {

@@ -172,6 +172,9 @@ func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (sc
 }
 
 func discoverSkillDirs(scanRoot string) []string {
+	if strings.TrimSpace(scanRoot) == "" || procutil.IsUNCOrDevicePath(scanRoot) {
+		return nil
+	}
 	if _, err := os.Stat(filepath.Join(scanRoot, "SKILL.md")); err == nil {
 		return []string{scanRoot}
 	}

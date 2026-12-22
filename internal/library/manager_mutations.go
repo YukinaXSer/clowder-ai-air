@@ -486,46 +486,38 @@ func (m *Manager) ReadSkillContent(name string) (string, error) {
 
 var libraryPathStat = os.Stat
 
-func resolveLibraryProjectDir(dir, homeDir string) (string, error) {
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" {
-		return "", errors.New("project directory is required")
-	}
-	if procutil.IsUNCOrDevicePath(trimmed) {
-		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
-	}
-	expanded := expandHome(trimmed, homeDir)
-	if procutil.IsUNCOrDevicePath(expanded) {
-		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
-	}
-	abs, err := filepath.Abs(expanded)
+func validateLibraryProjectDir(dir, homeDir string) (string, error) {
+	res, err := procutil.ValidateLocalDir(dir, procutil.LocalDirOptions{
+		ExpandHome:    true,
+		HomeDir:       homeDir,
+		AllowRelative: true,
+		Stat:          libraryPathStat,
+	})
 	if err != nil {
-		return "", err
-	}
-	abs = filepath.Clean(abs)
-	if procutil.IsUNCOrDevicePath(abs) {
-		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
-	}
-	if canon := procutil.CanonicalPath(abs); canon != "" {
-		if procutil.IsUNCOrDevicePath(canon) {
+		trimmed := strings.TrimSpace(dir)
+		switch {
+		case errors.Is(err, procutil.ErrPathEmpty):
+			return "", errors.New("project directory is required")
+		case errors.Is(err, procutil.ErrPathUNCOrDevice):
 			return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
+		case errors.Is(err, procutil.ErrPathIsRoot):
+			return "", fmt.Errorf("cannot register filesystem or drive root as a project: %s", trimmed)
+		case errors.Is(err, procutil.ErrPathNotDir), errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("directory %q does not exist", expandHome(trimmed, homeDir))
+		default:
+			return "", err
 		}
-		abs = canon
 	}
-	return abs, nil
+	return res.Path, nil
 }
 
 func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
-	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
+	abs, err := validateLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return nil, SyncResult{}, err
 	}
 	if sameCanonicalProjectPath(abs, m.homeDir) {
 		return nil, SyncResult{}, errors.New("cannot register home directory as a project")
-	}
-	fi, err := libraryPathStat(abs)
-	if err != nil || !fi.IsDir() {
-		return nil, SyncResult{}, fmt.Errorf("directory %q does not exist", abs)
 	}
 	var proj *Project
 	res, err := m.mutateAndSync(func(lib *Library) error {
@@ -585,7 +577,7 @@ func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (Sy
 	if err := store.CheckMaxBytes("instr", instr, store.MaxContentBytes); err != nil {
 		return SyncResult{}, err
 	}
-	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
+	abs, err := validateLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -599,7 +591,7 @@ func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (Sy
 }
 
 func (m *Manager) SetProjectSkill(dir, skillName string, agents []string) (SyncResult, error) {
-	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
+	abs, err := validateLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -619,7 +611,7 @@ func (m *Manager) SetProjectSkill(dir, skillName string, agents []string) (SyncR
 }
 
 func (m *Manager) SetProjectMCP(dir, serverName string, agents []string) (SyncResult, error) {
-	abs, err := resolveLibraryProjectDir(dir, m.homeDir)
+	abs, err := validateLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err
 	}

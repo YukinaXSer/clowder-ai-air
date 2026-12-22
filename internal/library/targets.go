@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type mcpFormat string
@@ -270,10 +272,12 @@ func TargetIDForRuntimeSpec(specID string) string {
 }
 
 func firstExisting(dir string, names ...string) string {
-	for _, n := range names {
-		p := filepath.Join(dir, n)
-		if _, err := os.Stat(p); err == nil {
-			return p
+	if !procutil.IsUNCOrDevicePath(dir) {
+		for _, n := range names {
+			p := filepath.Join(dir, n)
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
 		}
 	}
 	return filepath.Join(dir, names[0])
@@ -286,6 +290,9 @@ func codebuddyMCPPath(dir, homeDir string) string {
 		filepath.Join(homeDir, ".codebuddy.json"),
 	}
 	for _, c := range candidates {
+		if procutil.IsUNCOrDevicePath(c) {
+			continue
+		}
 		if _, err := os.Stat(c); err == nil {
 			return c
 		}
@@ -294,6 +301,9 @@ func codebuddyMCPPath(dir, homeDir string) string {
 }
 
 func dshPatchFiles(dshDir string) []string {
+	if procutil.IsUNCOrDevicePath(dshDir) {
+		return []string{filepath.Join(dshDir, "profiles", "desktop", "cordis.patch.yml")}
+	}
 	profilesDir := filepath.Join(dshDir, "profiles")
 	entries, err := os.ReadDir(profilesDir)
 	if err != nil {
@@ -345,7 +355,7 @@ func (t *Target) toInfo(readInstr func(*Target) (string, error)) TargetInfo {
 	if names := lookupProjectInstrNames(t.ID); len(names) > 0 {
 		info.ProjectInstr = names[0]
 	}
-	if t.OverridePath != "" {
+	if t.OverridePath != "" && !procutil.IsUNCOrDevicePath(t.OverridePath) {
 		if fi, err := os.Stat(t.OverridePath); err == nil && !fi.IsDir() {
 			info.OverrideExists = true
 		}

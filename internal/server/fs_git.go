@@ -476,6 +476,9 @@ func (s *Server) handleTopicGitStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func countSmallTextLines(path string) int {
+	if strings.TrimSpace(path) == "" || procutil.IsUNCOrDevicePath(path) {
+		return 0
+	}
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 128*1024 {
 		return 0
@@ -535,28 +538,23 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanRel := filepath.Clean(filepath.FromSlash(relPath))
-	if filepath.IsAbs(cleanRel) || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+	if filepath.IsAbs(cleanRel) || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid relative path"))
 		return
 	}
-	target := filepath.Join(matchedProj.Path, cleanRel)
-	resolvedTarget, resErr := resolveWithinRoot(target, matchedProj.Path)
+	target, resErr := procutil.ResolveWithinRoot(matchedProj.Path, cleanRel, procutil.ResolveRootOptions{
+		AllowOSSegments: true,
+	})
 	if resErr != nil {
-		if errors.Is(resErr, os.ErrPermission) {
+		if errors.Is(resErr, procutil.ErrPathOutsideRoot) || errors.Is(resErr, os.ErrPermission) {
 			writeErr(w, http.StatusForbidden, errors.New("path escapes repository root"))
 			return
 		}
-		if !errors.Is(resErr, os.ErrNotExist) {
-			writeErr(w, http.StatusBadRequest, resErr)
-			return
-		}
-		if !isPathWithin(target, filepath.Clean(matchedProj.Path)) {
-			writeErr(w, http.StatusForbidden, errors.New("path escapes repository root"))
-			return
-		}
-	} else {
-		target = resolvedTarget
+		writeErr(w, http.StatusBadRequest, resErr)
+		return
 	}
+	_, existsErr := os.Lstat(target)
+	targetExists := existsErr == nil
 	relSlash := filepath.ToSlash(cleanRel)
 
 	// Check if file is untracked.
@@ -567,7 +565,7 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	var truncated bool
 	var isBinary bool
 
-	if isUntracked && resErr == nil {
+	if isUntracked && targetExists {
 		diffText, truncated, isBinary = buildUntrackedDiff(target, relSlash)
 	} else if !isUntracked {
 		// Compare working tree + index against HEAD; fallback for unborn HEAD.

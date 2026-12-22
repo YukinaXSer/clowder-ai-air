@@ -59,7 +59,7 @@ func removalFailure(reason, file string, err error) error {
 }
 
 func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView, branch *storage.BranchResult, check func(context.Context) error) error {
-	if wt.IsMain || !wt.Removable || ctx.Err() != nil {
+	if wt.IsMain || !wt.Removable || ctx.Err() != nil || procutil.IsUNCOrDevicePath(wt.Path) {
 		return storage.ErrUnsafe
 	}
 	if wt.Prunable {
@@ -129,6 +129,9 @@ func removeWorktree(ctx context.Context, main, base string, wt worktreeEntryView
 }
 
 func confirmRemoval(ctx context.Context, main, base string, wt worktreeEntryView, branch *storage.BranchResult, cause error) error {
+	if procutil.IsUNCOrDevicePath(wt.Path) {
+		return storage.ErrUnsafe
+	}
 	_, diskErr := os.Lstat(wt.Path)
 	git, list, err := listProjectGitWorktrees(ctx, main)
 	registered := !git || len(list) == 0

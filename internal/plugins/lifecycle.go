@@ -336,27 +336,18 @@ func resolveBundledSkills(pluginID, pluginDir string, rels []string) []BundledSk
 	if err != nil {
 		return nil
 	}
-	realRoot, err := procutil.EvalPath(absRoot)
-	if err != nil {
-		realRoot = absRoot
-	}
 	out := make([]BundledSkill, 0, len(rels))
 	for _, rel := range rels {
 		cleaned, name, err := sanitizeBundledSkillRelPath(rel)
 		if err != nil {
 			continue
 		}
-		target := filepath.Join(absRoot, filepath.FromSlash(cleaned))
-		absTarget, err := filepath.Abs(target)
-		if err != nil || !procutil.HasPathPrefix(absTarget, absRoot) {
+		realTarget, err := procutil.ResolveWithinRoot(absRoot, cleaned, procutil.ResolveRootOptions{RequireExisting: true})
+		if err != nil {
 			continue
 		}
-		st, err := os.Stat(absTarget)
+		st, err := os.Stat(realTarget)
 		if err != nil || !st.IsDir() {
-			continue
-		}
-		realTarget, err := procutil.EvalPath(absTarget)
-		if err != nil || !procutil.HasPathPrefix(realTarget, realRoot) {
 			continue
 		}
 		if fi, err := os.Stat(filepath.Join(realTarget, "SKILL.md")); err != nil || fi.IsDir() {

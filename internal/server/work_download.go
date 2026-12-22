@@ -189,7 +189,8 @@ func (s *Server) handleRevealWorkDownload(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	target := filepath.Join(root, workDownloadFileName(ver.FileName, body.Index))
+	fileName := workDownloadFileName(ver.FileName, body.Index)
+	target := filepath.Join(root, fileName)
 	info, err := os.Lstat(target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -203,7 +204,7 @@ func (s *Server) handleRevealWorkDownload(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusForbidden, errors.New("downloaded file is not a regular file"))
 		return
 	}
-	resolved, err := resolveWithinRoot(target, root)
+	resolved, err := procutil.ResolveWithinRoot(root, fileName, procutil.ResolveRootOptions{RequireExisting: true})
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, http.StatusNotFound, errors.New("downloaded file not found"))

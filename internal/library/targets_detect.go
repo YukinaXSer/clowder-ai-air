@@ -35,11 +35,17 @@ func (p targetProbe) hasRuntimeAdapter(specID string) bool {
 }
 
 func (p targetProbe) hasDir(path string) bool {
+	if strings.TrimSpace(path) == "" || procutil.IsUNCOrDevicePath(path) {
+		return false
+	}
 	fi, err := os.Stat(path)
 	return err == nil && fi.IsDir()
 }
 
 func (p targetProbe) hasFile(path string) bool {
+	if strings.TrimSpace(path) == "" || procutil.IsUNCOrDevicePath(path) {
+		return false
+	}
 	fi, err := os.Stat(path)
 	return err == nil && !fi.IsDir()
 }

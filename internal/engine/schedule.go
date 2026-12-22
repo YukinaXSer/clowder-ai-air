@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,47 +30,38 @@ func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
 		if trimmed == "" {
 			continue
 		}
-		if procutil.IsUNCOrDevicePath(trimmed) {
-			return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
-		}
-		p := procutil.ExpandHomePath(trimmed)
-		if p == "" || p == "." {
-			return nil, fmt.Errorf("配置的工作目录无效：%s", trimmed)
-		}
-		if procutil.IsUNCOrDevicePath(p) {
-			return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
-		}
-		if !filepath.IsAbs(p) {
-			return nil, fmt.Errorf("配置的工作目录必须是绝对路径：%s", trimmed)
-		}
-		if procutil.IsFilesystemRoot(p) || filepath.Dir(p) == p {
-			return nil, fmt.Errorf("不能将文件系统根目录或盘符根配置为工作目录：%s", p)
-		}
-		st, err := schedulePathStat(p)
+		res, err := procutil.ValidateLocalDir(trimmed, procutil.LocalDirOptions{
+			ExpandHome: true,
+			Stat:       schedulePathStat,
+		})
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("配置的工作目录不存在：%s", p)
+			expanded := procutil.ExpandHomePath(trimmed)
+			if expanded == "" {
+				expanded = trimmed
 			}
-			return nil, fmt.Errorf("无法访问工作目录 %s：%v", p, err)
-		}
-		if !st.IsDir() {
-			return nil, fmt.Errorf("配置的工作目录不是文件夹：%s", p)
-		}
-		if canon := procutil.CanonicalPath(p); canon != "" {
-			if procutil.IsUNCOrDevicePath(canon) {
+			switch {
+			case errors.Is(err, procutil.ErrPathUNCOrDevice):
 				return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
+			case errors.Is(err, procutil.ErrPathNotAbs):
+				if expanded == "." || trimmed == "." {
+					return nil, fmt.Errorf("配置的工作目录无效：%s", trimmed)
+				}
+				return nil, fmt.Errorf("配置的工作目录必须是绝对路径：%s", trimmed)
+			case errors.Is(err, procutil.ErrPathIsRoot):
+				return nil, fmt.Errorf("不能将文件系统根目录或盘符根配置为工作目录：%s", expanded)
+			case errors.Is(err, procutil.ErrPathNotDir):
+				return nil, fmt.Errorf("配置的工作目录不是文件夹：%s", expanded)
+			case errors.Is(err, os.ErrNotExist):
+				return nil, fmt.Errorf("配置的工作目录不存在：%s", expanded)
+			default:
+				return nil, fmt.Errorf("无法访问工作目录 %s：%v", expanded, err)
 			}
-			if procutil.IsFilesystemRoot(canon) || filepath.Dir(canon) == canon {
-				return nil, fmt.Errorf("不能将文件系统根目录或盘符根配置为工作目录：%s", canon)
-			}
-			p = canon
 		}
-		key := procutil.CanonicalPathKey(p)
-		if _, dup := seen[key]; dup {
+		if _, dup := seen[res.Key]; dup {
 			continue
 		}
-		seen[key] = struct{}{}
-		out = append(out, p)
+		seen[res.Key] = struct{}{}
+		out = append(out, res.Path)
 	}
 	if len(out) == 0 {
 		return nil, nil

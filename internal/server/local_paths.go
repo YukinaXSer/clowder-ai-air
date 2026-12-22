@@ -125,6 +125,9 @@ func inspectLocalPaths(rawPaths []string) []LocalPathItem {
 		if abs, err := filepath.Abs(clean); err == nil {
 			clean = abs
 		}
+		if procutil.IsUNCOrDevicePath(clean) {
+			continue
+		}
 		key := procutil.PathKey(clean)
 		if seen[key] {
 			continue
