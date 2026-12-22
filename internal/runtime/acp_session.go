@@ -202,16 +202,25 @@ func (s *acpRunSession) openOrResumeSession(
 
 func (s *acpRunSession) configureSessionAndObservers(conn *jsonrpcConn, req RunRequest, meta acpSessionMeta) error {
 	reqModel := strings.TrimSpace(req.Model)
+	if s.runner.RequireModelOptionSuccess && meta.Models == nil && findACPConfigOption(meta.ConfigOptions, "model") == nil {
+		return fmt.Errorf("model switch failed: missing model metadata")
+	}
 	if reqModel == "" && s.runner.ResolveDefaultModel != nil {
 		reqModel = strings.TrimSpace(s.runner.ResolveDefaultModel(meta))
+		if reqModel == "" && s.runner.RequireModelOptionSuccess {
+			return fmt.Errorf("model switch failed: no available default model")
+		}
 	}
 	cfgCtx, cfgCancel := context.WithTimeout(s.ctx, 10*time.Second)
-	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, s.runner.Mode, reqModel, req.ReasoningEffort, s.runner.ConfigOptions)
+	normalizedModel, modelErr := applyACPSessionOptions(cfgCtx, conn, meta, s.runner.Mode, reqModel, req.ReasoningEffort, s.runner.RequireModelOptionSuccess, s.runner.ConfigOptions)
 	cfgCancel()
 	if s.ctx.Err() != nil {
 		return s.ctx.Err()
 	}
 
+	if modelErr != nil {
+		return fmt.Errorf("model switch failed: %w", modelErr)
+	}
 	resolvedModel := normalizedModel
 	if resolvedModel == "" && meta.Models != nil {
 		resolvedModel = strings.TrimSpace(meta.Models.CurrentModelID)

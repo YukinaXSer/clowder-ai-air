@@ -4,7 +4,7 @@ import type { AccountsSnapshot, Agent, DetectedHarness } from "../../lib/api";
 import { refreshHarnessesThenNotify } from "../../lib/harnessRefresh";
 import { useI18n } from "../../lib/i18n";
 import { supportsFast } from "../../lib/memberDraft";
-import { formatEffortDefaultTag, formatEffortShort, formatEffortTooltip, resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
+import { dshRoute, formatEffortDefaultTag, formatEffortShort, formatEffortTooltip, resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
 import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
 import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import {
@@ -149,9 +149,9 @@ function MemberModelRow({
       >
         <span className="inset-value-txt">
           {draft.model
-            ? shortenModelLabel(getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions))
+            ? draft.adapter === "deepseek" ? dshRoute(draft.model) : shortenModelLabel(getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions))
             : defaultModelHint
-              ? L(`CLI 默认 · ${shortenModelLabel(defaultModelHint)}`, `CLI default · ${shortenModelLabel(defaultModelHint)}`)
+              ? L(`CLI 默认 · ${draft.adapter === "deepseek" ? defaultModelHint : shortenModelLabel(defaultModelHint)}`, `CLI default · ${draft.adapter === "deepseek" ? defaultModelHint : shortenModelLabel(defaultModelHint)}`)
               : L("CLI 默认", "CLI default")}
         </span>
         {availableEffortLevels.length > 0 && (
@@ -254,6 +254,7 @@ export function MemberRuntimeCard({
   accountsSnap, openPop, setOpenPop, scanning, isComposingRef, updateMemberDraft,
   flushPendingMemberSave, loadHarnesses, onAgentsChanged, onRequestHarnessLogin, onOpenAccountsTab,
 }: MemberRuntimeCardProps) {
+  const { L } = useI18n();
   const currentHarness = useMemo(() => harnesses.find((h) => h.id === draft.adapter), [harnesses, draft.adapter]);
   const currentModelOptions = useMemo(() => resolveHarnessModelOptions(currentHarness, draft.adapter), [currentHarness, draft.adapter]);
   const selectedModelOption = useMemo(
@@ -270,7 +271,7 @@ export function MemberRuntimeCard({
     () => (selectedModelOption?.defaultEffort ? selectedModelOption.defaultEffort : currentHarness?.defaultEffort ?? ""),
     [selectedModelOption, currentHarness],
   );
-  const defaultModelHint = currentHarness?.defaultModelLabel || currentHarness?.defaultModel || "";
+  const defaultModelHint = draft.adapter === "deepseek" && currentHarness?.defaultModel ? dshRoute(currentHarness.defaultModel) : currentHarness?.defaultModelLabel || currentHarness?.defaultModel || "";
 
   return (
     <>
@@ -288,6 +289,12 @@ export function MemberRuntimeCard({
             updateMemberDraft={updateMemberDraft} onRequestHarnessLogin={onRequestHarnessLogin}
             onOpenAccountsTab={onOpenAccountsTab}
           />
+        )}
+        {currentHarness?.id === "deepseek" && currentHarness.authStatus === "logged_out" && (
+          <div className="acct-quota-hint" style={{ display: "flex", alignItems: "center", gap: 10, paddingInline: 14 }}>
+            <span>{L("未检测到本机模型或服务商", "No local model or provider detected")}</span>
+            <button type="button" className="inset-ghost-btn" style={{ color: "var(--blue)" }} disabled={scanning} onClick={() => void refreshHarnessesThenNotify(() => loadHarnesses(true), () => onAgentsChanged())}>{L("重新检测", "Check again")}</button>
+          </div>
         )}
         <MemberModelRow
           draft={draft} selectedAgent={selectedAgent} aliasesText={aliasesText}

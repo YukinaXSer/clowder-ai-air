@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -246,7 +248,17 @@ func syncDSHProviders(m *Manager, providers []APIProvider, prevOwned []string) (
 		return prevOwned, err
 	}
 	if len(desiredYAML) > 0 || len(prevYAMLSlugs) > 0 {
-		if err := patchDSHSettingsYAML(filepath.Join(dir, "settings.yaml"), desiredYAML); err != nil {
+		patch := filepath.Join(dir, "cordis.patch.yml")
+		_, pe := os.Stat(patch)
+		_, de := os.Stat(filepath.Join(dir, "profiles"))
+		var err error
+		_, legacy := os.Stat(filepath.Join(dir, "settings.yaml"))
+		if pe == nil || de == nil || os.IsNotExist(legacy) {
+			err = patchDSHCordis(patch, desiredYAML)
+		} else {
+			err = patchDSHSettingsYAML(filepath.Join(dir, "settings.yaml"), desiredYAML)
+		}
+		if err != nil {
 			return prevOwned, err
 		}
 	}
@@ -327,13 +339,90 @@ func renderDSHProvidersYAMLBlock(desired map[string]APIProvider) string {
 	return b.String()
 }
 
+func patchDSHCordis(path string, desired map[string]APIProvider) error {
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	clean, err := stripMarkerBlock(string(raw), dshYAMLBeginMarker, dshYAMLEndMarker)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err = yaml.Unmarshal([]byte(clean), &doc); err != nil {
+		return err
+	}
+	count := 0
+	if len(doc.Content) > 0 {
+		seq := doc.Content[0]
+		if seq.Kind != yaml.SequenceNode {
+			return fmt.Errorf("expected Cordis patch array")
+		}
+		count = len(seq.Content)
+		if seq.Style&yaml.FlowStyle != 0 && len(desired) > 0 {
+			if count == 0 {
+				clean = strings.Join([]string{seq.HeadComment, seq.LineComment, seq.FootComment}, "\n")
+			} else {
+				seq.Style &^= yaml.FlowStyle
+				out, err := yaml.Marshal(seq)
+				if err != nil {
+					return err
+				}
+				clean = string(out)
+			}
+		}
+	}
+	if len(desired) == 0 {
+		if clean == string(raw) {
+			return nil
+		}
+		if len(doc.Content) == 0 {
+			clean = strings.TrimRight(clean, "\r\n") + "\n[]\n"
+		}
+		return writeFileAtomic(path, []byte(clean), 0600)
+	}
+	var keys []string
+	for k := range desired {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var rows []any
+	for _, k := range keys {
+		p := desired[k]
+		var models []map[string]string
+		for _, id := range p.Models {
+			models = append(models, map[string]string{"id": id, "name": id})
+		}
+		cfg := map[string]any{"provider": "clowder-" + k, "displayName": p.Name, "apiKeyEnv": dshEnvKeyForProvider(p), "api": normalizeProtocol(p.Protocol), "baseURL": p.BaseURL}
+		if len(models) > 0 {
+			cfg["models"] = models
+		}
+		rows = append(rows, map[string]any{"id": "llm-pi-ai-clowder-" + k, "name": "@deepseek-ai/dsh-llm-pi-ai/provider", "config": cfg})
+	}
+	data, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	text := strings.TrimRight(clean, "\r\n") + "\n" + strings.TrimSpace(dshYAMLBeginMarker) + "\n- insert: " + string(data) + "\n" + strings.TrimSpace(dshYAMLEndMarker) + "\n"
+	var check yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &check); err != nil {
+		return err
+	}
+	if len(check.Content) != 1 || check.Content[0].Kind != yaml.SequenceNode || len(check.Content[0].Content) != count+1 {
+		return fmt.Errorf("invalid merged Cordis patch")
+	}
+	return writeFileAtomic(path, []byte(text), 0600)
+}
 func patchDSHSettingsYAML(path string, desired map[string]APIProvider) error {
 	rawBytes, _ := os.ReadFile(path)
 	raw := string(rawBytes)
 	block := renderDSHProvidersYAMLBlock(desired)
 
 	// Strip any existing clowder marker block first.
-	cleaned := stripMarkerBlock(raw, dshYAMLBeginMarker, dshYAMLEndMarker)
+	cleaned, err := stripMarkerBlock(raw, dshYAMLBeginMarker, dshYAMLEndMarker)
+	if err != nil {
+		return err
+	}
 	if block == "" {
 		if cleaned == raw {
 			return nil
@@ -374,12 +463,15 @@ func patchDSHSettingsYAML(path string, desired map[string]APIProvider) error {
 	return writeFileAtomic(path, []byte(out), 0o600)
 }
 
-func stripMarkerBlock(text, beginMarker, endMarker string) string {
+func stripMarkerBlock(text, beginMarker, endMarker string) (string, error) {
 	lines := strings.Split(text, "\n")
 	out := make([]string, 0, len(lines))
 	skip := false
 	for _, ln := range lines {
 		if strings.TrimSpace(ln) == strings.TrimSpace(beginMarker) {
+			if skip {
+				return "", fmt.Errorf("duplicate provider block start")
+			}
 			skip = true
 			continue
 		}
@@ -389,9 +481,15 @@ func stripMarkerBlock(text, beginMarker, endMarker string) string {
 			}
 			continue
 		}
+		if strings.TrimSpace(ln) == strings.TrimSpace(endMarker) {
+			return "", fmt.Errorf("unexpected provider block end")
+		}
 		out = append(out, ln)
 	}
-	return strings.Join(out, "\n")
+	if skip {
+		return "", fmt.Errorf("unterminated provider block")
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 // syncOpenCodeProviders incrementally updates ~/.local/share/opencode/auth.json
