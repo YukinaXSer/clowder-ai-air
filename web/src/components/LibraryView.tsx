@@ -49,6 +49,8 @@ function normalizeLibraryView(v: LibraryViewData): LibraryViewData {
     instrAgents: v.instrAgents ?? [],
     instrSets: (v.instrSets ?? []).map((s) => ({ ...s, agents: s.agents ?? [] })),
     mcp: (v.mcp ?? []).map((m) => ({ ...m, agents: m.agents ?? [] })),
+    discoveredMcpGroups: v.discoveredMcpGroups ?? [],
+    builtinMcpResiduals: v.builtinMcpResiduals ?? [],
     skills: (v.skills ?? []).map((sk) => ({ ...sk, agents: sk.agents ?? [] })),
     projects: (v.projects ?? []).map((p) => ({
       ...p,
@@ -416,6 +418,12 @@ export function LibraryView({
   const [data, setData] = useState<LibraryViewData | null>(cachedView);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<LibraryNotice | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (notice?.kind === "err") {
+      noticeRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [notice]);
   const bannerRef = useRef<HTMLElement | null>(null);
 
   const {
@@ -457,8 +465,18 @@ export function LibraryView({
       <div className="lib-body">
         <div className="lib-inner">
           {notice && (
-            <div className={`lib-banner is-${notice.kind}`}>
+            <div ref={noticeRef} className={`lib-banner is-${notice.kind}`} role={notice.kind === "err" ? "alert" : "status"}>
               <span>{notice.text}</span>
+              {notice.action && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={notice.action.disabled}
+                  onClick={notice.action.onClick}
+                >
+                  {notice.action.label}
+                </button>
+              )}
               <button type="button" onClick={() => setNotice(null)} aria-label={L("关闭提示", "Dismiss notice")}>
                 <X size={13} />
               </button>

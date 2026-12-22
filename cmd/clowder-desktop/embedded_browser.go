@@ -63,7 +63,16 @@ func selectBrowserEvictionChoices(candidates []browserEvictionCandidate) []brows
 }
 
 type browserState struct {
+	BrowserID    int             `json:"browserId,omitempty"`
+	TopicID      string          `json:"topicId,omitempty"`
+	Owner        string          `json:"owner,omitempty"`
+	Operator     string          `json:"operator,omitempty"`
+	Operation    string          `json:"operation,omitempty"`
+	Paused       bool            `json:"paused,omitempty"`
+	Front        bool            `json:"front,omitempty"`
+	ManagedCount int             `json:"managedCount,omitempty"`
 	Limit        []browserChoice `json:"limit,omitempty"`
+	Tabs         []browserState  `json:"tabs"`
 	TabID        string          `json:"tabId"`
 	URL          string          `json:"url"`
 	Title        string          `json:"title"`
@@ -84,7 +93,7 @@ func (b *desktopBridge) browserCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c browserCommand
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&c); err != nil || c.TabID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&c); err != nil || (c.TabID == "" && c.Action != "list" && c.Action != "clean_managed") {
 		http.Error(w, "invalid command", 400)
 		return
 	}
@@ -137,8 +146,11 @@ func (s *browserState) complete(id uint64, success bool, status, code int32) boo
 		return false
 	}
 	s.Loading = false
-	s.Error = ""
 	const cancelled = 14 // COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+	if code == cancelled && s.Error != "" {
+		return true
+	}
+	s.Error = ""
 	if !success && status == 0 && code != 0 && code != cancelled {
 		s.Error = fmt.Sprintf("WebView2 (WebErrorStatus %d)", code)
 	}

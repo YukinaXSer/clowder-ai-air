@@ -88,6 +88,9 @@ func (s *Server) openMemoryLocked(dir string) {
 		_ = s.memoryState.svc.Close()
 	}
 	opts := []memory.Option{memory.WithCompleter(s.completeMemory)}
+	if s.store != nil {
+		opts = append(opts, memory.WithLocale(s.store.GetResolvedLocale))
+	}
 	if s.memoryState.extractTimeout > 0 {
 		opts = append(opts, memory.WithExtractTimeout(s.memoryState.extractTimeout))
 	}
@@ -336,7 +339,9 @@ func (s *Server) registerMemoryRoutes() {
 		"GET /api/v1/memory/status": s.memStatus, "PUT /api/v1/memory/config": s.memConfig,
 		"GET /api/v1/memory/items": s.memItems, "POST /api/v1/memory/items": s.memCreate,
 		"PUT /api/v1/memory/items/{id}": s.memUpdate, "DELETE /api/v1/memory/items/{id}": s.memDelete,
-		"GET /api/v1/memory/dreams": s.memDreams, "POST /api/v1/memory/dreams": s.memDreamCreate,
+		"POST /api/v1/memory/items/{id}/translate": s.memTranslate,
+		"GET /api/v1/memory/dreams":                s.memDreams, "GET /api/v1/memory/dreams/{id}": s.memDreamDetail,
+		"POST /api/v1/memory/dreams":               s.memDreamCreate,
 		"POST /api/v1/memory/dreams/{id}/rollback": s.memRollback,
 		"PUT /api/v1/memory/mcp":                   s.memSetMCP,
 	}
@@ -462,9 +467,27 @@ func (s *Server) memDelete(r *http.Request, svc *memory.Service) (any, error) {
 	}
 	return nil, svc.DeleteItem(r.Context(), id)
 }
+func (s *Server) memTranslate(r *http.Request, svc *memory.Service) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, memory.ErrInvalid
+	}
+	actor := s.memoryActor(r)
+	if strings.TrimSpace(r.Header.Get("X-Clowder-CLI")) == "1" || actor.Agent != "" || actor.Project != "" {
+		return svc.TranslateVisibleItem(r.Context(), id, actor)
+	}
+	return svc.TranslateItem(r.Context(), id)
+}
 func (s *Server) memDreams(r *http.Request, svc *memory.Service) (any, error) {
 	runs, err := svc.ListDreams(r.Context())
 	return map[string]any{"runs": runs}, err
+}
+func (s *Server) memDreamDetail(r *http.Request, svc *memory.Service) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		return nil, memory.ErrInvalid
+	}
+	return svc.GetDreamDetail(r.Context(), id)
 }
 func (s *Server) memDreamCreate(r *http.Request, svc *memory.Service) (any, error) {
 	runs, err := svc.Dream(r.Context())
@@ -482,7 +505,7 @@ func (s *Server) memRollback(r *http.Request, svc *memory.Service) (any, error) 
 	if id == "" {
 		return nil, memory.ErrInvalid
 	}
-	return nil, svc.RollbackDream(r.Context(), id)
+	return svc.RollbackDream(r.Context(), id)
 }
 func (s *Server) memSetMCP(r *http.Request, svc *memory.Service) (any, error) {
 	var in struct {

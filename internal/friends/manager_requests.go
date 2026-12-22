@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -492,12 +493,65 @@ func (m *Manager) CancelRequest(ctx context.Context, query string) (SnapshotView
 
 // UpdateFriend updates a friend's local alias or manual LAN addresses.
 func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string) (SnapshotView, error) {
+	return m.UpdateFriendFields(ctx, deviceID, name, manualLANAddrs, nil, nil, nil)
+}
+
+// UpdateFriendFields validates and updates a friend's local metadata and privacy
+// policy in one atomic write and one update broadcast.
+func (m *Manager) UpdateFriendFields(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string, replyPolicy, shareNote *string, exposedCatIDs *[]string) (SnapshotView, error) {
+	cleanID := strings.TrimSpace(deviceID)
+	if _, ok := m.store.getFriend(cleanID); !ok {
+		return SnapshotView{}, ErrFriendNotFound
+	}
+
 	var cleanName *string
 	if name != nil {
 		v := sanitizeDisplayLabel(*name, 48)
 		cleanName = &v
 	}
-	_, ok, err := m.store.updateFriendMeta(deviceID, cleanName, manualLANAddrs, nil, nil)
+
+	if replyPolicy != nil && *replyPolicy != ReplyPolicyAuto && *replyPolicy != ReplyPolicyAskBeforeSend {
+		return SnapshotView{}, fmt.Errorf("invalid replyPolicy %q", *replyPolicy)
+	}
+	var nextNote *string
+	if shareNote != nil {
+		v, err := NormalizeShareNote(*shareNote)
+		if err != nil {
+			return SnapshotView{}, err
+		}
+		nextNote = &v
+	}
+
+	var nextExposed *[]string
+	if exposedCatIDs != nil {
+		global, _ := m.LocalExposedCats(ctx)
+		allowed := make(map[string]bool, len(global))
+		for _, c := range global {
+			allowed[c.ID] = true
+		}
+		clean := make([]string, 0, len(*exposedCatIDs))
+		seen := make(map[string]bool, len(*exposedCatIDs))
+		for _, raw := range *exposedCatIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if !allowed[id] {
+				return SnapshotView{}, fmt.Errorf("开放猫 %q 不在全局开放名单中", id)
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			clean = append(clean, id)
+		}
+		if len(clean) == 0 {
+			clean = nil // empty override inherits the global exposed list
+		}
+		nextExposed = &clean
+	}
+
+	_, ok, err := m.store.updateFriendMeta(cleanID, cleanName, manualLANAddrs, nil, replyPolicy, nextNote, nextExposed)
 	if err != nil {
 		return SnapshotView{}, err
 	}
@@ -576,7 +630,7 @@ func (m *Manager) sendPingPacket(ctx context.Context, id *relay.IdentityKey, tar
 		return pingPayload{}, ViaOffline, 0, "", err
 	}
 	st := m.store.snapshot()
-	myCats, _ := m.LocalExposedCats(ctx)
+	myCats, _ := m.ExposedCatsForFriend(ctx, targetDeviceID)
 	body, err := json.Marshal(pingPayload{
 		ReqID:      reqID,
 		Name:       st.Profile.DisplayName,
@@ -608,4 +662,13 @@ func (m *Manager) sendPingPacket(ctx context.Context, id *relay.IdentityKey, tar
 
 	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, targetDeviceID, lanAddrs, packet, false, verifyResp)
 	return verifiedRep, via, latency, activeAddr, err
+}
+
+// FriendsWithPubKeys returns a copy of all locally trusted friends including their P-256 SignPub keys
+// (used internally by cat groups to seal E2EE invites for offline or online friends).
+func (m *Manager) FriendsWithPubKeys() []Friend {
+	st := m.store.snapshot()
+	out := make([]Friend, len(st.Friends))
+	copy(out, st.Friends)
+	return out
 }

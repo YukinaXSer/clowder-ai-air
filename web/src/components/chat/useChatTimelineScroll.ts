@@ -675,13 +675,14 @@ function useTimelineFocusAndFollow({
 
 function useTimelineVisibleWindow(
   topicId: string,
+  topicExternalKey: string | undefined,
   messages: Message[],
   windowState: { topicId: string; count: number },
 ) {
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const { items: timelineItems, redirects } = useMemo(
-    () => groupTimelineItems(orderedMessages),
-    [orderedMessages],
+    () => groupTimelineItems(orderedMessages, topicExternalKey),
+    [orderedMessages, topicExternalKey],
   );
   const activeWindowCount =
     windowState.topicId === topicId ? windowState.count : HISTORY_WINDOW_INITIAL;
@@ -698,6 +699,7 @@ function useTimelineVisibleWindow(
 
 export function useChatTimelineScroll({
   topicId,
+  topicExternalKey,
   topicIdRef,
   messages,
   messagesLoaded,
@@ -710,6 +712,7 @@ export function useChatTimelineScroll({
   onFocusMessageHandled,
 }: {
   topicId: string;
+  topicExternalKey?: string;
   topicIdRef: MutableRefObject<string>;
   messages: Message[];
   messagesLoaded: boolean;
@@ -738,7 +741,7 @@ export function useChatTimelineScroll({
   const onEnsureAllMessagesLoadedRef = useRef(onEnsureAllMessagesLoaded);
   onEnsureAllMessagesLoadedRef.current = onEnsureAllMessagesLoaded;
 
-  const win = useTimelineVisibleWindow(topicId, messages, windowState);
+  const win = useTimelineVisibleWindow(topicId, topicExternalKey, messages, windowState);
   const refs = useTimelineScrollRefs(topicId, win.timelineItems, win.activeWindowCount);
 
   useEffect(() => {
@@ -750,19 +753,11 @@ export function useChatTimelineScroll({
     };
   }, [refs]);
 
-  useEffect(() => {
-    setShowJumpToBottom(false);
-    setHasUnreadBelow(false);
-  }, [topicId]);
+  useEffect(() => { setShowJumpToBottom(false); setHasUnreadBelow(false); }, [topicId]);
 
   const pin = useTimelinePinActions({ topicId, topicIdRef, refs, setShowJumpToBottom, setHasUnreadBelow });
-  const jump = useTimelineJumpActions({
-    topicIdRef, refs, hasMoreOnServerRef, onEnsureAllMessagesLoadedRef, setHighlightedMsgId, setWindowState,
-  });
-  const handlers = useTimelineScrollHandlers({
-    topicId, topicIdRef, refs, hasMoreOnServerRef, loadingOlderMessagesRef, onLoadOlderMessagesRef,
-    setShowJumpToBottom, setHasUnreadBelow, setWindowState,
-  });
+  const jump = useTimelineJumpActions({ topicIdRef, refs, hasMoreOnServerRef, onEnsureAllMessagesLoadedRef, setHighlightedMsgId, setWindowState });
+  const handlers = useTimelineScrollHandlers({ topicId, topicIdRef, refs, hasMoreOnServerRef, loadingOlderMessagesRef, onLoadOlderMessagesRef, setShowJumpToBottom, setHasUnreadBelow, setWindowState });
 
   useTimelineWindowEffects({
     topicId, messagesLoaded, timelineLength: win.timelineItems.length,

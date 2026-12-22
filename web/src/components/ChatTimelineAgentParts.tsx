@@ -1,6 +1,5 @@
 import { dshAuthHint } from "../lib/dshAuth";
 import {
-  ArrowLeftRight,
   Clock,
   Compass,
   CornerDownRight,
@@ -22,7 +21,7 @@ import { parseFriendEventTopicKey } from "../lib/friendDm";
 import { humanizeCron } from "../lib/scheduleCron";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import type { MessageTimelineBlock } from "../lib/messageTimeline";
-import { getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
+import { AgentRuntimeBadges, getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
 import { GroupMessageRow } from "./GroupMessageRow";
 import {
   formatTime,
@@ -71,26 +70,7 @@ export function AgentMessageHeader({
             </span>
           )}
         </span>
-        <span className="msg-runtime-group">
-          {msgRuntime.modelBadge && (
-            <span
-              className={`runtime-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
-              title={msgRuntime.modelTitle || msgRuntime.modelBadge}
-            >
-              {msgRuntime.isRerouted && <ArrowLeftRight size={11} aria-hidden="true" />}
-              <span>{msgRuntime.modelBadge}</span>
-            </span>
-          )}
-          {msgRuntime.effortBadge && (
-            <span
-              className={`runtime-effort-kbd is-compact${msgRuntime.effortOverridden ? " is-overridden" : ""}`}
-              data-effort-tier={msgRuntime.effortTier ?? undefined}
-              title={msgRuntime.line || msgRuntime.effortBadge}
-            >
-              {msgRuntime.effortBadge}
-            </span>
-          )}
-        </span>
+        <AgentRuntimeBadges msgRuntime={msgRuntime} />
         <span className="msg-meta">{formatTime(m.createdAt)}</span>
         {m.status === "streaming" &&
           !isWaitingFirstToken &&

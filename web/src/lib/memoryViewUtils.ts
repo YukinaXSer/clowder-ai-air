@@ -17,6 +17,15 @@ export const memoryKindLabel = (kind: string): string =>
   MEMORY_KINDS.find((item) => item.value === kind)?.label ?? (kind || tr("未分类", "Uncategorized"));
 export const memoryScopeLabel = (scope: string): string =>
   MEMORY_SCOPES.find((item) => item.value === scope)?.label ?? (scope || tr("未知范围", "Unknown scope"));
+export function memoryDreamReasonLabel(reason?: string): string {
+  if (reason === "correction") return tr("写入时更新", "Updated on save");
+  if (reason === "manual") return tr("手动整理", "Manual organize");
+  return tr("空闲整理", "Idle organize");
+}
+export function memoryDreamActionLabel(action?: string): string {
+  if (action === "superseded") return tr("被新记忆替代", "Superseded by newer memory");
+  return tr("与保留项重复", "Duplicate of kept memory");
+}
 export type MemoryConfigDraft = {
   enabled: boolean; dreamEnabled: boolean;
   dreamIntervalMinutes: string; agentId: string;
@@ -112,4 +121,50 @@ export function formatMemoryDateTime(iso: string): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
     + `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+const PURE_PATH_RE = /^(?:[A-Za-z]:\\|\\\\|\/)[^\r\n]*$/;
+const PURE_CLI_CMD_HEAD = /^(?:git|go|npm|npx|pnpm|yarn|node|python|python3|pip|cargo|docker|kubectl|gh|curl|wget|cd|ls|dir|cat|echo|export|set|cp|mv|rm|mkdir|chmod|chown|ssh|scp|powershell|pwsh|cmd|bash|sh|clowder)\s+/;
+const CLI_SYNTAX_HINT = /(?:^|\s)--?[A-Za-z][A-Za-z0-9_-]*|[A-Za-z0-9_]+=[^\s]+|[A-Za-z]:\\|\/[\w.-]+\/|[\w-]+\.[\w-]+|\||&&|\$\(/;
+const CODE_OR_PATH_NOISE = /`[^`]*`|https?:\/\/\S+|"[^"]*"|'[^']*'|[A-Za-z]:\\[^\s]+|\/(?:[\w.-]+\/)+[\w.-]*|--?[A-Za-z0-9_-]+/g;
+const HAN_CHAR = /\p{Script=Han}/u;
+const ENGLISH_WORD = /[A-Za-z]{2,}/g;
+/**
+ * Conservative detector for English-only durable memory prose.
+ * Excludes mixed Chinese/English technical rules, URLs, paths (including spaces), commands, and short tokens.
+ */
+export function isEnglishMemoryText(raw: string): boolean {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || HAN_CHAR.test(trimmed)) return false;
+  if (PURE_PATH_RE.test(trimmed)) return false;
+  if (
+    !trimmed.includes("\n")
+    && PURE_CLI_CMD_HEAD.test(trimmed)
+    && CLI_SYNTAX_HINT.test(trimmed)
+    && !/[.!?]$/.test(trimmed)
+    && !/[.!?]\s+[A-Z]/.test(trimmed)
+  ) {
+    return false;
+  }
+  const cleaned = trimmed.replace(CODE_OR_PATH_NOISE, " ").trim();
+  if (!cleaned) return false;
+  const words = cleaned.match(ENGLISH_WORD) ?? [];
+  const letters = words.reduce((sum, word) => sum + word.length, 0);
+  return words.length >= 4 && letters >= 18;
+}
+export function isMemoryAgentRequiredError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 400 && /agent not selected/i.test(err.message);
+}
+export function memoryTranslateErrorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 504 || err.code === "memory_timeout") {
+      return tr("翻译超时，请稍后重试", "Translation timed out, please retry");
+    }
+    if (err.status === 499 || err.code === "request_canceled") {
+      return tr("翻译已取消", "Translation canceled");
+    }
+    if (err.status === 404) {
+      return tr("该条记忆已不存在或已遗忘", "This memory is unavailable or forgotten");
+    }
+  }
+  return errorText(err);
 }

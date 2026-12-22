@@ -13,7 +13,7 @@ int clowderEBCreateTab(void *hostPtr, const char *tabIDC, const char *urlC);
 void clowderEBNavigate(void *hostPtr, const char *tabIDC, const char *urlC);
 void clowderEBPresent(void *hostPtr, const char *tabIDC, double x, double y, double w, double h);
 void clowderEBHideAll(void *hostPtr);
-void clowderEBSuspendMedia(void *hostPtr, const char *tabIDC);
+void clowderEBSetMediaSuspended(void *hostPtr, const char *tabIDC,int suspended);
 void clowderEBAction(void *hostPtr, const char *tabIDC, int kind);
 void clowderEBDestroyTab(void *hostPtr, const char *tabIDC);
 int clowderEBReloadIfFocused(void *hostPtr);
@@ -55,13 +55,16 @@ type darwinEBEvent struct {
 }
 
 type darwinBrowserNative interface {
+	Show(tab, info string)
+	Run(tab, script string, id uint64)
+	Answer(tab string, accept bool, text string) bool
 	Install(nsWindow unsafe.Pointer, handleID uintptr) bool
 	HostFrame() (originX, originY, width, height int32, flipped bool, ok bool)
 	CreateTab(tabID, rawURL string) bool
 	Navigate(tabID, rawURL string)
 	Present(tabID string, x, y, w, h int32)
 	HideAll()
-	SuspendMedia(tabID string)
+	SetMediaSuspended(tabID string, suspended bool)
 	Action(tabID string, kind int)
 	DestroyTab(tabID string)
 	ReloadIfFocused() bool
@@ -134,13 +137,17 @@ func (n *cgoDarwinBrowserNative) HideAll() {
 	}
 }
 
-func (n *cgoDarwinBrowserNative) SuspendMedia(tabID string) {
+func (n *cgoDarwinBrowserNative) SetMediaSuspended(tabID string, suspended bool) {
 	if n.ptr == nil {
 		return
 	}
 	cID := C.CString(tabID)
 	defer C.free(unsafe.Pointer(cID))
-	C.clowderEBSuspendMedia(n.ptr, cID)
+	var flag C.int
+	if suspended {
+		flag = 1
+	}
+	C.clowderEBSetMediaSuspended(n.ptr, cID, flag)
 }
 
 func (n *cgoDarwinBrowserNative) Action(tabID string, kind int) {
@@ -222,6 +229,7 @@ func clowderEBEventCallback(
 
 // All host and tab mutations run on the Wails UI thread.
 type browserHost struct {
+	relayHost
 	win      *application.WebviewWindow
 	bridge   *desktopBridge
 	native   darwinBrowserNative
@@ -235,6 +243,7 @@ type browserHost struct {
 }
 
 type browserTab struct {
+	relayTab
 	browserState
 	host    *browserHost
 	pinned  bool
@@ -249,7 +258,7 @@ func supportsEmbeddedBrowserPlatform() bool { return true }
 
 func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
 	browser = &browserHost{
-		win:    win,
+		win: win, relayHost: relayHost{collaboration: true},
 		bridge: b,
 		native: &cgoDarwinBrowserNative{},
 		tabs:   make(map[string]*browserTab),
@@ -261,6 +270,21 @@ func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
 	if win == nil {
 		return
 	}
+	b.mu.Lock()
+	if !b.closed && b.browserShell != nil {
+		browser.connect(b.browserShell)
+		h := browser
+		b.browserStop = func() {
+			h.stop()
+			// Close holds the bridge mutex. Queue disposal outside that lock.
+			go func() {
+				if application.Get() != nil {
+					application.InvokeAsync(h.shutdown)
+				}
+			}()
+		}
+	}
+	b.mu.Unlock()
 	// Browser tabs are session-only. A main document reload unmounts React
 	// without guaranteeing cleanup effects or outstanding HTTP calls run.
 	win.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
@@ -310,6 +334,10 @@ func embeddedBrowserHandleReload() bool {
 func (t *browserTab) live() bool { return t.host != nil && t.host.tabs[t.TabID] == t }
 
 func (t *browserTab) emit() {
+	if t.live() {
+		t.ManagedCount = t.host.managedCount()
+		t.changed()
+	}
 	if t.live() && t.host.bridge != nil {
 		t.host.bridge.emitSSE("browser_state", t.browserState)
 	}
@@ -317,6 +345,7 @@ func (t *browserTab) emit() {
 
 func (t *browserTab) dispose() {
 	delete(t.host.tabs, t.TabID)
+	t.detachRelay()
 	if t.suspend != nil {
 		t.suspend.Stop()
 		t.suspend = nil
@@ -325,6 +354,21 @@ func (t *browserTab) dispose() {
 		t.host.native.DestroyTab(t.TabID)
 	}
 	t.created = false
+}
+
+func (h *browserHost) shutdown() {
+	if h.closed {
+		return
+	}
+	h.resetSessionTabs()
+	h.closed = true
+	darwinEBMu.Lock()
+	delete(darwinEBHost, h.handleID)
+	darwinEBMu.Unlock()
+	if h.started {
+		h.native.Close()
+		h.started = false
+	}
 }
 
 func (h *browserHost) resetSessionTabs() {
@@ -374,6 +418,9 @@ func (h *browserHost) start() error {
 func (h *browserHost) choices() []browserChoice {
 	candidates := make([]browserEvictionCandidate, 0, len(h.tabs))
 	for _, t := range h.tabs {
+		if t.Owner != "" {
+			continue
+		}
 		candidates = append(candidates, browserEvictionCandidate{
 			TabID:  t.TabID,
 			Title:  t.Title,
@@ -403,7 +450,13 @@ func (h *browserHost) hide() {
 	}
 	t := h.active
 	h.active = nil
-	if t == nil || !t.created {
+	if t != nil {
+		t.scheduleSuspend()
+	}
+}
+func (t *browserTab) scheduleSuspend() {
+	h := t.host
+	if h.active == t || !t.created || t.Owner != "" || t.Operation != "" {
 		return
 	}
 	if t.suspend != nil {
@@ -414,10 +467,10 @@ func (h *browserHost) hide() {
 			return
 		}
 		application.InvokeAsync(func() {
-			if !t.live() || h.closed || h.active == t || t.Loading || h.native == nil {
+			if !t.live() || h.closed || h.active == t || t.Owner != "" || t.Operation != "" || t.Loading || h.native == nil {
 				return
 			}
-			h.native.SuspendMedia(t.TabID)
+			h.native.SetMediaSuspended(t.TabID, true)
 		})
 	})
 }
@@ -475,8 +528,31 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 		return
 	}
 	switch ev.Kind {
+	case "dialog":
+		if t.Paused || t.Owner == "" && t.Operation == "" && t.collabHold == nil {
+			h.native.Show(t.TabID, ev.ErrDesc)
+			return
+		}
+		t.engine.Record("Page.javascriptDialogOpening", []byte(ev.ErrDesc))
+		select {
+		case t.modal <- struct{}{}:
+		default:
+		}
+		t.changed()
+	case "cancelled", "terminated":
+		t.Loading = false
+		if ev.Kind == "terminated" {
+			t.clearDialog()
+			t.reset.Store(true)
+			t.Error = "Web content process terminated"
+		}
+		t.emit()
+	case "blocked":
+		t.Loading = false
+		t.Error = "Blocked desktop origin"
+		t.emit()
 	case "open":
-		if u, err := browserURL(ev.URL); err == nil && h.bridge != nil {
+		if u, err := h.target(ev.URL); err == nil && h.bridge != nil {
 			h.bridge.emitSSE("browser_open", map[string]string{"url": u, "tabId": t.TabID})
 		}
 	case "key":
@@ -484,10 +560,11 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 			h.bridge.emitSSE("browser_key", map[string]any{"tabId": t.TabID, "key": ev.Title})
 		}
 	case "nav_start":
+		t.clearDialog()
 		if ev.NavID > 0 {
 			t.NavigationID = ev.NavID
 		}
-		if u, err := browserURL(ev.URL); err == nil {
+		if u, err := h.target(ev.URL); err == nil {
 			t.URL = u
 		}
 		t.Loading = true
@@ -497,7 +574,7 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 		t.emit()
 	case "metadata":
 		changed := false
-		if u, err := browserURL(ev.URL); err == nil && u != t.URL {
+		if u, err := h.target(ev.URL); err == nil && u != t.URL {
 			t.URL = u
 			changed = true
 		}
@@ -520,7 +597,7 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 		if ev.NavID > 0 && t.NavigationID > 0 && ev.NavID != t.NavigationID {
 			return
 		}
-		if u, err := browserURL(ev.URL); err == nil {
+		if u, err := h.target(ev.URL); err == nil {
 			t.URL = u
 		}
 		if ev.Title != "" {
@@ -529,10 +606,14 @@ func (h *browserHost) handleEvent(ev darwinEBEvent) {
 		t.CanBack = ev.CanBack
 		t.CanForward = ev.CanForward
 		t.Loading = false
+		t.reset.Store(true)
+		t.scheduleSuspend()
 		if ev.OK {
 			t.Error = ""
 		} else {
-			t.Error = formatDarwinNavigationError(ev.ErrDomain, ev.ErrCode)
+			if msg := formatDarwinNavigationError(ev.ErrDomain, ev.ErrCode); msg != "" {
+				t.Error = msg
+			}
 		}
 		t.emit()
 	}
@@ -545,14 +626,21 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	}
 	t := h.tabs[c.TabID]
 	switch c.Action {
+	case "list", "clean_managed":
+		if c.Action == "clean_managed" {
+			h.reap(browserRequest{Type: "clean_all"})
+		}
+		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+	case "pause", "resume", "keep":
+		return h.control(t, c.Action)
 	case "create", "navigate":
-		u, err := browserURL(c.URL)
+		u, err := h.target(c.URL)
 		if err != nil {
 			return empty, err
 		}
 		if t == nil {
-			if len(h.tabs) >= 3 {
-				s := browserState{TabID: c.TabID, URL: u, Limit: h.choices()}
+			if h.userCount() >= 3 {
+				s := browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
 				if h.bridge != nil {
 					h.bridge.emitSSE("browser_state", s)
 				}
@@ -563,7 +651,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 				browserState: browserState{TabID: c.TabID},
 				used:         time.Now(),
 			}
-			h.tabs[c.TabID] = t
+			h.addTab(t)
 		}
 		t.pinned = c.Pinned
 		if t.created && c.Action == "create" {
@@ -581,16 +669,15 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return t.browserState, err
 		}
 		if !t.created {
-			if !h.native.CreateTab(t.TabID, t.URL) {
-				err := fmt.Errorf("failed to create WKWebView tab")
+			if err := t.create(); err != nil {
 				t.Loading = false
 				t.Error = err.Error()
 				t.emit()
 				return t.browserState, err
 			}
-			t.created = true
 			_ = h.layout()
 		} else {
+			t.clearDialog()
 			h.native.Navigate(t.TabID, t.URL)
 		}
 		return t.browserState, nil
@@ -604,6 +691,8 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		if t == nil || !t.created {
 			return empty, nil
 		}
+		t.clearDialog()
+		t.Loading = false
 		h.native.Action(t.TabID, darwinEBActionStop)
 		return t.browserState, nil
 	case "destroy":
@@ -619,6 +708,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return empty, nil
 		}
 		t.pinned = c.Pinned
+		t.ManagedCount = h.managedCount()
 		return t.browserState, nil
 	}
 	kind, ok := map[string]int{
@@ -629,6 +719,8 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	if !ok || t == nil || !t.created {
 		return empty, fmt.Errorf("invalid browser command or missing tab")
 	}
+	t.clearDialog()
+	t.Loading = true
 	h.native.Action(t.TabID, kind)
 	return t.browserState, nil
 }

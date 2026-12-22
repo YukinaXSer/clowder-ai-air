@@ -14,6 +14,7 @@ export interface FriendsListPaneProps {
   loadingCard: boolean;
   busyRequestId: string | null;
   onSelect: (id: string) => void;
+  mobile?: boolean;
   onOpenCard: () => void;
   onOpenAdd: () => void;
   onAcceptRequest: (deviceId: string) => void;
@@ -214,6 +215,7 @@ export function FriendsListPane({
   loadingCard,
   busyRequestId,
   onSelect,
+  mobile = false,
   onOpenCard,
   onOpenAdd,
   onAcceptRequest,
@@ -227,7 +229,7 @@ export function FriendsListPane({
 
   return (
     <aside className="friends-list-pane">
-      <div className="friends-list-head">
+      {!mobile && <div className="friends-list-head">
         <h2 className="friends-list-title">{L("猫猫好友", "Cat Friends")}</h2>
         <div className="friends-head-actions">
           <button
@@ -244,7 +246,7 @@ export function FriendsListPane({
             <span>{L("添加", "Add")}</span>
           </button>
         </div>
-      </div>
+      </div>}
 
       <FriendsMeCard
         snapshot={snapshot}
@@ -296,7 +298,7 @@ export function FriendsListPane({
           <div className="friends-empty-list">{L("加载中…", "Loading…")}</div>
         ) : (snapshot?.friends.length ?? 0) === 0 ? (
           <div className="friends-empty-list">
-            {L(
+            {mobile ? L("还没有好友", "No friends yet") : L(
               "还没有好友。点右上角二维码分享你的永久猫咖号，或点「+ 添加」输入对方的猫咖号。",
               "No friends yet. Share your permanent Friend ID or click Add to send a request.",
             )}

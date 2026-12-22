@@ -1,3 +1,4 @@
+import { ArrowLeftRight } from "lucide-react";
 import { useId } from "react";
 import type { Agent, DetectedHarness, Usage } from "../lib/api";
 import {
@@ -517,6 +518,37 @@ export function AgentAvatar({
           title={getHarnessInfo(adapter).label}
         >
           <HarnessGlyph adapter={adapter} size={Math.round(cornerSize * 0.64)} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function AgentRuntimeBadges({
+  msgRuntime,
+  modelClassName = "",
+}: {
+  msgRuntime: ResolvedMessageRuntimeMeta;
+  modelClassName?: string;
+}) {
+  return (
+    <span className="msg-runtime-group">
+      {msgRuntime.modelBadge && (
+        <span
+          className={`runtime-model-kbd${modelClassName ? ` ${modelClassName}` : ""}${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
+          title={msgRuntime.modelTitle || msgRuntime.modelBadge}
+        >
+          {msgRuntime.isRerouted && <ArrowLeftRight size={11} aria-hidden="true" />}
+          <span>{msgRuntime.modelBadge}</span>
+        </span>
+      )}
+      {msgRuntime.effortBadge && (
+        <span
+          className={`runtime-effort-kbd is-compact${msgRuntime.effortOverridden ? " is-overridden" : ""}`}
+          data-effort-tier={msgRuntime.effortTier ?? undefined}
+          title={msgRuntime.line || msgRuntime.effortBadge}
+        >
+          {msgRuntime.effortBadge}
         </span>
       )}
     </span>

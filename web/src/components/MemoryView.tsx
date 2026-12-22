@@ -205,7 +205,8 @@ function MemoryViewBody({
       {view === "items" && (
         <MemoryItemsPanel
           items={data.items} itemsLoading={data.itemsLoading} itemsErr={data.itemsErr}
-          status={data.status} statusErr={data.statusErr} summary={summary} readyAgents={readyAgents}
+          status={data.status} statusErr={data.statusErr} summary={summary}
+          readyAgent={readyAgent} readyAgents={readyAgents}
           agents={agents} projects={projects} agentMap={agentMap} projectMap={projectMap}
           debouncedQuery={debounced} scopeFilter={scopeFilter} creating={creating}
           onSetCreating={onSetCreating} onOpenSettings={onOpenSettings}
@@ -215,8 +216,10 @@ function MemoryViewBody({
       )}
       {view === "dreams" && (
         <MemoryDreamsPanel
-          dreams={data.dreams} dreamsLoading={data.dreamsLoading} dreamsErr={data.dreamsErr}
-          readyAgent={readyAgent} readyAgents={readyAgents} onRetryDreams={() => void data.loadDreams()}
+          dreams={data.dreams} dreamsVersion={data.dreamsVersion} dreamsLoading={data.dreamsLoading} dreamsErr={data.dreamsErr}
+          readyAgent={readyAgent} readyAgents={readyAgents}
+          agentMap={agentMap} projectMap={projectMap}
+          onRetryDreams={() => void data.loadDreams()}
           onOpenSettings={onOpenSettings} onOpenMemberSettings={onOpenMemberSettings}
           onRollback={data.rollbackDream} onNotice={onNotice}
         />

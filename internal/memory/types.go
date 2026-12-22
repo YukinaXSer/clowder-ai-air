@@ -110,11 +110,55 @@ type ItemView struct {
 	AgentID   string `json:"agentId"`
 	UpdatedAt string `json:"updatedAt"`
 }
+type TranslationView struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
 type DreamRunView struct {
-	ID         string `json:"id"`
-	CreatedAt  string `json:"createdAt"`
-	Summary    string `json:"summary"`
-	RolledBack bool   `json:"rolledBack"`
+	ID              string `json:"id"`
+	CreatedAt       string `json:"createdAt"`
+	Summary         string `json:"summary"`
+	RolledBack      bool   `json:"rolledBack"`
+	Reason          string `json:"reason,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	Owner           string `json:"owner,omitempty"`
+	ChangeCount     int    `json:"changeCount"`
+	RestorableCount int    `json:"restorableCount"`
+	Preview         string `json:"preview,omitempty"`
+	PreviewHidden   bool   `json:"previewHidden,omitempty"`
+}
+type DreamRefView struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+type DreamAfterView struct {
+	Archived string `json:"archived"`
+}
+type DreamChangeView struct {
+	Action             string         `json:"action"`
+	Before             *DreamRefView  `json:"before,omitempty"`
+	After              DreamAfterView `json:"after"`
+	Related            *DreamRefView  `json:"related,omitempty"`
+	Restorable         bool           `json:"restorable"`
+	Unavailable        string         `json:"unavailable,omitempty"`
+	RelatedUnavailable string         `json:"relatedUnavailable,omitempty"`
+}
+type DreamDetailView struct {
+	ID          string            `json:"id"`
+	CreatedAt   string            `json:"createdAt"`
+	Reason      string            `json:"reason,omitempty"`
+	Scope       string            `json:"scope,omitempty"`
+	Owner       string            `json:"owner,omitempty"`
+	Summary     string            `json:"summary"`
+	ChangeCount int               `json:"changeCount"`
+	RolledBack  bool              `json:"rolledBack"`
+	Changes     []DreamChangeView `json:"changes"`
+}
+type DreamRollbackResult struct {
+	Restored   int  `json:"restored"`
+	Skipped    int  `json:"skipped"`
+	RolledBack bool `json:"rolledBack"`
 }
 type Fact struct {
 	Text string `json:"text"`
@@ -122,8 +166,7 @@ type Fact struct {
 	Key  string `json:"key"`
 }
 type Analysis struct {
-	Summary string `json:"summary"`
-	Facts   []Fact `json:"facts"`
+	Facts []Fact `json:"facts"`
 }
 
 func nowRFC3339(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }

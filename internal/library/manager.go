@@ -33,12 +33,13 @@ type Manager struct {
 	localeMu       sync.RWMutex
 	localeFn       func() i18n.Locale
 
-	metaCache      *libraryMetaCache
-	targetCache    *targetDetectCache
-	mcpFileCache   *statCache[[]MCPServer]
-	skillMetaCache *statCache[skillMetaEntry]
-	instrFileCache *statCache[string]
-	viewFlight     viewFlightGroup
+	metaCache        *libraryMetaCache
+	targetCache      *targetDetectCache
+	mcpFileCache     *statCache[[]parsedMCPServer]
+	skillMetaCache   *statCache[skillMetaEntry]
+	skillDigestCache *skillDigestCache
+	instrFileCache   *statCache[string]
+	viewFlight       viewFlightGroup
 }
 
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
@@ -110,15 +111,16 @@ func NewManager(dir string, opts ...Options) *Manager {
 		magpieDir = filepath.Join(home, ".config", "magpie")
 	}
 	return &Manager{
-		dir:            filepath.Clean(dir),
-		homeDir:        filepath.Clean(home),
-		magpieDir:      filepath.Clean(magpieDir),
-		usePATH:        !opt.DisablePATH,
-		metaCache:      newLibraryMetaCache(),
-		targetCache:    newTargetDetectCache(opt.TargetCacheTTL),
-		mcpFileCache:   newStatCache[[]MCPServer](),
-		skillMetaCache: newStatCache[skillMetaEntry](),
-		instrFileCache: newStatCache[string](),
+		dir:              filepath.Clean(dir),
+		homeDir:          filepath.Clean(home),
+		magpieDir:        filepath.Clean(magpieDir),
+		usePATH:          !opt.DisablePATH,
+		metaCache:        newLibraryMetaCache(),
+		targetCache:      newTargetDetectCache(opt.TargetCacheTTL),
+		mcpFileCache:     newStatCache[[]parsedMCPServer](),
+		skillMetaCache:   newStatCache[skillMetaEntry](),
+		skillDigestCache: newSkillDigestCache(),
+		instrFileCache:   newStatCache[string](),
 	}
 }
 
@@ -355,6 +357,8 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 
 	allTargets := m.targets()
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
+	discoveredMCP, discoveredGroups, builtinResiduals := m.discoverMCPState(lib, allTargets)
+	discoveredSkillGroups := m.discoverSkillGroups(lib, allTargets)
 
 	return View{
 		Problems:              problems,
@@ -367,8 +371,11 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 		BuiltinInstrTemplates: BuiltinInstructionTemplates(),
 		MCP:                   buildMCPViews(lib),
 		MCPRouter:             buildRouterView(lib, allTargets, routerStatsFn),
-		DiscoveredMCP:         m.discoverUnmanagedMCP(lib, allTargets),
+		DiscoveredMCP:         discoveredMCP,
+		DiscoveredMCPGroups:   discoveredGroups,
+		BuiltinMCPResiduals:   builtinResiduals,
 		Skills:                m.buildSkillViews(lib),
+		DiscoveredSkillGroups: discoveredSkillGroups,
 		Projects:              buildProjectViews(lib),
 		MagpieDir:             m.magpieDir,
 		MagpieDetected:        magpieErr == nil,
@@ -485,13 +492,30 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 func buildMCPViews(lib *Library) []MCPServer {
 	mcpList := make([]MCPServer, len(lib.MCP))
 	for i, srv := range lib.MCP {
-		mcpList[i] = cloneMCPServer(srv)
+		mcpList[i] = redactMCPServerForView(srv)
 		if v, ok := store.ClipRunes(mcpList[i].Note, store.MaxSummaryRunes); ok {
 			mcpList[i].Note = v
 		}
 	}
 	sort.Slice(mcpList, func(i, j int) bool { return mcpList[i].Name < mcpList[j].Name })
 	return mcpList
+}
+
+// GetMCP returns the stored (unredacted) definition for a single named MCP server.
+// Use View() for list/UI display so credentials remain redacted.
+func (m *Manager) GetMCP(name string) (MCPServer, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lib, _, err := m.loadLocked()
+	if err != nil {
+		return MCPServer{}, false, err
+	}
+	for _, s := range lib.MCP {
+		if s.Name == name {
+			return cloneMCPServer(s), true, nil
+		}
+	}
+	return MCPServer{}, false, nil
 }
 
 func buildProjectViews(lib *Library) []ProjectView {

@@ -269,6 +269,7 @@ function TimelineItemEntry({
       onToggleBody={viewProps.onReleaseBottomPin}
       message={m}
       topicId={viewProps.topic.id}
+      topicExternalKey={viewProps.topic.externalKey}
       agents={viewProps.agents}
       agentMap={viewProps.agentMap}
       runtimeModelLine={meta?.line}

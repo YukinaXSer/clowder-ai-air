@@ -1,5 +1,4 @@
 import {
-  ArrowLeftRight,
   Check,
   Clock,
   Compass,
@@ -22,6 +21,7 @@ import { collectMessageWorkRefs } from "../../lib/works";
 import {
   AVATAR_SIZE,
   AgentAvatar,
+  AgentRuntimeBadges,
   resolveFormattedAgentRuntime,
   resolveMessageRuntime,
 } from "../../ui/AgentAvatar";
@@ -471,26 +471,7 @@ function MobileAgentMessageHeader({
             </span>
           )}
         </span>
-        <span className="msg-runtime-group">
-          {msgRuntime.modelBadge && (
-            <span
-              className={`runtime-model-kbd m-msg-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
-              title={msgRuntime.modelTitle || msgRuntime.modelBadge}
-            >
-              {msgRuntime.isRerouted && <ArrowLeftRight size={11} aria-hidden="true" />}
-              <span>{msgRuntime.modelBadge}</span>
-            </span>
-          )}
-          {msgRuntime.effortBadge && (
-            <span
-              className={`runtime-effort-kbd is-compact${msgRuntime.effortOverridden ? " is-overridden" : ""}`}
-              data-effort-tier={msgRuntime.effortTier ?? undefined}
-              title={msgRuntime.line || msgRuntime.effortBadge}
-            >
-              {msgRuntime.effortBadge}
-            </span>
-          )}
-        </span>
+        <AgentRuntimeBadges msgRuntime={msgRuntime} modelClassName="m-msg-model-kbd" />
       </div>
 
       <div className="m-msg-agent-acts">

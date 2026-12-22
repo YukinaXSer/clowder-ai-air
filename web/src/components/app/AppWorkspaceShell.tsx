@@ -1,14 +1,22 @@
 import React, { Suspense, lazy, useLayoutEffect, useRef, useState } from "react";
-import { DataView } from "../DataView";
-import { LibraryView } from "../LibraryView";
 import { NavRail } from "../NavRail";
 import { NewTopicDraft } from "../NewTopicDraft";
 import { PaneResizer } from "../../ui/PaneResizer";
 import { PluginViewFrame } from "../../ui/PluginViewFrame";
 import { Sidebar } from "../Sidebar";
-import { UsagePage } from "../UsagePage";
-import { WorksLibrary } from "../WorksLibrary";
 
+const DataView = lazy(() =>
+  import("../DataView").then((m) => ({ default: m.DataView })),
+);
+const LibraryView = lazy(() =>
+  import("../LibraryView").then((m) => ({ default: m.LibraryView })),
+);
+const UsagePage = lazy(() =>
+  import("../UsagePage").then((m) => ({ default: m.UsagePage })),
+);
+const WorksLibrary = lazy(() =>
+  import("../WorksLibrary").then((m) => ({ default: m.WorksLibrary })),
+);
 const FriendsView = lazy(() =>
   import("../FriendsView").then((m) => ({ default: m.FriendsView })),
 );
@@ -374,7 +382,11 @@ function AppSecondaryView(props: SecondaryViewProps) {
       </Suspense>
     );
   }
-  return <AppKnowledgeSecondaryView {...props} jumpToTopic={jumpToTopic} />;
+  return (
+    <Suspense fallback={null}>
+      <AppKnowledgeSecondaryView {...props} jumpToTopic={jumpToTopic} />
+    </Suspense>
+  );
 }
 
 function AppNavRailSlot({

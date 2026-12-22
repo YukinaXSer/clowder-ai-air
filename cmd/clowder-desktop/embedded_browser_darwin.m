@@ -61,10 +61,14 @@ typedef struct ClowderEBHost {
 @property (nonatomic, copy) NSString *lastTitle;
 @property (nonatomic, assign) BOOL observing;
 @property (nonatomic, assign) BOOL disposed;
+@property (nonatomic, retain) NSAlert *sheet;
+@property (nonatomic, copy) void (^answer)(BOOL, NSString *);
 @end
 
 @implementation ClowderEBTab
 - (void)dealloc {
+    [_sheet release];
+    [_answer release];
     [_tabID release];
     [_webView release];
     [_delegate release];
@@ -142,7 +146,35 @@ static void clowderEBRestoreMainFocus(ClowderEBHost *host, WKWebView *leaving) {
 @property (nonatomic, assign) ClowderEBTab *tab;
 @end
 
+#include "embedded_wk_darwin.h"
 @implementation ClowderEBTabDelegate
+- (void)holdDialog:(NSString *)kind message:(NSString *)message initial:(NSString *)initial answer:(void (^)(BOOL, NSString *))answer {
+    if (!self.host || self.host->closed || !self.tab || self.tab.disposed || self.tab.answer) {
+        answer(NO, nil);
+        return;
+    }
+    self.tab.answer = answer;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"type":kind, @"initial":initial ?: @"", @"message":message ?: @""} options:0 error:nil];
+    NSString *json = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+    clowderEBEmitTabEvent(self.host, self.tab, "dialog", nil, 1, 0, nil, json);
+}
+- (void)webView:(WKWebView *)wv runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
+    [self holdDialog:@"alert" message:message initial:nil answer:^(BOOL ok, NSString *text){ done(); }];
+}
+- (void)webView:(WKWebView *)wv runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
+    [self holdDialog:@"confirm" message:message initial:nil answer:^(BOOL ok, NSString *text){ done(ok); }];
+}
+- (void)webView:(WKWebView *)wv runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)initial initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))done {
+    [self holdDialog:@"prompt" message:prompt initial:initial answer:^(BOOL ok, NSString *text){ done(ok ? (text ?: initial) : nil); }];
+}
+- (void)webView:(WKWebView *)wv decidePolicyForNavigationResponse:(WKNavigationResponse *)response decisionHandler:(void (^)(WKNavigationResponsePolicy))done {
+    NSString *url = response.response.URL.absoluteString;
+    BOOL allowed = self.host && !self.host->closed && !self.tab.disposed &&
+        ((!response.isForMainFrame && !clowderEBIsAllowedHTTPURL(url)) || clowderEBAllowed(self.host->handleID, url.UTF8String));
+    if (!allowed && response.isForMainFrame) clowderEBEmitTabEvent(self.host,self.tab,clowderEBIsAllowedHTTPURL(url) ? "blocked" : "cancelled",nil,0,0,nil,nil);
+    done(allowed ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
+
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
                       ofObject:(id)object
@@ -172,6 +204,12 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     NSURL *reqURL = navigationAction.request.URL;
     NSString *urlStr = reqURL.absoluteString ?: @"";
 
+    if ((navigationAction.targetFrame.isMainFrame || !navigationAction.targetFrame || clowderEBIsAllowedHTTPURL(urlStr)) &&
+        !clowderEBAllowed(self.host->handleID, urlStr.UTF8String)) {
+        if (navigationAction.targetFrame.isMainFrame) clowderEBEmitTabEvent(self.host,self.tab,clowderEBIsAllowedHTTPURL(urlStr) ? "blocked" : "cancelled",nil,0,0,nil,nil);
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
     // Target blank (new window) or Cmd+Click link opens in a new workbench browser tab.
     BOOL isNewWindow = (navigationAction.targetFrame == nil);
     BOOL isCmdClick = (navigationAction.navigationType == WKNavigationTypeLinkActivated) &&
@@ -195,10 +233,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 
     // Restrict main-frame navigations strictly to HTTP(S), matching Windows browserURL().
     if (navigationAction.targetFrame.isMainFrame) {
-        if (!clowderEBIsAllowedHTTPURL(urlStr)) {
-            decisionHandler(WKNavigationActionPolicyCancel);
-            return;
-        }
+
         self.tab.pendingURL = urlStr;
     }
     decisionHandler(WKNavigationActionPolicyAllow);
@@ -206,10 +241,16 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
     if (self.host == NULL || self.host->closed || self.tab == nil || self.tab.disposed) return;
+    clowderEBClearDialog(self.tab);
     self.tab.currentNavigation = navigation;
     self.tab.navigationID += 1;
     NSString *targetURL = self.tab.pendingURL.length > 0 ? self.tab.pendingURL : webView.URL.absoluteString;
     clowderEBEmitTabEvent(self.host, self.tab, "nav_start", targetURL, 1, 0, nil, nil);
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
+    clowderEBClearDialog(self.tab);
+    clowderEBEmitTabEvent(self.host,self.tab,"terminated",nil,0,0,nil,nil);
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
@@ -263,7 +304,7 @@ createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
         windowFeatures:(WKWindowFeatures *)windowFeatures {
     if (self.host != NULL && !self.host->closed && self.tab != nil && !self.tab.disposed) {
         NSString *u = navigationAction.request.URL.absoluteString ?: @"";
-        if (clowderEBIsAllowedHTTPURL(u)) {
+        if (clowderEBAllowed(self.host->handleID, u.UTF8String)) {
             const char *tabIDC = self.tab.tabID ? [self.tab.tabID UTF8String] : "";
             clowderEBEventCallback(
                 self.host->handleID,
@@ -304,6 +345,7 @@ static void clowderEBDetachKVO(ClowderEBTab *tab) {
 static void clowderEBDisposeTabInternal(ClowderEBHost *host, ClowderEBTab *tab) {
     if (tab == nil || tab.disposed) return;
     tab.disposed = YES;
+    clowderEBClearDialog(tab);
     clowderEBDetachKVO(tab);
     if (tab.webView != nil) {
         clowderEBRestoreMainFocus(host, tab.webView);
@@ -477,7 +519,8 @@ int clowderEBCreateTab(void *hostPtr, const char *tabIDC, const char *urlC) {
             if (host->dataStore != nil) {
                 cfg.websiteDataStore = host->dataStore;
             }
-            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1) configuration:cfg];
+            clowderEBConsole(cfg);
+            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:cfg];
             [cfg release];
             [wv setHidden:YES];
             wv.allowsBackForwardNavigationGestures = YES;
@@ -533,8 +576,11 @@ void clowderEBNavigate(void *hostPtr, const char *tabIDC, const char *urlC) {
             if (tab == nil || tab.disposed || tab.webView == nil) return;
             NSURL *u = [NSURL URLWithString:urlStr];
             if (u == nil) return;
+            clowderEBClearDialog(tab);
             tab.pendingURL = urlStr;
-            [tab.webView loadRequest:[NSURLRequest requestWithURL:u]];
+            NSString *cur = tab.webView.URL.absoluteString ?: tab.lastURL;
+            WKNavigation *nav = [tab.webView loadRequest:[NSURLRequest requestWithURL:u]];
+            clowderEBCheckLoad(host,tab,nav,u,cur);
         }
     });
 }
@@ -590,7 +636,7 @@ void clowderEBHideAll(void *hostPtr) {
     });
 }
 
-void clowderEBSuspendMedia(void *hostPtr, const char *tabIDC) {
+void clowderEBSetMediaSuspended(void *hostPtr, const char *tabIDC, int suspended) {
     if (hostPtr == NULL || tabIDC == NULL) return;
     NSString *tabID = [NSString stringWithUTF8String:tabIDC];
     if (tabID == nil) return;
@@ -604,7 +650,7 @@ void clowderEBSuspendMedia(void *hostPtr, const char *tabIDC) {
                 return;
             }
             if (@available(macOS 12.0, *)) {
-                [tab.webView setAllMediaPlaybackSuspended:YES completionHandler:nil];
+                [tab.webView setAllMediaPlaybackSuspended:(suspended != 0) completionHandler:nil];
             }
         }
     });
@@ -620,20 +666,25 @@ void clowderEBAction(void *hostPtr, const char *tabIDC, int kind) {
             if (host->closed) return;
             ClowderEBTab *tab = host->tabs[tabID];
             if (tab == nil || tab.disposed || tab.webView == nil) return;
+            clowderEBClearDialog(tab);
+            NSString *cur = tab.webView.URL.absoluteString ?: tab.lastURL;
+            WKNavigation *nav = nil;
+            NSURL *dest = nil;
             switch (kind) {
                 case 1: // reload
-                    [tab.webView reload];
+                    nav = [tab.webView reload];
                     break;
                 case 2: // back
-                    if ([tab.webView canGoBack]) [tab.webView goBack];
+                    dest = tab.webView.backForwardList.backItem.URL; nav = [tab.webView goBack];
                     break;
                 case 3: // forward
-                    if ([tab.webView canGoForward]) [tab.webView goForward];
+                    dest = tab.webView.backForwardList.forwardItem.URL; nav = [tab.webView goForward];
                     break;
                 case 4: // stop
                     [tab.webView stopLoading];
                     break;
             }
+            clowderEBCheckLoad(host,tab,nav,dest,cur);
         }
     });
 }

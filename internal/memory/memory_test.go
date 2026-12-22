@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -155,7 +156,7 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	mu.Lock()
 	gotExt, gotAgent, gotUser, gotSystem := extCalls, lastAgent, lastUser, lastSystem
 	mu.Unlock()
-	must(t, gotExt == 1 && gotAgent == "agent-a" && gotSystem == extractSystem && !strings.Contains(gotUser, leak) && strings.Contains(gotUser, "[redacted]"), "redaction %d %s", gotExt, gotAgent)
+	must(t, gotExt == 1 && gotAgent == "agent-a" && gotSystem == extractSystemZh && !strings.Contains(gotUser, leak) && strings.Contains(gotUser, "[redacted]"), "redaction %d %s", gotExt, gotAgent)
 	raw, _ := os.ReadFile(filepath.Join(dir, "memory.db"))
 	must(t, !bytes.Contains(raw, []byte(leak)), "secret in db")
 	events <- Event{Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project, Channel: "dm", AssistantText: "私聊"}
@@ -170,7 +171,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	save(t, svc, actor, Input{Text: "数据库使用SQLite。", Scope: ScopeProject})
 	runs, err := svc.Dream(ctx)
 	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并"), "dream %v %+v", err, runs)
-	must(t, len(lst("SQLite")) == 1 && svc.RollbackDream(ctx, runs[0].ID) == nil && len(lst("SQLite")) == 2, "dream duplicate/rollback %+v", lst("SQLite"))
+	must(t, len(lst("SQLite")) == 1, "dream duplicate %+v", lst("SQLite"))
+	rbRes, err := svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack && len(lst("SQLite")) == 2, "dream duplicate/rollback %v %+v %+v", err, rbRes, lst("SQLite"))
 	m5 := save(t, svc, actor, Input{Text: "缓存使用 Redis 集群", Scope: ScopeProject})
 	m6 := save(t, svc, actor, Input{Text: "缓存使用Redis集群。", Scope: ScopeProject})
 	runs, _ = svc.Dream(ctx)
@@ -180,7 +183,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	if active[0].ID == m6.ID {
 		dupID = m5.ID
 	}
-	must(t, svc.DeleteItem(ctx, dupID) == nil && svc.RollbackDream(ctx, runs[0].ID) == nil, "rollback after forget")
+	must(t, svc.DeleteItem(ctx, dupID) == nil, "forget dup")
+	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Skipped == 1 && rbRes.RolledBack, "rollback after forget %v %+v", err, rbRes)
 	active = lst("Redis")
 	must(t, len(active) == 1 && active[0].ID != dupID, "rollback revived forgotten %+v", active)
 	dup1 := save(t, svc, actor, Input{Text: "部署使用 Docker Compose。", Scope: ScopeProject})
@@ -189,7 +194,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	keyOld := save(t, svc, actor, Input{Text: "部署端口: 8081", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
 	keyNew := save(t, svc, actor, Input{Text: "部署端口: 8082", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
 	runs, _ = svc.ListDreams(ctx)
-	must(t, keyOld.ID != keyNew.ID && len(runs) > 0 && runs[0].Summary == "冲突消解 1 条" && svc.RollbackDream(ctx, runs[0].ID) == nil, "key correction %+v %+v %+v", keyOld, keyNew, runs)
+	must(t, keyOld.ID != keyNew.ID && len(runs) > 0 && runs[0].Summary == "冲突消解 1 条", "key correction %+v %+v %+v", keyOld, keyNew, runs)
+	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack, "correction rollback %v %+v", err, rbRes)
 	active = lst("8081")
 	must(t, len(active) == 1 && active[0].ID == keyOld.ID, "correction rollback %+v", active)
 	semOld := save(t, svc, actor, Input{Text: "生产数据库是 PostgreSQL 15", Scope: ScopeProject})
@@ -198,7 +205,9 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	proposal = `{"proposals":[{"older":"` + semOld.ID + `","newer":"` + semNew.ID + `","reason":"duplicate"}]}`
 	mu.Unlock()
 	runs, err = svc.Dream(ctx)
-	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并") && len(lst("PostgreSQL")) == 1 && svc.RollbackDream(ctx, runs[0].ID) == nil && len(lst("PostgreSQL")) == 2, "completer dream %v %+v", err, runs)
+	must(t, err == nil && len(runs) > 0 && strings.Contains(runs[0].Summary, "去重合并") && len(lst("PostgreSQL")) == 1, "completer dream %v %+v", err, runs)
+	rbRes, err = svc.RollbackDream(ctx, runs[0].ID)
+	must(t, err == nil && rbRes.Restored >= 1 && rbRes.RolledBack && len(lst("PostgreSQL")) == 2, "completer rollback %v %+v %+v", err, rbRes, lst("PostgreSQL"))
 	_, err = svc.SetConfig(ctx, Config{DreamEnabled: true, DreamIntervalMinutes: 1, AgentID: "agent-a"})
 	must(t, err == nil && svc.WorkerRunning(), "dream worker %v", err)
 	time.Sleep(100 * time.Millisecond)
@@ -264,7 +273,9 @@ func TestWALAndV1Upgrade(t *testing.T) {
 	list, err := svc.Search(ctx, Actor{Project: oldProj}, Query{Query: "SQLite", Limit: 10})
 	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-1" && list[0].Updated == 1700000000000 && list[0].Version == 1, "legacy search %v %+v", err, list)
 	runs, err := svc.ListDreams(ctx)
-	must(t, err == nil && len(runs) == 1 && runs[0].ID == "legacy-run" && svc.RollbackDream(ctx, "legacy-run") == nil, "legacy dreams %v %+v", err, runs)
+	must(t, err == nil && len(runs) == 1 && runs[0].ID == "legacy-run", "legacy dreams %v %+v", err, runs)
+	rbRes, err := svc.RollbackDream(ctx, "legacy-run")
+	must(t, err == nil && rbRes.Restored == 1 && rbRes.Skipped == 0 && rbRes.RolledBack, "legacy rollback %v %+v", err, rbRes)
 	list, err = svc.Search(ctx, Actor{Project: oldProj}, Query{Query: "旧库去重条目", Limit: 10})
 	must(t, err == nil && len(list) == 1 && list[0].ID == "legacy-2" && list[0].Archived == "", "legacy rollback %v %+v", err, list)
 	_, err = svc.Save(ctx, Actor{Project: oldProj}, Input{Text: "升级后新记忆", Scope: ScopeProject})
@@ -643,7 +654,7 @@ func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 				dl, ok := ctx.Deadline()
 				must(t, ok, "expected deadline on %s call", system)
 				rem := time.Until(dl)
-				if system == extractSystem {
+				if system == extractSystemZh || system == extractSystemEn {
 					extractRem = rem
 					return `{"summary":"","facts":[]}`, nil
 				}
@@ -782,4 +793,320 @@ func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 			must(t, elapsed >= 4*time.Second && elapsed <= 6*time.Second, "cancel elapsed=%v", elapsed)
 		})
 	})
+}
+
+func TestDreamTransparencyRelatedRedactionAndRollback(t *testing.T) {
+	ctx := context.Background()
+	svc := openSvc(t, t.TempDir())
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj")}
+
+	// 1. Key correction records Related snapshot, preview, and reason.
+	oldRule := save(t, svc, actor, Input{Text: "旧规则：发布前跑全量测试", Kind: KindRule, Scope: ScopeProject, Key: "release.check"})
+	newRule := save(t, svc, actor, Input{Text: "新规则：发布前跑单测和静态门禁", Kind: KindRule, Scope: ScopeProject, Key: "release.check"})
+	runs, err := svc.ListDreams(ctx)
+	must(t, err == nil && len(runs) == 1, "list dreams %v %+v", err, runs)
+	r := runs[0]
+	must(t, r.Reason == "correction" && r.Scope == ScopeProject && r.ChangeCount == 1 && !r.PreviewHidden && strings.Contains(r.Preview, "旧规则"), "run view %+v", r)
+	detail, err := svc.GetDreamDetail(ctx, r.ID)
+	must(t, err == nil && len(detail.Changes) == 1, "detail %v %+v", err, detail)
+	ch := detail.Changes[0]
+	must(t, ch.Action == "superseded" && ch.Restorable && ch.Before != nil && ch.Before.ID == oldRule.ID && ch.Related != nil && ch.Related.ID == newRule.ID, "detail change %+v", ch)
+
+	// 2. Forgetting Related hides Related text strictly while keeping Before readable.
+	must(t, svc.DeleteItem(ctx, newRule.ID) == nil, "forget related")
+	detail, err = svc.GetDreamDetail(ctx, r.ID)
+	must(t, err == nil && detail.Changes[0].Related == nil && detail.Changes[0].RelatedUnavailable == "forgotten" && detail.Changes[0].Before != nil && detail.Changes[0].Restorable, "related redaction %+v", detail.Changes[0])
+
+	// 3. Forgetting Before (via forgotten row with same fingerprint) hides both Preview and Detail Before.
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		forgotten := oldRule
+		forgotten.ID = "forgotten-copy"
+		forgotten.Archived = "forgotten"
+		return svc.put(ctx, tx, &forgotten)
+	}) == nil, "seed forgotten copy")
+	runs, err = svc.ListDreams(ctx)
+	must(t, err == nil && runs[0].PreviewHidden && runs[0].Preview == "", "preview hidden %+v", runs[0])
+	detail, err = svc.GetDreamDetail(ctx, r.ID)
+	must(t, err == nil && detail.Changes[0].Before == nil && detail.Changes[0].Unavailable == "forgotten" && !detail.Changes[0].Restorable, "before redaction %+v", detail.Changes[0])
+
+	// 4. Rollback reports skipped count when blocked by forgotten fence.
+	rb, err := svc.RollbackDream(ctx, r.ID)
+	must(t, err == nil && rb.Restored == 0 && rb.Skipped == 1 && rb.RolledBack, "rollback skipped %v %+v", err, rb)
+
+	// 5. Legacy dream JSON without related field degrades cleanly.
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		legacyOld := Memory{ID: "leg-old", Scope: ScopeGlobal, Kind: KindFact, Text: "早期规则正文内容", Version: 1, Updated: 1700000000000}
+		legacyAfter := legacyOld
+		legacyAfter.Archived = "superseded"
+		raw, _ := json.Marshal([]dreamChange{{Before: legacyOld, After: legacyAfter, Action: "superseded"}})
+		if err := svc.put(ctx, tx, &legacyAfter); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO dream_runs(id,scope,owner,at,reason,summary,changes,rolled_back) VALUES('leg-run','global','',1700000000001,'correction','冲突消解 1 条',?,0)", string(raw))
+		return err
+	}) == nil, "seed legacy run")
+	legDetail, err := svc.GetDreamDetail(ctx, "leg-run")
+	must(t, err == nil && len(legDetail.Changes) == 1 && legDetail.Changes[0].Related == nil && legDetail.Changes[0].RelatedUnavailable == "" && legDetail.Changes[0].Before != nil && legDetail.Changes[0].Restorable, "legacy detail %+v", legDetail)
+
+	// 6. Unknown dream returns ErrNotFound.
+	_, err = svc.GetDreamDetail(ctx, "missing-dream-id")
+	must(t, errors.Is(err, ErrNotFound), "missing detail err %v", err)
+
+	// 7. dreamTx skips stale versions and does not record unapplied changes.
+	fresh := save(t, svc, actor, Input{Text: "并发版本一", Scope: ScopeProject})
+	stale := fresh
+	freshUpdated := fresh
+	freshUpdated.Text = "并发版本二"
+	must(t, svc.UpdateItem(ctx, fresh.ID, freshUpdated.Text, freshUpdated.Kind) == nil, "bump version")
+	after := stale
+	after.Archived = "duplicate"
+	var skippedRun DreamRunView
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		skippedRun, e = svc.dreamTx(ctx, tx, ScopeProject, actor.Project, "idle", []dreamChange{{Before: stale, After: after, Action: "duplicate"}})
+		return e
+	}) == nil, "dreamTx stale")
+	must(t, skippedRun.ChangeCount == 0 && skippedRun.Summary == "无需整理", "stale edit should be skipped %+v", skippedRun)
+
+	// 8. dreamTx skips edits when Related was forgotten/modified concurrently (SE P1-2).
+	older := save(t, svc, actor, Input{Text: "保留项失效测试-旧", Scope: ScopeProject})
+	newer := save(t, svc, actor, Input{Text: "保留项失效测试-新", Scope: ScopeProject})
+	must(t, svc.DeleteItem(ctx, newer.ID) == nil, "forget newer before commit")
+	olderAfter := older
+	olderAfter.Archived = "duplicate"
+	relCopy := newer
+	var staleRelRun DreamRunView
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		staleRelRun, e = svc.dreamTx(ctx, tx, ScopeProject, actor.Project, "idle", []dreamChange{{Before: older, After: olderAfter, Related: &relCopy, Action: "duplicate"}})
+		return e
+	}) == nil, "dreamTx stale related")
+	must(t, staleRelRun.ChangeCount == 0 && staleRelRun.Summary == "无需整理", "stale related should be skipped %+v", staleRelRun)
+	stillActive, err := svc.Search(ctx, actor, Query{Query: "保留项失效测试-旧", Limit: 5})
+	must(t, err == nil && len(stillActive) == 1 && stillActive[0].ID == older.ID, "older must stay active %+v %v", stillActive, err)
+
+	// 9. recordDream does not leak raw Preview (SE P1-1), and ListDreams reports RestorableCount (SE P2-2).
+	must(t, r.ChangeCount == 1 && r.RestorableCount == 1, "expected restorable count 1, got %+v", r)
+	var directRun DreamRunView
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		directRun, e = svc.recordDream(ctx, tx, ScopeProject, actor.Project, "manual", "去重合并 1 条", []dreamChange{{Before: oldRule, After: oldRule, Action: "duplicate"}})
+		return e
+	}) == nil, "recordDream direct")
+	must(t, directRun.Preview == "", "recordDream must not return unredacted preview, got %q", directRun.Preview)
+	listedAfter, err := svc.ListDreams(ctx)
+	must(t, err == nil, "list dreams after direct %v", err)
+	for _, lr := range listedAfter {
+		if lr.ID == directRun.ID {
+			must(t, lr.PreviewHidden && lr.Preview == "" && lr.RestorableCount == 0, "forgotten run should hide preview and report restorableCount=0: %+v", lr)
+		}
+	}
+}
+
+func TestExtractPromptContractsByLocale(t *testing.T) {
+	must(t, extractSystemZh != extractSystemEn, "zh and en extract prompts must differ")
+	must(t, strings.Contains(extractSystemZh, "简体中文") && !strings.Contains(extractSystemZh, `"summary"`),
+		"zh prompt must require Simplified Chinese and drop summary: %s", extractSystemZh)
+	must(t, strings.Contains(extractSystemEn, "English") && !strings.Contains(extractSystemEn, `"summary"`),
+		"en prompt must require English and drop summary: %s", extractSystemEn)
+	must(t, strings.Contains(extractSystemZh, `{"facts":[]}`) && strings.Contains(extractSystemEn, `{"facts":[]}`),
+		"both prompts must allow returning no facts")
+	must(t, extractSystemFor(i18n.LocaleZhCN) == extractSystemZh && extractSystemFor(i18n.LocaleEn) == extractSystemEn,
+		"extractSystemFor locale mapping broken")
+}
+
+func TestAutoExtractFollowsConfiguredLocale(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		locale     func(context.Context) i18n.Locale
+		wantSystem string
+	}{
+		{"default_zh", nil, extractSystemZh},
+		{"explicit_en", func(context.Context) i18n.Locale { return i18n.LocaleEn }, extractSystemEn},
+		{"empty_fallback_zh", func(context.Context) i18n.Locale { return "" }, extractSystemZh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotSystem string
+			var gotUser string
+			comp := func(_ context.Context, agentID, system, user string) (string, error) {
+				gotSystem, gotUser = system, user
+				return `{"facts":[{"text":"提炼语言跟随界面语言","kind":"fact"}]}`, nil
+			}
+			opts := []Option{WithCompleter(comp)}
+			if tc.locale != nil {
+				opts = append(opts, WithLocale(tc.locale))
+			}
+			svc := openSvc(t, t.TempDir(), opts...)
+			_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+			must(t, err == nil, "set config: %v", err)
+			actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "p-locale")}
+			err = svc.handleTurn(ctx, svc.Store, comp, Event{
+				Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project,
+				Channel: "public", UserText: "记住：提炼语言要跟界面一致", AssistantText: "收到",
+			})
+			must(t, err == nil, "handleTurn: %v", err)
+			must(t, gotSystem == tc.wantSystem && strings.Contains(gotUser, "提炼语言"),
+				"extract prompt locale mismatch: system=%q user=%q", gotSystem, gotUser)
+			items, err := svc.ListItems(ctx, "提炼语言", ScopeProject)
+			must(t, err == nil && len(items) == 1 && items[0].Kind == KindFact && items[0].Text == "提炼语言跟随界面语言",
+				"fact not saved: %+v %v", items, err)
+		})
+	}
+}
+
+func TestAutoExtractIgnoresLegacySummaryAndSavesExplicitEpisode(t *testing.T) {
+	ctx := context.Background()
+	var reply string
+	comp := func(context.Context, string, string, string) (string, error) { return reply, nil }
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp))
+	_, err := svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config: %v", err)
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "p-summary")}
+	run := func(assistant string) {
+		t.Helper()
+		err := svc.handleTurn(ctx, svc.Store, comp, Event{
+			Kind: "turn", TopicID: "topic-1", AgentID: actor.Agent, Project: actor.Project,
+			Channel: "public", UserText: "这条消息只是任务流转汇报", AssistantText: assistant,
+		})
+		must(t, err == nil, "handleTurn: %v", err)
+	}
+
+	// Legacy models may still emit a summary; it must be silently ignored and never stored as an episode.
+	reply = `{"summary":"该消息仅说明任务流转，没有值得长期记住的规则","facts":[]}`
+	run("已流转")
+	items, err := svc.ListItems(ctx, "", ScopeProject)
+	must(t, err == nil && len(items) == 0, "legacy summary stored as memory: %+v %v", items, err)
+
+	// An explicitly structured episode fact remains accepted.
+	reply = `{"summary":"元评价","facts":[{"text":"发布前必须实跑全量相关门禁","kind":"episode"}]}`
+	run("记住了")
+	items, err = svc.ListItems(ctx, "全量相关门禁", ScopeProject)
+	must(t, err == nil && len(items) == 1 && items[0].Kind == KindEpisode && items[0].Text == "发布前必须实跑全量相关门禁",
+		"explicit episode not saved: %+v %v", items, err)
+}
+
+func TestTranslateItemReadOnlyFenceAndErrors(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	var gotSys, gotUser, reply string
+	var compErr error
+	comp := func(c context.Context, agentID, system, user string) (string, error) {
+		calls++
+		gotSys, gotUser = system, user
+		if compErr != nil {
+			return "", compErr
+		}
+		return reply, nil
+	}
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp), WithExtractTimeout(80*time.Millisecond))
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj-tr")}
+	saved := save(t, svc, actor, Input{
+		Text:  "Always run go test before merging PRs into main",
+		Kind:  KindRule,
+		Scope: ScopeGlobal,
+	})
+	var beforeVer int64
+	var beforeUpd int64
+	must(t, svc.db.QueryRowContext(ctx, "SELECT version, updated FROM memories WHERE id=?", saved.ID).Scan(&beforeVer, &beforeUpd) == nil, "read before")
+
+	// Empty id fails early without calling the model.
+	_, err := svc.TranslateItem(ctx, "  ")
+	must(t, errors.Is(err, ErrInvalid) && calls == 0, "empty id: %v calls=%d", err, calls)
+
+	// Missing item returns ErrNotFound without calling the model.
+	_, err = svc.TranslateItem(ctx, "missing-id")
+	must(t, errors.Is(err, ErrNotFound) && calls == 0, "missing id: %v calls=%d", err, calls)
+
+	// Missing agent returns ErrAgentRequired without calling the model.
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, ErrAgentRequired) && calls == 0, "no agent: %v calls=%d", err, calls)
+
+	// Configure agent and test read-only translation.
+	_, err = svc.SetConfig(ctx, Config{Enabled: true, DreamIntervalMinutes: 60, AgentID: "agent-a"})
+	must(t, err == nil, "set config: %v", err)
+	reply = "```json\n{\"text\":\"合并 PR 前始终运行 go test\"}\n```"
+	res, err := svc.TranslateItem(ctx, saved.ID)
+	must(t, err == nil && res.ID == saved.ID && res.Text == "合并 PR 前始终运行 go test", "translate: %+v %v", res, err)
+	must(t, strings.Contains(gotSys, "不可信") && strings.Contains(gotSys, "简体中文"), "prompt: %s", gotSys)
+	must(t, strings.Contains(gotUser, "Always run go test"), "user prompt: %s", gotUser)
+
+	// Historical rows containing secret-like strings are redacted before reaching the model.
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		legacy := Memory{ID: "legacy-secret", Scope: ScopeGlobal, Kind: KindFact, Text: "Use gateway token=secret123 for staging", Version: 1, Updated: 1700000000000}
+		return svc.put(ctx, tx, &legacy)
+	}) == nil, "seed legacy secret row")
+	_, err = svc.TranslateItem(ctx, "legacy-secret")
+	must(t, err == nil, "translate legacy secret: %v", err)
+	must(t, !strings.Contains(gotUser, "secret123") && strings.Contains(gotUser, "[redacted]"), "redaction: %s", gotUser)
+
+	// Database row must stay completely untouched.
+	var afterText string
+	var afterVer, afterUpd int64
+	must(t, svc.db.QueryRowContext(ctx, "SELECT text, version, updated FROM memories WHERE id=?", saved.ID).Scan(&afterText, &afterVer, &afterUpd) == nil, "read after")
+	must(t, afterText == saved.Text && afterVer == beforeVer && afterUpd == beforeUpd, "db mutated: text=%q ver=%d/%d upd=%d/%d", afterText, afterVer, beforeVer, afterUpd, beforeUpd)
+
+	// Invalid JSON and unsafe output are rejected.
+	reply = `{"text":""}`
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, errBadOutput), "empty json text: %v", err)
+	reply = `not-json`
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, errBadOutput), "bad json: %v", err)
+
+	// Timeout maps to DeadlineExceeded.
+	compErr = context.DeadlineExceeded
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, context.DeadlineExceeded), "timeout: %v", err)
+	compErr = nil
+
+	// Forgotten item and forgotten-fence twin must never be sent to the model.
+	twin := save(t, svc, actor, Input{Text: "Internal build cache lives in .tools/gocache", Kind: KindFact, Scope: ScopeGlobal})
+	must(t, svc.write(ctx, func(tx *sql.Tx) error {
+		f := twin
+		f.ID = "forgotten-twin"
+		f.Archived = "forgotten"
+		return svc.put(ctx, tx, &f)
+	}) == nil, "seed forgotten twin")
+	prevCalls := calls
+	_, err = svc.TranslateItem(ctx, twin.ID)
+	must(t, errors.Is(err, ErrNotFound) && calls == prevCalls, "fenced twin must not call model: %v calls=%d/%d", err, calls, prevCalls)
+	must(t, svc.DeleteItem(ctx, saved.ID) == nil, "forget item")
+	_, err = svc.TranslateItem(ctx, saved.ID)
+	must(t, errors.Is(err, ErrNotFound) && calls == prevCalls, "forgotten item must not call model: %v calls=%d/%d", err, calls, prevCalls)
+}
+
+func TestTranslateVisibleItemScope(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	comp := func(context.Context, string, string, string) (string, error) {
+		calls++
+		return `{"text":"同范围译文"}`, nil
+	}
+	svc := openSvc(t, t.TempDir(), WithCompleter(comp))
+	_, err := svc.SetConfig(ctx, Config{Enabled: false, DreamEnabled: false, DreamIntervalMinutes: 60, AgentID: "owner"})
+	must(t, err == nil, "set config: %v", err)
+
+	owner := Actor{Agent: "owner"}
+	other := Actor{Agent: "other"}
+	projA := Actor{Project: filepath.Join(t.TempDir(), "proj-a")}
+	projB := Actor{Project: filepath.Join(t.TempDir(), "proj-b")}
+
+	agentMem := save(t, svc, owner, Input{Text: "Owner private preference about local review habits", Kind: KindFact, Scope: ScopeAgent})
+	projMem := save(t, svc, projA, Input{Text: "Project A private build rule for release verification", Kind: KindRule, Scope: ScopeProject})
+	globalMem := save(t, svc, owner, Input{Text: "Global shared rule for running tests before merge", Kind: KindRule, Scope: ScopeGlobal})
+
+	// Cross-agent and cross-project requests must return ErrNotFound without calling the model.
+	_, err = svc.TranslateVisibleItem(ctx, agentMem.ID, other)
+	must(t, errors.Is(err, ErrNotFound) && calls == 0, "cross-agent: %v calls=%d", err, calls)
+	_, err = svc.TranslateVisibleItem(ctx, projMem.ID, projB)
+	must(t, errors.Is(err, ErrNotFound) && calls == 0, "cross-project: %v calls=%d", err, calls)
+
+	// Same-scope and global requests succeed.
+	res, err := svc.TranslateVisibleItem(ctx, agentMem.ID, owner)
+	must(t, err == nil && res.Text == "同范围译文" && calls == 1, "same-agent: %+v %v calls=%d", res, err, calls)
+	res, err = svc.TranslateVisibleItem(ctx, projMem.ID, projA)
+	must(t, err == nil && res.Text == "同范围译文" && calls == 2, "same-project: %+v %v calls=%d", res, err, calls)
+	res, err = svc.TranslateVisibleItem(ctx, globalMem.ID, other)
+	must(t, err == nil && res.Text == "同范围译文" && calls == 3, "global: %+v %v calls=%d", res, err, calls)
 }

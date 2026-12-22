@@ -4,13 +4,17 @@ import { api, type BrowserStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { NumberField } from "../../ui/NumberField";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
+import { DetectedAgentBadges } from "./DiscoveredMcpSection";
+import type { BuiltinResidualProps } from "./mcpDedupHelpers";
 import {
   defaultBrowserUninstallState,
   getBrowserIdleMinPresets,
   getBrowserMaxTabsPresets,
+  resolveBrowserConnState,
   tildePath,
   type LibraryNotice,
 } from "./helpers";
+import "./BuiltinBrowserRow.css";
 
 interface BuiltinBrowserDetailProps {
   browserStatus: BrowserStatus;
@@ -102,6 +106,7 @@ function BuiltinBrowserDetail({
   handleOpenBrowserGuide,
 }: BuiltinBrowserDetailProps) {
   const { L } = useI18n();
+  const { embeddedConnected, extensionConnected, extensionNames } = resolveBrowserConnState(browserStatus);
   const handleSavePolicy = async () => {
     setBusy(true);
     try {
@@ -122,25 +127,61 @@ function BuiltinBrowserDetail({
 
   return (
     <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
-      <div className="lib-detail-row-head">
-        <div className="lib-aside">
-          {L("扩展目录：", "Extension dir: ")}
-          <span className="lib-mono">{tildePath(browserStatus.extensionDir)}</span>
-          {" · "}ID: <span className="lib-mono">{browserStatus.extensionId}</span>
+      <div className="lib-subcard">
+        <div className="lib-subrow">
+          <div className="lib-subrow-who">
+            <div className="lib-subrow-title">
+              {L("内置浏览器（右侧工作台）", "Built-in browser (workbench)")}
+              <span className={`lib-tag${embeddedConnected ? " is-green" : ""}`}>
+                {embeddedConnected ? L("已就绪", "Ready") : L("未连接", "Not connected")}
+              </span>
+            </div>
+            <div className="lib-subrow-desc">
+              {embeddedConnected
+                ? L(
+                    "桌面端原生桥接已连接 · 开箱可用，复用工作台登录态，无需安装扩展。",
+                    "Native desktop bridge connected · ready out of the box with workbench sessions.",
+                  )
+                : L(
+                    "仅桌面端右侧工作台提供原生内置浏览器；当前可改用外置扩展连接。",
+                    "Available in the desktop workbench; use the external extension in web browsers.",
+                  )}
+            </div>
+          </div>
         </div>
-        <div className="lib-detail-acts">
+        <div className="lib-subrow">
+          <div className="lib-subrow-who">
+            <div className="lib-subrow-title">
+              {L("外置浏览器扩展（可选）", "External browser extension (optional)")}
+              <span className={`lib-tag${extensionConnected ? " is-green" : ""}`}>
+                {extensionConnected
+                  ? L(
+                      `已连接 · ${extensionNames.join(" / ") || "Chrome / Edge"}`,
+                      `Connected · ${extensionNames.join(" / ") || "Chrome / Edge"}`,
+                    )
+                  : L("未连接", "Not connected")}
+              </span>
+            </div>
+            <div className="lib-subrow-desc">
+              {L("扩展目录：", "Extension dir: ")}
+              <span className="lib-mono">{tildePath(browserStatus.extensionDir)}</span>
+              {" · "}ID: <span className="lib-mono">{browserStatus.extensionId}</span>
+            </div>
+          </div>
           <button
             type="button"
-            className="btn ghost btn-sm"
+            className="btn btn-sm"
             disabled={busy}
             onClick={() => void handleOpenBrowserGuide()}
           >
             <FolderOpen size={12} />
             <span>
-              {L(
-                `安装 / 打开 ${browserStatus.detectedBrowsers?.[0]?.name || "浏览器"}`,
-                `Install / open ${browserStatus.detectedBrowsers?.[0]?.name || "Browser"}`,
-              )}
+              {extensionConnected
+                ? L("管理扩展", "Manage extension")
+                : L(
+                    `安装 / 打开 ${browserStatus.detectedBrowsers?.[0]?.name || "浏览器"}`,
+                    `Install / open ${browserStatus.detectedBrowsers?.[0]?.name || "Browser"}`,
+                  )}
             </span>
           </button>
         </div>
@@ -162,10 +203,13 @@ interface BuiltinBrowserActionsProps {
   connected: boolean;
   managedCount: number;
   busy: boolean;
+  onToggleDetail: () => void;
   onCleanTabs: () => void;
   onOpenGuide: () => void;
   onUninstall: () => void;
   onAdd: () => void;
+  hasResidual?: boolean;
+  onCleanupResidual?: () => void;
 }
 
 function BuiltinBrowserActions({
@@ -173,10 +217,13 @@ function BuiltinBrowserActions({
   connected,
   managedCount,
   busy,
+  onToggleDetail,
   onCleanTabs,
   onOpenGuide,
   onUninstall,
   onAdd,
+  hasResidual,
+  onCleanupResidual,
 }: BuiltinBrowserActionsProps) {
   const { L } = useI18n();
   return (
@@ -188,7 +235,11 @@ function BuiltinBrowserActions({
       )}
       {hasBrowserMCP ? (
         <>
-          {!connected && (
+          {connected ? (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={onToggleDetail}>
+              {L("管理", "Manage")}
+            </button>
+          ) : (
             <button type="button" className="btn btn-sm" disabled={busy} onClick={onOpenGuide}>
               <ExternalLink size={12} />
               <span>{L("安装引导", "Setup guide")}</span>
@@ -199,10 +250,21 @@ function BuiltinBrowserActions({
           </button>
         </>
       ) : (
-        <button type="button" className="btn primary btn-sm" disabled={busy} onClick={onAdd}>
-          <Plus size={13} />
-          <span>{L("添加", "Add")}</span>
-        </button>
+        <>
+          {hasResidual && onCleanupResidual ? (
+            <button type="button" className="btn danger-ghost btn-sm" disabled={busy} onClick={onCleanupResidual}>
+              {L("清理", "Clean up")}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-sm" onClick={onToggleDetail}>
+              {L("管理", "Manage")}
+            </button>
+          )}
+          <button type="button" className="btn primary btn-sm" disabled={busy} onClick={onAdd}>
+            <Plus size={13} />
+            <span>{L("添加", "Add")}</span>
+          </button>
+        </>
       )}
     </div>
   );
@@ -210,42 +272,58 @@ function BuiltinBrowserActions({
 
 function BuiltinBrowserSummary({
   hasBrowserMCP,
-  connected,
   managedCount,
   browserStatus,
+  residual,
 }: {
   hasBrowserMCP: boolean;
-  connected: boolean;
   managedCount: number;
   browserStatus: BrowserStatus | null;
+  residual?: BuiltinResidualProps["residual"];
 }) {
   const { L } = useI18n();
+  const { embeddedConnected, extensionConnected, connected, extensionNames } = resolveBrowserConnState(browserStatus);
   const idleMins = Math.round((browserStatus?.config?.idleTimeoutSec ?? 180) / 60);
   const maxTabs = browserStatus?.config?.maxTabsPerSession ?? 6;
-  const connectedLabel = connected
-    ? L(
-        `已连接 ${(browserStatus?.browsers ?? []).map((b) => b.browser).join(" / ")}`,
-        `Connected ${(browserStatus?.browsers ?? []).map((b) => b.browser).join(" / ")}`,
-      )
-    : L("等待扩展连接", "Waiting for extension");
+  const extText = extensionNames.join(" / ") || "Chrome / Edge";
 
   return (
     <div className="lib-who">
       <div className="lib-name-line">
         <span className="lib-name">Clowder Browser</span>
-        {hasBrowserMCP ? (
-          <span className={`lib-tag${connected ? " is-green" : " is-warn"}`}>{connectedLabel}</span>
-        ) : connected ? (
-          <span className="lib-tag is-green">{L("扩展已连接", "Extension connected")}</span>
+        <ChevronRight size={13} className="lib-browser-chev" aria-hidden="true" />
+        {hasBrowserMCP && embeddedConnected && extensionConnected ? (
+          <>
+            <span className="lib-tag is-green">{L("内置浏览器", "Built-in browser")}</span>
+            <span className="lib-tag is-green">{L(`外置扩展 · ${extText}`, `Extension · ${extText}`)}</span>
+          </>
+        ) : hasBrowserMCP && embeddedConnected ? (
+          <span className="lib-tag is-green">{L("已连接 · 内置浏览器", "Connected · Built-in")}</span>
+        ) : hasBrowserMCP && extensionConnected ? (
+          <span className="lib-tag is-green">{L(`已连接 ${extText}`, `Connected ${extText}`)}</span>
+        ) : hasBrowserMCP ? (
+          <span className="lib-tag is-warn">{L("等待扩展连接", "Waiting for extension")}</span>
+        ) : embeddedConnected ? (
+          <span className="lib-tag">{L("内置已连 · 未添加", "Built-in ready · Not added")}</span>
         ) : (
           <span className="lib-tag">{L("内置", "Built-in")}</span>
+        )}
+        {!hasBrowserMCP && residual && (
+          <span className="lib-tag is-blue">{L("检测到已有配置", "Existing config detected")}</span>
+        )}
+        {!hasBrowserMCP && residual?.stalePath && (
+          <span className="lib-tag is-warn">{L("原安装路径已失效", "Previous path missing")}</span>
         )}
         {managedCount > 0 && (
           <span className="lib-tag">{L(`托管 ${managedCount} 页`, `${managedCount} managed tab(s)`)}</span>
         )}
       </div>
       <div className="lib-sub">
-        {L("复用日常浏览器登录态 · ", "Reuse your browser sessions · ")}
+        {embeddedConnected
+          ? L("桌面端开箱即用，复用右侧内置浏览器登录态 · ", "Ready on desktop with built-in browser sessions · ")
+          : connected
+            ? L("复用日常浏览器登录态 · ", "Reuse your browser sessions · ")
+            : L("支持桌面内置浏览器与 Chrome / Edge 扩展 · ", "Supports built-in browser and Chrome / Edge extension · ")}
         {idleMins > 0
           ? L(`空闲 ${idleMins} 分钟自动关闭`, `Auto-close after ${idleMins}m idle`)
           : L("已关闭空闲回收", "Idle auto-close off")}
@@ -255,7 +333,7 @@ function BuiltinBrowserSummary({
   );
 }
 
-export interface BuiltinBrowserRowProps {
+export interface BuiltinBrowserRowProps extends BuiltinResidualProps {
   hasBrowserMCP: boolean;
   busy: boolean;
   setBusy: (busy: boolean) => void;
@@ -289,9 +367,13 @@ export function BuiltinBrowserRow({
   setBrowserUninstallModal,
   handleAddBuiltInBrowser,
   handleOpenBrowserGuide,
+  residual,
+  targetById,
+  failedAgents,
+  onCleanupResidual,
 }: BuiltinBrowserRowProps) {
   const { L } = useI18n();
-  const connected = Boolean(browserStatus?.connected);
+  const { connected, extensionConnected } = resolveBrowserConnState(browserStatus);
   const managedCount = browserStatus?.managedCount ?? 0;
 
   const handleCleanTabs = async () => {
@@ -319,26 +401,37 @@ export function BuiltinBrowserRow({
       >
         <span className="lib-glyph lib-browser-glyph">
           <Globe size={14} />
-          <span className={`lib-browser-dot${connected ? " is-on" : ""}`} />
+          <span className={`lib-browser-dot${hasBrowserMCP && connected ? " is-on" : ""}`} />
         </span>
         <BuiltinBrowserSummary
           hasBrowserMCP={hasBrowserMCP}
-          connected={connected}
           managedCount={managedCount}
           browserStatus={browserStatus}
+          residual={residual}
         />
         <BuiltinBrowserActions
           hasBrowserMCP={hasBrowserMCP}
           connected={connected}
           managedCount={managedCount}
           busy={busy}
+          onToggleDetail={() => setBrowserOpen((v) => !v)}
           onCleanTabs={() => void handleCleanTabs()}
           onOpenGuide={() => void handleOpenBrowserGuide()}
-          onUninstall={() => setBrowserUninstallModal(defaultBrowserUninstallState(connected))}
+          onUninstall={() => setBrowserUninstallModal(defaultBrowserUninstallState(extensionConnected))}
           onAdd={() => void handleAddBuiltInBrowser()}
+          hasResidual={Boolean(residual)}
+          onCleanupResidual={onCleanupResidual}
         />
-        <span className="lib-chev"><ChevronRight size={13} /></span>
       </div>
+      {!hasBrowserMCP && residual && targetById && (
+        <div className="lib-residual-foot">
+          <DetectedAgentBadges
+            agentIds={residual.agents}
+            targetById={targetById}
+            failedAgents={failedAgents}
+          />
+        </div>
+      )}
 
       {browserOpen && browserStatus && (
         <BuiltinBrowserDetail

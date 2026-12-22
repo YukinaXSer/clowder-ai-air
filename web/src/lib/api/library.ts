@@ -21,9 +21,12 @@ export interface BrowserOpenResult {
 
 export interface BrowserStatus {
   connected: boolean;
+  embeddedConnected?: boolean;
+  extensionConnected?: boolean;
   browsers: {
     id: string;
     browser: string;
+    kind?: "embedded" | "extension" | string;
     version: string;
     managedCount: number;
     connectedAt: string;
@@ -97,7 +100,53 @@ export interface MemoryCreateRequest { text: string; kind: MemoryKind; scope: Me
 
 export interface MemoryItemsResponse { items: MemoryItem[]; }
 
-export interface MemoryDreamRun { id: string; createdAt: string; summary: string; rolledBack: boolean; }
+export interface MemoryDreamRun {
+  id: string;
+  createdAt: string;
+  summary: string;
+  rolledBack: boolean;
+  reason?: string;
+  scope?: string;
+  owner?: string;
+  changeCount?: number;
+  restorableCount?: number;
+  preview?: string;
+  previewHidden?: boolean;
+}
+
+export interface MemoryDreamRef {
+  id: string;
+  kind: string;
+  text: string;
+}
+
+export interface MemoryDreamChange {
+  action: string;
+  before?: MemoryDreamRef;
+  after: { archived: string };
+  related?: MemoryDreamRef;
+  restorable: boolean;
+  unavailable?: "forgotten" | "missing" | string;
+  relatedUnavailable?: "forgotten" | string;
+}
+
+export interface MemoryDreamDetail {
+  id: string;
+  createdAt: string;
+  reason?: string;
+  scope?: string;
+  owner?: string;
+  summary: string;
+  changeCount: number;
+  rolledBack: boolean;
+  changes: MemoryDreamChange[];
+}
+
+export interface MemoryDreamRollbackResult {
+  restored: number;
+  skipped: number;
+  rolledBack: boolean;
+}
 
 export interface MemoryDreamsResponse { runs: MemoryDreamRun[]; }
 
@@ -190,6 +239,55 @@ export interface LibraryDiscoveredMCP {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  parseIncomplete?: boolean;
+}
+
+export interface LibraryBuiltinMCPResidual {
+  name: string;
+  agents: string[];
+  stalePath?: boolean;
+  sampleCommand?: string;
+}
+
+export interface LibraryDiscoveredMCPVariant {
+  id: string;
+  agents: string[];
+  transport: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys?: string[];
+  envSummary?: Record<string, string>;
+  headerKeys?: string[];
+  headerSummary?: Record<string, string>;
+  parseIncomplete?: boolean;
+  sameAsLibrary?: boolean;
+}
+
+export interface LibraryDiscoveredMCPGroup {
+  name: string;
+  transport: string;
+  agents: string[];
+  hasDiff?: boolean;
+  parseIncomplete?: boolean;
+  inLibrary?: boolean;
+  variants: LibraryDiscoveredMCPVariant[];
+}
+
+export interface LibraryMCPCleanupResult {
+  name: string;
+  removed?: string[];
+  failed?: Record<string, string>;
+  backupPaths?: string[];
+  sync: LibrarySyncResult;
+}
+
+export interface LibraryMCPTakeoverResult {
+  name: string;
+  agents?: string[];
+  failed?: Record<string, string>;
+  backupPaths?: string[];
+  sync: LibrarySyncResult;
 }
 
 export interface LibrarySkill {
@@ -201,6 +299,44 @@ export interface LibrarySkill {
   path: string;
   hasSkillMd: boolean;
   updatedAt?: string;
+}
+
+export interface LibraryDiscoveredSkillVariant {
+  id: string;
+  agents: string[];
+  description?: string;
+  hasSkillMd: boolean;
+  fileCount: number;
+  totalBytes: number;
+  compareIncomplete?: boolean;
+  sameAsLibrary?: boolean;
+}
+
+export interface LibraryDiscoveredSkillGroup {
+  name: string;
+  agents: string[];
+  hasDiff?: boolean;
+  compareIncomplete?: boolean;
+  inLibrary?: boolean;
+  variants: LibraryDiscoveredSkillVariant[];
+}
+
+export interface LibraryDiscoveredSkillPreview {
+  name: string;
+  agent: string;
+  variantId: string;
+  content: string;
+  hasSkillMd: boolean;
+  truncated?: boolean;
+  files: string[];
+}
+
+export interface LibrarySkillTakeoverResult {
+  name: string;
+  backupDir?: string;
+  agents?: string[];
+  failed?: Record<string, string>;
+  sync: LibrarySyncResult;
 }
 
 export interface LibraryProject {
@@ -268,7 +404,10 @@ export interface LibraryViewData {
   mcp: LibraryMCPServer[];
   mcpRouter?: LibraryMCPRouterView;
   discoveredMcp?: LibraryDiscoveredMCP[];
+  discoveredMcpGroups?: LibraryDiscoveredMCPGroup[];
+  builtinMcpResiduals?: LibraryBuiltinMCPResidual[];
   skills: LibrarySkill[];
+  discoveredSkillGroups?: LibraryDiscoveredSkillGroup[];
   projects: LibraryProject[];
   magpieDir?: string;
   magpieDetected: boolean;
@@ -347,6 +486,19 @@ export const libraryApi = {
     req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
+  cleanupBuiltinMCPResidual: (name: string) =>
+    req<LibraryMutationResponse & { result: LibraryMCPCleanupResult }>(
+      `/api/v1/library/mcp/residuals/${encodeURIComponent(name)}/cleanup`,
+      { method: "POST" },
+    ),
+  takeoverDiscoveredMCP: (name: string, sourceAgentId: string, agents: string[], variantId?: string) =>
+    req<LibraryMutationResponse & { result: LibraryMCPTakeoverResult }>(
+      `/api/v1/library/mcp/discovered/${encodeURIComponent(name)}/takeover`,
+      {
+        method: "POST",
+        body: JSON.stringify({ sourceAgentId, variantId: variantId ?? "", agents }),
+      },
+    ),
   setLibraryMCPRouter: (enabled: boolean) =>
     req<LibraryMutationResponse>("/api/v1/library/mcp/router", {
       method: "PUT",
@@ -418,6 +570,18 @@ export const libraryApi = {
   getLibrarySkillContent: (name: string) =>
     req<{ name: string; content: string }>(
       `/api/v1/library/skills/${encodeURIComponent(name)}/content`,
+    ),
+  previewDiscoveredSkill: (name: string, agent: string, variantId: string) =>
+    req<LibraryDiscoveredSkillPreview>(
+      `/api/v1/library/skills/discovered/${encodeURIComponent(name)}/preview?agent=${encodeURIComponent(agent)}&variantId=${encodeURIComponent(variantId)}`,
+    ),
+  takeoverDiscoveredSkill: (name: string, sourceAgent: string, variantId: string, targetAgents: string[]) =>
+    req<LibraryMutationResponse & { result: LibrarySkillTakeoverResult }>(
+      `/api/v1/library/skills/discovered/${encodeURIComponent(name)}/takeover`,
+      {
+        method: "POST",
+        body: JSON.stringify({ sourceAgent, variantId, targetAgents }),
+      },
     ),
   addLibraryProject: (dir: string) =>
     req<LibraryMutationResponse>("/api/v1/library/projects", {
@@ -553,8 +717,15 @@ export const libraryApi = {
       { method: "PUT", body: JSON.stringify(body) }),
   deleteMemoryItem: (id: string) =>
     req<{ ok: boolean }>(`/api/v1/memory/items/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  translateMemoryItem: (id: string, signal?: AbortSignal) =>
+    req<{ id: string; text: string }>(`/api/v1/memory/items/${encodeURIComponent(id)}/translate`, {
+      method: "POST",
+      ...(signal ? { signal } : {}),
+    }),
   listMemoryDreams: () => req<MemoryDreamsResponse>("/api/v1/memory/dreams"),
+  getMemoryDreamDetail: (id: string, signal?: AbortSignal) =>
+    req<MemoryDreamDetail>(`/api/v1/memory/dreams/${encodeURIComponent(id)}`, signal ? { signal } : undefined),
   runMemoryDream: () => req<{ ok: boolean }>("/api/v1/memory/dreams", { method: "POST" }),
   rollbackMemoryDream: (id: string) =>
-    req<{ ok: boolean }>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+    req<MemoryDreamRollbackResult>(`/api/v1/memory/dreams/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
 };

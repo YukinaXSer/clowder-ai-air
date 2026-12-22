@@ -9,7 +9,8 @@ import {
 import { useI18n } from "../lib/i18n";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import { RefreshSpinner } from "../ui/WorkingIndicator";
-import { formatTime, summarizeDMPreview } from "./ChatTimelineRowParts";
+import { formatTime } from "./ChatTimelineRowParts";
+import { FriendPeerTopicChip, resolveDmGroupSummary } from "./FriendTimelineRows";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export interface TimelineDmGroupRowProps {
@@ -33,55 +34,6 @@ function areDmMessagesEqual(a: readonly Message[], b: readonly Message[]): boole
     if (a[i] !== b[i]) return false;
   }
   return true;
-}
-
-function resolveDmGroupSummary(
-  messages: Message[],
-  agentMap: Map<string, Agent>,
-  L: (zh: string, en: string) => string,
-) {
-  const pairNames: string[] = [];
-  const seenIds = new Set<string>();
-  const peerTopicLabels: string[] = [];
-  const seenPeerTopics = new Set<string>();
-  for (const dm of messages) {
-    for (const id of [dm.agentId, dm.recipientAgentId]) {
-      if (id && !seenIds.has(id)) {
-        seenIds.add(id);
-        pairNames.push(agentMap.get(id)?.displayName ?? id);
-      }
-    }
-    if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
-      seenPeerTopics.add(dm.peerTopicId);
-      peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
-    }
-  }
-  const streaming = messages.some((dm) => dm.status === "streaming");
-  const lastDM = messages[messages.length - 1];
-  const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
-  const hasCrossTopic = peerTopicLabels.length > 0;
-  const isFriendGroup = messages.some(
-    (dm) => dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message",
-  );
-  const foldTitle = isFriendGroup
-    ? peerTopicLabels.length === 1
-      ? L(
-          `猫猫好友串门 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-          `Cat Friend · ${peerTopicLabels[0]} · ${messages.length}`,
-        )
-      : L(`猫猫好友串门 · ${messages.length} 条`, `Cat Friends · ${messages.length}`)
-    : hasCrossTopic
-      ? peerTopicLabels.length === 1
-        ? L(
-            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
-          )
-        : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
-      : L(
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
-          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
-        );
-  return { streaming, preview, isFriendGroup, foldTitle };
 }
 
 function TimelineDmItem({
@@ -127,7 +79,13 @@ function TimelineDmItem({
     dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message";
   const peerChip =
     dm.peerTopicId && peerLabel ? (
-      onSelectTopic && !isFriendDM ? (
+      isFriendDM ? (
+        <FriendPeerTopicChip
+          peerTopicId={dm.peerTopicId}
+          peerLabel={peerLabel}
+          onSelectTopic={onSelectTopic}
+        />
+      ) : onSelectTopic ? (
         <button
           type="button"
           className="dm-peer-topic"
@@ -155,7 +113,7 @@ function TimelineDmItem({
         topicId,
         agentId: resendInfo.agentId,
       });
-      if (res.delivered) {
+      if (res.delivered || (res as { status?: string }).status === "pending_approval") {
         setResendState("sent");
       } else {
         setResendState("idle");

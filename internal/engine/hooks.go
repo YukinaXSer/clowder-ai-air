@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -14,6 +15,7 @@ type promptHooks struct {
 	companionPrompt      func(agentID, topicID string) string
 	friendsPrompt        func(loc i18n.Locale) string
 	groupPrompt          func(topicID string, loc i18n.Locale) string
+	friendShareNote      func(deviceID string) string
 }
 
 // turnHooks groups optional runtime, account-binding, and turn-lifecycle observers
@@ -132,6 +134,24 @@ func (e *Engine) notifyGroupReply(ctx context.Context, topicID string, agent sto
 	if fn != nil {
 		go fn(ctx, topicID, agent, replyTo, msg)
 	}
+}
+
+// SetFriendShareNoteResolver registers an optional callback returning the owner's
+// sharing-scope note for a friend device ID (injected outside <friend_message>).
+func (e *Engine) SetFriendShareNoteResolver(fn func(deviceID string) string) {
+	e.hooks.mu.Lock()
+	e.hooks.prompts.friendShareNote = fn
+	e.hooks.mu.Unlock()
+}
+
+func (e *Engine) friendShareNoteFor(deviceID string) string {
+	e.hooks.mu.RLock()
+	fn := e.hooks.prompts.friendShareNote
+	e.hooks.mu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return strings.TrimSpace(fn(strings.TrimSpace(deviceID)))
 }
 
 // SetAuthFailureObserver registers an optional callback notified when a turn fails with ErrorKindAuth.

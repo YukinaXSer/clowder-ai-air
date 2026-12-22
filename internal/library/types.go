@@ -276,16 +276,74 @@ type SkillView struct {
 }
 
 // DiscoveredMCP describes an MCP server found in a local agent config that is not yet in the library.
+// Sensitive env/header literal values are redacted before leaving the backend.
 type DiscoveredMCP struct {
-	Name      string            `json:"name"`
-	AgentID   string            `json:"agentId"`
-	AgentName string            `json:"agentName"`
-	Transport string            `json:"transport"`
-	Command   string            `json:"command,omitempty"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
+	Name            string            `json:"name"`
+	AgentID         string            `json:"agentId"`
+	AgentName       string            `json:"agentName"`
+	Transport       string            `json:"transport"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	URL             string            `json:"url,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	ParseIncomplete bool              `json:"parseIncomplete,omitempty"`
+}
+
+// BuiltinMCPResidual describes an unregistered Clowder built-in MCP entry left behind
+// in local agent configs (e.g. after reinstalling Clowder into a fresh data dir).
+type BuiltinMCPResidual struct {
+	Name          string   `json:"name"`
+	Agents        []string `json:"agents"`
+	StalePath     bool     `json:"stalePath,omitempty"`
+	SampleCommand string   `json:"sampleCommand,omitempty"`
+}
+
+// DiscoveredMCPVariant represents one distinct normalized configuration for a discovered MCP name.
+// Env/Header literal values are never exposed in plaintext; only keys and redacted summaries are returned.
+type DiscoveredMCPVariant struct {
+	ID              string            `json:"id"`
+	Agents          []string          `json:"agents"`
+	Transport       string            `json:"transport"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	URL             string            `json:"url,omitempty"`
+	EnvKeys         []string          `json:"envKeys,omitempty"`
+	EnvSummary      map[string]string `json:"envSummary,omitempty"`
+	HeaderKeys      []string          `json:"headerKeys,omitempty"`
+	HeaderSummary   map[string]string `json:"headerSummary,omitempty"`
+	ParseIncomplete bool              `json:"parseIncomplete,omitempty"`
+	SameAsLibrary   bool              `json:"sameAsLibrary,omitempty"`
+}
+
+// DiscoveredMCPGroup aggregates same-named MCP entries found across local agent configs.
+// When InLibrary is true, it captures agents whose local config still differs from the library entry.
+type DiscoveredMCPGroup struct {
+	Name            string                 `json:"name"`
+	Transport       string                 `json:"transport"`
+	Agents          []string               `json:"agents"`
+	HasDiff         bool                   `json:"hasDiff,omitempty"`
+	ParseIncomplete bool                   `json:"parseIncomplete,omitempty"`
+	InLibrary       bool                   `json:"inLibrary,omitempty"`
+	Variants        []DiscoveredMCPVariant `json:"variants"`
+}
+
+// MCPCleanupResult reports the outcome of cleaning up one built-in MCP residual.
+type MCPCleanupResult struct {
+	Name        string            `json:"name"`
+	Removed     []string          `json:"removed,omitempty"`
+	Failed      map[string]string `json:"failed,omitempty"`
+	BackupPaths []string          `json:"backupPaths,omitempty"`
+	Sync        SyncResult        `json:"sync"`
+}
+
+// MCPTakeoverResult reports the outcome of taking over a discovered MCP server group.
+type MCPTakeoverResult struct {
+	Name        string            `json:"name"`
+	Agents      []string          `json:"agents,omitempty"`
+	Failed      map[string]string `json:"failed,omitempty"`
+	BackupPaths []string          `json:"backupPaths,omitempty"`
+	Sync        SyncResult        `json:"sync"`
 }
 
 // ProjectView is the public view of a configured project.
@@ -320,6 +378,49 @@ type MCPRouterView struct {
 	ServerTools map[string]MCPRouterServerInfo `json:"serverTools,omitempty"`
 }
 
+// SkillTakeoverResult reports the outcome of taking over a discovered external skill directory.
+type SkillTakeoverResult struct {
+	Name      string            `json:"name"`
+	BackupDir string            `json:"backupDir,omitempty"`
+	Agents    []string          `json:"agents,omitempty"`
+	Failed    map[string]string `json:"failed,omitempty"`
+	Sync      SyncResult        `json:"sync"`
+}
+
+// DiscoveredSkillVariant represents one distinct directory variant for a discovered skill.
+type DiscoveredSkillVariant struct {
+	ID                string   `json:"id"`
+	Agents            []string `json:"agents"`
+	Description       string   `json:"description,omitempty"`
+	HasSkillMD        bool     `json:"hasSkillMd"`
+	FileCount         int      `json:"fileCount"`
+	TotalBytes        int64    `json:"totalBytes"`
+	CompareIncomplete bool     `json:"compareIncomplete,omitempty"`
+	SameAsLibrary     bool     `json:"sameAsLibrary,omitempty"`
+}
+
+// DiscoveredSkillGroup aggregates same-named unmanaged skill directories across local agent SkillsDir roots.
+// When InLibrary is true, it captures unmanaged external directories that differ from the library entry (read-only).
+type DiscoveredSkillGroup struct {
+	Name              string                   `json:"name"`
+	Agents            []string                 `json:"agents"`
+	HasDiff           bool                     `json:"hasDiff,omitempty"`
+	CompareIncomplete bool                     `json:"compareIncomplete,omitempty"`
+	InLibrary         bool                     `json:"inLibrary,omitempty"`
+	Variants          []DiscoveredSkillVariant `json:"variants"`
+}
+
+// DiscoveredSkillPreview is returned on demand for inline SKILL.md inspection.
+type DiscoveredSkillPreview struct {
+	Name       string   `json:"name"`
+	Agent      string   `json:"agent"`
+	VariantID  string   `json:"variantId"`
+	Content    string   `json:"content"`
+	HasSkillMD bool     `json:"hasSkillMd"`
+	Truncated  bool     `json:"truncated,omitempty"`
+	Files      []string `json:"files"`
+}
+
 // View is the full snapshot returned by GET /api/v1/library and `clowder library status --json`.
 type View struct {
 	Dir                   string                 `json:"dir"`
@@ -332,7 +433,10 @@ type View struct {
 	MCP                   []MCPServer            `json:"mcp"`
 	MCPRouter             MCPRouterView          `json:"mcpRouter"`
 	DiscoveredMCP         []DiscoveredMCP        `json:"discoveredMcp,omitempty"`
+	DiscoveredMCPGroups   []DiscoveredMCPGroup   `json:"discoveredMcpGroups,omitempty"`
+	BuiltinMCPResiduals   []BuiltinMCPResidual   `json:"builtinMcpResiduals,omitempty"`
 	Skills                []SkillView            `json:"skills"`
+	DiscoveredSkillGroups []DiscoveredSkillGroup `json:"discoveredSkillGroups,omitempty"`
 	Projects              []ProjectView          `json:"projects"`
 	MagpieDir             string                 `json:"magpieDir,omitempty"`
 	MagpieDetected        bool                   `json:"magpieDetected"`

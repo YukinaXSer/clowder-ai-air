@@ -64,6 +64,7 @@ type serverMemoryState struct {
 
 type serverBrowserState struct {
 	relay         *browser.Relay
+	desktopToken  string
 	url           string
 	bin           string
 	detectedMu    sync.Mutex
@@ -373,6 +374,9 @@ func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string,
 	s.lifecycle.handoverMu.Lock()
 	s.lifecycle.startedAt = startedAt
 	s.lifecycle.handoverMu.Unlock()
+	if err := s.initDesktopBrowser(absData); err != nil {
+		log.Printf("init desktop browser: %v", err)
+	}
 	s.SetFeedbackDataPath(absData)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	s.SetLibraryManager(libMgr)

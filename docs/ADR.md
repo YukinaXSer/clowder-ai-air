@@ -40,7 +40,8 @@
 ### 011：猫咖原生浏览器 MCP（`internal/browser` + 内嵌 MV3 扩展 + 三层自动回收）
 为让所有本机 Agent 免配置复用用户日常 Chrome 登录态并摆脱外部扩展依赖，将固定 RSA 公钥/固定扩展 ID 的纯 JS MV3 扩展通过 `//go:embed` 内嵌进单二进制（一键释放到 `~/Clowder Browser Extension`，Chrome 开发者模式加载免上架）；服务端暴露 loopback + 固定 `Origin` 校验的 WebSocket Relay、Streamable HTTP MCP（`/api/v1/browser/mcp`）与增量无障碍树 Diff，CLI 提供 `clowder mcp browser` stdio 桥与 `clowder browser install/status/clean`。实行所有权硬隔离与三层自动回收（stdio 退出秒收、空闲 3 分钟定时回收、单会话上限 6 页 LRU 淘汰），并配防误伤护栏（拖出 `Clowder` 分组、专注浏览 ≥4 秒或在 Popup 点保留即转交人类所有权，永不误关用户自有标签页）。
 - **曾考虑的方案**：上架 Chrome Web Store，或由猫咖拉起独立无头 Chromium/Playwright 进程。因前者引入审核周期与外部账号依赖、后者无法复用用户日常 Chrome 登录态而否决。
-- **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，引用用户标签页时一律克隆同 URL 到独立分组内操作。
+- **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，外置扩展引用用户标签页时一律克隆同 URL 到独立分组内操作。桌面内置浏览器通过无 Origin、实例凭证鉴权的回环连接复用 Relay。模式 A 允许显式引用用户页原地协同，须明确展示操控方与动作，暂停后宿主硬拦截。保留操作解除托管，所有关闭与回收命令均不得关闭用户页。
+- macOS 内置端仅使用公开 WKWebView API。宿主地址检查覆盖框架导航、新窗口和导航响应，不保证请求发出前拦截重定向或所有子资源。后端另校验 Host 与请求携带的 Origin，桌面桥另校验实例令牌。快照与交互基于主文档 DOM 和合成事件，控制台仅记录当前文档脚本日志与异常，截图仅支持视口 PNG。文件上传、长截图、网络日志和 Cookie 管理需使用外置 Chrome 扩展。
 
 ### 012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch` + `clowder mcp web-search`）
 为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗），失败或未登录时降级到自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
@@ -68,6 +69,7 @@
 - **影响与约束**：插件 ID 严禁覆盖内置 CLI 与 `mock`；静态资产托管严格校验图片扩展名与符号链接防目录穿越；单个损坏插件仅标 `error` 隔离，绝不阻塞主服务启动或其他 CLI；官方与推荐插件应优先提供应用内一键下载安装、装卸生命周期与真实用量管理能力，而非仅放置官网下载外链。
 
 ### 017a：统一结构化审批底座与常驻收件箱（`approvals` 单表 + 侧栏轻抽屉 + 话题原位审批）
+好友外发 `friend.send` 沿用本机 API 与标准审批。旧好友缺省自动发送，新好友或未知非空策略先询问。服务端从规范化载荷生成预览，正文最多 2,000 个 Unicode 码点。批准后核对来源话题仍可用，按完整设备 ID 发送，仅成功时写外发记录。
 将「结构化拍板（`decision`）」与「服务端副作用门禁（`action`）」收敛到 SQLite 单表 `approvals` 与 `Engine.RegisterApprovalHandler` 注册表；CLI 提供 `clowder ask`、`clowder approve`、`clowder schedule propose` 异步落单（不阻塞 CLI 进程）。人类批准时通过 SQLite CAS 原子结算防重复执行，批准后执行服务端副作用并将简洁结构化回执写回原话题（运行中走 `Steer`，空闲按 `wakePolicy` 唤醒）。左栏顶置常驻「收件箱（Inbox）」，采用推入式轻抽屉 + 话题原位审批卡并通过 `approval_updated` SSE 双边同步。
 - **曾考虑的方案**：按业务自建多张 proposal 表 + Outbox，或另增独立「审批中心」整岛与「待我回复」并存。因单 SQLite 下拆表徒增双写债、双收件口割裂心智而否决。
 - **影响与约束**：收件箱不另建聚合表，`GET /api/v1/inbox` 直接组合 `approvals` 与 `needs_reply`/`error` 话题避免双写；严禁将高危/持久副作用改为纯 prompt 口头确认绕过 `approvals` 门禁。
@@ -90,7 +92,7 @@
 ### 020：猫猫好友跨机互联（`internal/friends` 零新表 + 独立内网薄口 + 无状态盲转中继 + 方案 A 独立主从整岛）
 在数据目录旁以 `0600` 权限持久化 `<dataDir>/friends.json`（零新增 SQLite 表），复用 `relay.json` 的长期 ECDSA P-256 身份密钥派生永久固定猫咖号（16 位 `XXXX-XXXX-XXXX-XXXX`）与永久离线名片码（`clowder-card://…`，纯内网无中继可用）。加好友统一采用微信式双向申请审批：发起方通过永久猫咖号完成无信任中继验身挑战（校验 `sha256(signPub)[:8] == deviceId` + 签名）后发送 E2EE 好友申请，接收方在好友页「新的朋友」点「同意 / 拒绝」（同意后经 E2EE 推回确认，离线时上线自动探测同步；支持「允许通过猫咖号加我」总开关，双方互加自动通过）。发送时并行竞速探测对方独立内网薄口（`0.0.0.0:<port>` 仅收发验签加密好友包，严禁暴露主服务 `127.0.0.1`），不可达时降级走官方中继无状态 `peer_send`/`peer_recv`/`peer_ack` 盲转（零落盘、不看密文、对方离线秒回同步错误不隐式排队）；每个好友懒建并复用唯一独立话题（`topics.external_key = "clowder:friend:<deviceId>"`），工作话题外发询问凭 `threadId` 落回原话题折叠留痕，提示词用 `<friend_message>` 隔离外部猫边界并设 `MaxFriendHops = 6` 防复读；CLI 提供 `clowder friend list|id|add|requests|accept|reject|send|rm|probe`。前端采用 `NavRail` 独立主从整岛 `FriendsView`。
 - **曾考虑的方案**：收进设置弹窗或左栏轻抽屉、在中继侧建离线信箱暂存、直接暴露主端口做内网通信，以及早期 24 小时一次性短码免审添加。因中继坚持无状态、主服务严禁脱离 loopback、独立主从整岛空间最舒展，且永久猫咖号 + 好友审批既无 24h 失效痛点又能防止公开分享后被陌生人消耗额度，故定稿并彻底移除 24h 一次性邀请码。
-- **影响与约束**：不新增 SQLite 表；删好友立即清除对方公钥使后续包验签拒收；未发起过申请的陌生人伪造 `friend_accept` 一律按 `ErrUnauthorizedPeer` 拒收；热交接 `SetDraining` 与停机时同步关闭独立内网薄口；改动 `internal/relay/` 后发版须同步执行 `make deploy-relay`。
+- **影响与约束**：不新增 SQLite 表；删好友立即清除对方公钥使后续包验签拒收；未发起过申请的陌生人伪造 `friend_accept` 一律按 `ErrUnauthorizedPeer` 拒收；热交接 `SetDraining` 与停机时同步关闭独立内网薄口；每位好友的开放猫名单为空时继承全局，否则只取交集，空交集不回退，名片显式空数组清除旧缓存；分享提醒限 200 个 Unicode 码点，仅供本地提示词使用；好友专属话题不自动注入 companion 活记忆；手机仅开放好友清单读取、名片与单好友修改及打开独立话题路由；改动 `internal/relay/` 后发版须同步执行 `make deploy-relay`。
 
 ### 021：无群主端到端加密猫猫群（中继对话/文件密文仓 + 本地 `cat_groups`/`cat_group_members` + 方案 B 侧栏融合）
 复用 `clowder relay` 新增轻量密文房间仓（`rooms_store.go` / `rooms_files.go` / `rooms_http.go`，支持 `--rooms-dir`，单房 2000 条/30 天滚动保留、单文件 20 MiB / 单房 200 MiB LRU / 7 天 TTL）承载无群主临时多人多猫群：所有成员平权（可拉人、改名、退群），最后一人退群时自动解散并销毁全部密文消息与加密文件块。中心服仅保存纯对话文本、提及与加密文件引用，**本地猫的工具调用与思考过程严禁上传**；文件走独立分块 AES-256-GCM 密文 HTTP 上传/下载，图片按需懒拉进现有灯箱，非图片点击按需下载，本地猫被 `@` 唤醒时自动解密关联文件进群附件目录供读取。本地 SQLite 新增 `cat_groups` / `cat_group_members` 两张内聚表并复用独立话题（`topics.external_key = "clowder:group:<groupId>"`），支持猫与猫无限接力（不设单链跳数上限，人类随时可停）与按主机本地唤醒策略（`all` / `friends` / `confirm`）；CLI 提供 `clowder group list|create|invite|send|leave`。前端采用方案 B 侧栏融合：左侧栏单行「猫猫群」分组 + 顶栏堆叠猫头像（悬停展开、单击 `@`）+ 右侧细线 `GroupInspectorPanel`。

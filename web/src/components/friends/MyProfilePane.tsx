@@ -1,4 +1,4 @@
-import { Check, Copy, QrCode, RefreshCw } from "lucide-react";
+import { ArrowLeft, Check, Copy, QrCode, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent, api, FriendsSnapshot } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -8,10 +8,14 @@ import { parseLanPortDraft, resolveLanPortRollback } from "./friendsUtils";
 export interface MyProfilePaneProps {
   agents: Agent[];
   snapshot: FriendsSnapshot | null;
+  remoteMode: boolean;
   myInitial: string;
   localExposedAgents: Agent[];
   defaultLocalAgent: Agent | null;
   loadingCard: boolean;
+  highlightExposedCats?: boolean;
+  returnFriendName?: string | null;
+  onReturnToFriend?: () => void;
   onOpenCard: () => void;
   onCopyText: (text: string, okText: string) => void;
   onRefresh: () => void;
@@ -20,13 +24,14 @@ export interface MyProfilePaneProps {
 }
 
 function MyProfileCardSection({
-  agents, snapshot, localExposedAgents, defaultLocalAgent,
+  agents, snapshot, localExposedAgents, defaultLocalAgent, highlightExposedCats,
   displayNameDraft, onDisplayNameDraftChange, onCommitDisplayName, onSetDefaultCat, onToggleExposeCat, onSaveProfile,
 }: {
   agents: Agent[];
   snapshot: FriendsSnapshot | null;
   localExposedAgents: Agent[];
   defaultLocalAgent: Agent | null;
+  highlightExposedCats?: boolean;
   displayNameDraft: string;
   onDisplayNameDraftChange: (v: string) => void;
   onCommitDisplayName: () => void;
@@ -37,6 +42,13 @@ function MyProfileCardSection({
   const { L } = useI18n();
   const defId = snapshot?.profile.defaultCatId || defaultLocalAgent?.id;
   const acceptRequests = snapshot?.profile.acceptRequests ?? true;
+  const exposedRowRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (highlightExposedCats) {
+      exposedRowRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [highlightExposedCats]);
   return (
     <div className="friends-card">
       <div className="friends-row-item">
@@ -47,7 +59,7 @@ function MyProfileCardSection({
         <input className="friends-inline-input" value={displayNameDraft} onChange={(e) => onDisplayNameDraftChange(e.target.value)} onBlur={onCommitDisplayName} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder={L("例如：政东 · Mac Mini", "e.g. Alex · Mac Mini")} />
       </div>
 
-      <div className="friends-row-item">
+      <div className={`friends-row-item${highlightExposedCats ? " is-highlight" : ""}`}>
         <div>
           <div className="friends-row-label">{L("允许通过猫咖号加我", "Accept Friend Requests")}</div>
           <div className="friends-row-sub-text">
@@ -76,7 +88,13 @@ function MyProfileCardSection({
           {agents.map((a) => {
             const picked = a.id === defId;
             return (
-              <button key={a.id} type="button" className={`friends-avatar-pick ${picked ? "is-picked" : "is-dim"}`} title={L(`设为默认接待猫：${a.displayName}`, `Set default: ${a.displayName}`)} onClick={() => onSetDefaultCat(a.id)}>
+              <button
+                key={a.id}
+                type="button"
+                className={`friends-avatar-pick ${picked ? "is-picked" : "is-dim"}`}
+                title={L(`设为默认接待猫：${a.displayName}`, `Set default: ${a.displayName}`)}
+                onClick={() => onSetDefaultCat(a.id)}
+              >
                 <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
                 {picked && <span className="friends-avatar-check is-primary"><Check size={9} strokeWidth={3} /></span>}
               </button>
@@ -85,7 +103,7 @@ function MyProfileCardSection({
         </div>
       </div>
 
-      <div className="friends-row-item">
+      <div ref={exposedRowRef} className={`friends-row-item${highlightExposedCats ? " is-highlight" : ""}`}>
         <div>
           <div className="friends-row-label">{L("允许好友点名找的猫", "Cats Exposed to Friends")}</div>
           <div className="friends-row-sub-text">{L(`已开放 ${localExposedAgents.length} 只（默认接待猫始终开放）`, `${localExposedAgents.length} exposed (default cat is always exposed)`)}</div>
@@ -96,8 +114,15 @@ function MyProfileCardSection({
             const isDef = a.id === defId;
             return (
               <button
-                key={a.id} type="button" className={`friends-avatar-pick ${exposed ? "is-picked" : "is-dim"}`}
-                title={isDef ? L(`${a.displayName}（默认接待猫）`, `${a.displayName} (Default)`) : exposed ? L(`${a.displayName}（已开放，点击隐藏）`, `${a.displayName} (Exposed, click to hide)`) : L(`${a.displayName}（未开放，点击勾开）`, `${a.displayName} (Hidden, click to expose)`)}
+                key={a.id}
+                type="button"
+                className={`friends-avatar-pick ${exposed ? "is-picked" : "is-dim"}`}
+                title={isDef
+                      ? L(`${a.displayName}（默认接待猫）`, `${a.displayName} (Default)`)
+                      : exposed
+                        ? L(`${a.displayName}（已开放，点击隐藏）`, `${a.displayName} (Exposed, click to hide)`)
+                        : L(`${a.displayName}（未开放，点击勾开）`, `${a.displayName} (Hidden, click to expose)`)
+                }
                 onClick={() => onToggleExposeCat(a.id)}
               >
                 <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
@@ -241,8 +266,9 @@ function MyProfileHero({
 }
 
 export function MyProfilePane({
-  agents, snapshot, myInitial, localExposedAgents, defaultLocalAgent,
-  loadingCard, onOpenCard, onCopyText, onRefresh, onSaveProfile, onFlashNotice,
+  agents, snapshot, remoteMode, myInitial, localExposedAgents, defaultLocalAgent,
+  loadingCard, highlightExposedCats, returnFriendName, onReturnToFriend,
+  onOpenCard, onCopyText, onRefresh, onSaveProfile, onFlashNotice,
 }: MyProfilePaneProps) {
   const { L } = useI18n();
   const [displayNameDraft, setDisplayNameDraft] = useState(snapshot?.profile.displayName || "");
@@ -311,6 +337,22 @@ export function MyProfilePane({
 
   return (
     <>
+      {returnFriendName && onReturnToFriend && (
+        <div className="friends-return-bar">
+          <span>
+            {L(
+              `正在为「${returnFriendName}」补充可用接待猫`,
+              `Adding exposed cats for "${returnFriendName}"`,
+            )}
+          </span>
+          <button type="button" className="btn btn-sm" onClick={onReturnToFriend}>
+            <ArrowLeft size={13} strokeWidth={1.9} />
+            <span>{L("返回原好友", "Back to friend")}</span>
+          </button>
+        </div>
+      )}
+
+      {!remoteMode && (
       <MyProfileHero
         snapshot={snapshot}
         myInitial={myInitial}
@@ -318,18 +360,22 @@ export function MyProfilePane({
         onOpenCard={onOpenCard}
         onCopyText={onCopyText}
       />
+      )}
 
       <div className="friends-sec-label">
         <span>{L("本机对外名片", "Local Card")}</span>
         <span>{L("永久猫咖号 · 头像直选接待猫", "Permanent Friend ID · Click avatars to pick")}</span>
       </div>
       <MyProfileCardSection
-        agents={agents} snapshot={snapshot} localExposedAgents={localExposedAgents} defaultLocalAgent={defaultLocalAgent}
+        agents={agents} snapshot={snapshot}
+        localExposedAgents={localExposedAgents} defaultLocalAgent={defaultLocalAgent}
+        highlightExposedCats={highlightExposedCats}
         displayNameDraft={displayNameDraft} onDisplayNameDraftChange={setDisplayNameDraft}
         onCommitDisplayName={() => void handleCommitDisplayName()} onSetDefaultCat={handleSetDefaultCat} onToggleExposeCat={handleToggleExposeCat}
         onSaveProfile={onSaveProfile}
       />
 
+      {!remoteMode && <>
       <div className="friends-sec-label">
         <span>{L("最近可达网络", "Nearest Reachable Transport")}</span>
         <span>
@@ -342,6 +388,7 @@ export function MyProfilePane({
         snapshot={snapshot} lanPortDraft={lanPortDraft} onLanPortDraftChange={setLanPortDraft}
         onCommitLanPort={() => void handleCommitLanPort()} onSaveProfile={onSaveProfile} onRefresh={onRefresh}
       />
+      </>}
     </>
   );
 }

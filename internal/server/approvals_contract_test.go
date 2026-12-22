@@ -14,6 +14,8 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/friends"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -37,8 +39,51 @@ func seedLegacyMigrationDir(t *testing.T) string {
 
 func TestApprovalRegistryContractsAllRegisteredActions(t *testing.T) {
 	t.Parallel()
-	st, eng, ts, tp := setupApprovalServerTest(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "approvals-contract.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
 	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "mock-cat",
+		Name:        "mock-cat",
+		DisplayName: "斑斑",
+		Adapter:     "mock",
+		Model:       "mock-v1",
+		Available:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "审批契约测试话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { srv.Close() })
+
+	// Wire a minimal friends manager seeded with one peer so friend.send can be exercised.
+	friendDir := t.TempDir()
+	relayMgr, err := relay.NewManager(filepath.Join(friendDir, "relay.json"), srv.Handler(), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { relayMgr.Close() })
+	friendsCfg := filepath.Join(friendDir, "friends.json")
+	if err := os.WriteFile(friendsCfg, []byte(`{"friends":[{"deviceId":"peer-contract-1","name":"契约好友","signPub":"AAAA"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fm, err := friends.NewManager(friendsCfg, relayMgr, st.ListAgents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fm.Close() })
+	srv.SetFriendsManager(fm)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
 
 	registered := eng.RegisteredApprovalActionTypes()
 	if len(registered) == 0 {
@@ -115,6 +160,15 @@ func TestApprovalRegistryContractsAllRegisteredActions(t *testing.T) {
 		wantPreviewContains  string
 	}
 	fixtures := map[string]actionContractFixture{
+		"friend.send": {
+			payload: map[string]any{
+				"friendDeviceId": "peer-contract-1",
+				"targetCat":      "banban",
+				"text":           "契约测试消息",
+			},
+			expectLockedMetadata: true,
+			wantPreviewContains:  "收件人",
+		},
 		"migration.import_providers": {
 			payload:              map[string]any{"sourceDir": legacyRoot},
 			expectLockedMetadata: true,

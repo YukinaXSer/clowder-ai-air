@@ -5,10 +5,12 @@ import type { OpenWork } from "../ui/MessageWorkCard";
 import { api, type Approval, type CompanionSnapshot, type Topic, type Work } from "../lib/api";
 import {
   browserCommand,
+  emitBrowserSynced,
   subscribeBrowser,
   subscribeDesktopQuickBrowserQuote,
   supportsEmbeddedBrowser,
 } from "../lib/desktopBridge";
+import { partitionReconcileSnapshot } from "../lib/desktopBrowserBridge";
 import { insertDraftInlineTokens, updateTopicDraft } from "../lib/draftStore";
 import { formatQuickBrowserQuote } from "../lib/externalLink";
 import { tr } from "../lib/i18n";
@@ -31,6 +33,7 @@ import {
   toggleTabPinned,
   upsertTab,
   writeTopicWorkbench,
+  type BrowserTab,
   type PreviewTab,
   type TopicWorkbench,
   type WorkbenchTab,
@@ -173,35 +176,152 @@ function useWorkbenchBrowserBridge(params: {
 
   useEffect(() => registerEmbeddedBrowser(openBrowserTab), [openBrowserTab]);
 
+  const activeTopicIdRef = useRef(activeTopic?.id);
+  activeTopicIdRef.current = activeTopic?.id;
+  const activeWorkbenchTabIdRef = useRef(activeWorkbenchTabId);
+  activeWorkbenchTabIdRef.current = activeWorkbenchTabId;
+  const openBrowserTabRef = useRef(openBrowserTab);
+  openBrowserTabRef.current = openBrowserTab;
+
   useEffect(() => {
     if (!supportsEmbeddedBrowser()) return;
-    return subscribeBrowser({
-      browser_state: ({ tabId, title, url }) => {
-        for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
-          const tab = state.tabs.find((t) => t.id === tabId);
-          if (tab?.kind !== "browser" || !url || (tab.url === url && tab.title === (title || url))) {
-            continue;
-          }
+    let alive = true;
+    let syncReqSeq = 0;
+    let eventSeq = 0;
+    const tabEventSeq = new Map<string, number>();
+    const upsertManagedTab = (ev: {
+      tabId: string;
+      topicId?: string;
+      title?: string;
+      url?: string;
+      owner?: string;
+      operator?: string;
+      operation?: string;
+      paused?: boolean;
+      front?: boolean;
+    }) => {
+      const { tabId, topicId, title, url, owner, operator, operation, paused, front } = ev;
+      for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+        const tab = state.tabs.find((t) => t.id === tabId);
+        if (tab?.kind !== "browser") continue;
+        const nextUrl = url || tab.url;
+        const nextTitle = url ? title || url : tab.title;
+        const nextTab: BrowserTab = { ...tab, url: nextUrl, title: nextTitle, owner, operator, operation, paused };
+        const unchanged =
+          tab.url === nextUrl &&
+          tab.title === nextTitle &&
+          tab.owner === owner &&
+          tab.operator === operator &&
+          tab.operation === operation &&
+          Boolean(tab.paused) === Boolean(paused);
+        if (!unchanged) {
           applyTopicWorkbench(
             id,
             (curr) => ({
               ...curr,
-              tabs: curr.tabs.map((t) => (t.id === tabId ? { ...tab, url, title: title || url } : t)),
+              tabs: curr.tabs.map((t) => (t.id === tabId ? nextTab : t)),
             }),
+            false,
+          );
+        }
+        if (front) openWorkbenchTab(id, nextTab);
+        return;
+      }
+      if (!owner) return;
+      const targetTopicId = topicId || activeTopicIdRef.current;
+      if (!targetTopicId) return;
+      const created: BrowserTab = {
+        id: tabId,
+        kind: "browser",
+        url: url || "",
+        title: title || url || tr("托管标签页", "Managed tab"),
+        owner,
+        operator,
+        operation,
+        paused,
+      };
+      if (front) {
+        openWorkbenchTab(targetTopicId, created);
+      } else {
+        applyTopicWorkbench(
+          targetTopicId,
+          (curr) => (curr.tabs.some((t) => t.id === tabId) ? curr : { ...curr, tabs: [...curr.tabs, created] }),
+          false,
+        );
+      }
+    };
+    const syncHostTabs = () => {
+      const reqSeq = ++syncReqSeq;
+      const startEventSeq = eventSeq;
+      void browserCommand("list", "")
+        .then((res) => {
+          if (!alive || reqSeq !== syncReqSeq) return;
+          const hostTabs = res.tabs;
+          if (!Array.isArray(hostTabs)) return;
+          const { upsertTabs, aliveManaged, isFresh } = partitionReconcileSnapshot(
+            hostTabs,
+            tabEventSeq,
+            startEventSeq,
+          );
+          for (const ht of upsertTabs) upsertManagedTab({ ...ht, front: false });
+          for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+            const stale = state.tabs.filter(
+              (t) => t.kind === "browser" && Boolean(t.owner) && isFresh(t.id) && !aliveManaged.has(t.id),
+            );
+            if (stale.length === 0) continue;
+            applyTopicWorkbench(
+              id,
+              (curr) => {
+                let next = curr;
+                for (const s of stale) next = closeTab(s.pinned ? toggleTabPinned(next, s.id) : next, s.id);
+                return next;
+              },
+              false,
+            );
+          }
+          emitBrowserSynced();
+        })
+        .catch(() => {
+          // ignore transient sync error when bridge is disconnected
+        });
+    };
+    syncHostTabs();
+    const off = subscribeBrowser({
+      browser_state: (ev) => {
+        tabEventSeq.set(ev.tabId, ++eventSeq);
+        upsertManagedTab(ev);
+      },
+      disconnect: () => {
+        syncReqSeq++;
+      },
+      reconnect: syncHostTabs,
+      browser_closed: ({ tabId }) => {
+        tabEventSeq.set(tabId, ++eventSeq);
+        for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
+          const tab = state.tabs.find((t) => t.id === tabId);
+          if (tab?.kind !== "browser") continue;
+          applyTopicWorkbench(
+            id,
+            (curr) => closeTab(tab.pinned ? toggleTabPinned(curr, tabId) : curr, tabId),
             false,
           );
         }
       },
       browser_open: ({ tabId, url }) => {
-        if (tabId === activeWorkbenchTabId) openBrowserTab(url);
+        if (tabId === activeWorkbenchTabIdRef.current) openBrowserTabRef.current(url);
       },
       browser_key: ({ tabId, key }) => {
-        if (!activeTopic || tabId !== activeWorkbenchTabId) return;
-        if (key === "W") closeWorkbenchTab(activeTopic.id, tabId);
+        const curTopicId = activeTopicIdRef.current;
+        if (!curTopicId || tabId !== activeWorkbenchTabIdRef.current) return;
+        if (key === "W") closeWorkbenchTab(curTopicId, tabId);
         if (key === "K") onOpenSearchRef.current();
       },
     });
-  }, [activeTopic, activeWorkbenchTabId, openBrowserTab, closeWorkbenchTab, applyTopicWorkbench, workbenchByTopicRef, onOpenSearchRef]);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [openWorkbenchTab, closeWorkbenchTab, applyTopicWorkbench, workbenchByTopicRef, onOpenSearchRef]);
 
   return openBrowserTab;
 }

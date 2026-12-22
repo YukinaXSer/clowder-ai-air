@@ -1,14 +1,16 @@
 import { Check, Copy, GitBranch, Info } from "lucide-react";
+import { FriendGlassBoxRow } from "./FriendTimelineRows";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type {
-  ActiveAgentState,
-  Agent,
-  Approval,
-  Message,
-  Topic,
-  Work,
-  WorkCardRef,
+import {
+  type ActiveAgentState,
+  type Agent,
+  type Approval,
+  type Message,
+  type Topic,
+  type Work,
+  type WorkCardRef,
 } from "../lib/api";
+import { isFlatFriendTopicMessage } from "../lib/friendPrivacy";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import type { FriendDirectTarget } from "../lib/friendDirect";
 import { useI18n } from "../lib/i18n";
@@ -198,6 +200,7 @@ interface TimelineMessageRowProps {
   message: Message;
   workRefs?: WorkCardRef[];
   topicId: string;
+  topicExternalKey?: string;
   agents: Agent[];
   agentMap: Map<string, Agent>;
   runtimeModelLine?: string;
@@ -424,11 +427,27 @@ function AgentMessageRow({
 
 export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
   const m = props.message;
-  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
+  const isFlatFriend = isFlatFriendTopicMessage(m, props.topicExternalKey);
+  const isAgentStreaming = !isFlatFriend && m.senderType === "agent" && m.status === "streaming";
   const agentLastEventMs = isAgentStreaming
     ? resolveAgentLastEventMs(props.agentRuntimeState, m)
     : null;
   const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
+
+  if (isFlatFriend) {
+    return (
+      <FriendGlassBoxRow
+        m={m}
+        topicId={props.topicId}
+        agents={props.agents}
+        agentMap={props.agentMap}
+        isHighlighted={props.isHighlighted}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onFillComposer={props.onFillComposer}
+      />
+    );
+  }
 
   if (m.senderType === "user") {
     return (

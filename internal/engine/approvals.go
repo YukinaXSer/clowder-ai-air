@@ -352,11 +352,12 @@ func (e *Engine) populateActionApproval(ctx context.Context, tp store.Topic, rec
 	record.Options = nil
 	record.Preview = val.Preview
 	if val.OverrideMetadata {
-		// Discarded caller Title/Summary/ActionLabel are unconditionally replaced by
+		// Discarded caller Title/Summary/ActionLabel/WakePolicy are unconditionally replaced by
 		// backend-authored metadata.
 		record.Title = strings.TrimSpace(val.Title)
 		record.Summary = strings.TrimSpace(val.Summary)
 		record.ActionLabel = strings.TrimSpace(handler.ActionLabel())
+		record.WakePolicy = handler.DefaultWakePolicy()
 	} else {
 		if err := checkApprovalMetadataLimits(record.Title, record.ActionLabel, record.Summary); err != nil {
 			return err

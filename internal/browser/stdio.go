@@ -82,6 +82,12 @@ func relayLine(ctx context.Context, client *http.Client, endpoint, sessionID str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(SessionHeader, sessionID)
+	if id := os.Getenv("CLOWDER_AGENT_ID"); id != "" {
+		req.Header.Set(agentHeader, id)
+	}
+	if id := strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")); id != "" {
+		req.Header.Set(topicHeader, id)
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {

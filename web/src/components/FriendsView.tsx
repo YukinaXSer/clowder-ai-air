@@ -10,6 +10,7 @@ import { MyProfilePane } from "./friends/MyProfilePane";
 import "./FriendsView.css";
 
 interface FriendsViewProps {
+  remoteMode?: boolean;
   agents: Agent[];
   snapshot: FriendsSnapshot | null;
   onSnapshotChange: (next: FriendsSnapshot) => void;
@@ -199,11 +200,13 @@ function useFriendsActions({
   };
 }
 
-export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTopic }: FriendsViewProps) {
+export function FriendsView({ remoteMode = false, agents, snapshot, onSnapshotChange, onOpenFriendTopic }: FriendsViewProps) {
   const { L } = useI18n();
   const [selectedId, setSelectedId] = useState<string>(ME_SELECTION);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [returnFriendId, setReturnFriendId] = useState<string | null>(null);
+  const [highlightExposedCats, setHighlightExposedCats] = useState(false);
 
   const flashNotice = useCallback((text: string, isError = false) => setNotice({ text, isError }), []);
   useEffect(() => {
@@ -211,6 +214,11 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
     const timer = window.setTimeout(() => setNotice(null), notice.isError ? 5000 : 3200);
     return () => window.clearTimeout(timer);
   }, [notice]);
+  useEffect(() => {
+    if (!highlightExposedCats) return;
+    const timer = window.setTimeout(() => setHighlightExposedCats(false), 3200);
+    return () => window.clearTimeout(timer);
+  }, [highlightExposedCats]);
 
   const actions = useFriendsActions({
     snapshot,
@@ -231,6 +239,10 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
     () => (!snapshot || selectedId === ME_SELECTION ? null : snapshot.friends.find((f) => f.deviceId === selectedId) ?? null),
     [snapshot, selectedId],
   );
+  const returnFriend = useMemo(
+    () => (returnFriendId ? snapshot?.friends.find((f) => f.deviceId === returnFriendId) ?? null : null),
+    [snapshot, returnFriendId],
+  );
   const onlineFriendsCount = useMemo(
     () => (snapshot?.friends ?? []).filter((f) => f.status !== "offline").length,
     [snapshot],
@@ -238,7 +250,7 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
   const localExposedAgents = useMemo(() => {
     const ids = new Set(snapshot?.profile.exposedCatIds ?? []);
     const matched = agents.filter((a) => ids.has(a.id));
-    return matched.length > 0 ? matched : agents.slice(0, 1);
+    return matched.length > 0 ? matched : [];
   }, [agents, snapshot]);
   const defaultLocalAgent = useMemo(() => {
     const defId = snapshot?.profile.defaultCatId;
@@ -246,9 +258,26 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
   }, [agents, localExposedAgents, snapshot]);
   const myInitial = (snapshot?.profile.displayName || L("我", "M")).slice(0, 1);
 
+  const handleGoToMyProfile = useCallback((friendId: string) => {
+    setReturnFriendId(friendId);
+    setHighlightExposedCats(true);
+    setSelectedId(ME_SELECTION);
+  }, []);
+
+  const handleReturnToFriend = useCallback(() => {
+    const target = returnFriendId;
+    setReturnFriendId(null);
+    setHighlightExposedCats(false);
+    if (target) {
+      setSelectedId(target);
+      void actions.refresh();
+    }
+  }, [returnFriendId, actions]);
+
   return (
     <div className="friends-view">
       <FriendsListPane
+        mobile={remoteMode}
         snapshot={snapshot}
         loading={actions.loading}
         selectedId={selectedId}
@@ -257,7 +286,12 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
         onlineFriendsCount={onlineFriendsCount}
         loadingCard={actions.loadingCard}
         busyRequestId={actions.busyRequestId}
-        onSelect={setSelectedId}
+        onSelect={(id) => {
+          setSelectedId(id);
+          if (id !== ME_SELECTION) {
+            setHighlightExposedCats(false);
+          }
+        }}
         onOpenCard={() => void actions.handleOpenCard()}
         onOpenAdd={() => setAddModalOpen(true)}
         onAcceptRequest={(id) => void actions.handleAcceptRequest(id)}
@@ -271,10 +305,14 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
             <MyProfilePane
               agents={agents}
               snapshot={snapshot}
+              remoteMode={remoteMode}
               myInitial={myInitial}
               localExposedAgents={localExposedAgents}
               defaultLocalAgent={defaultLocalAgent}
               loadingCard={actions.loadingCard}
+              highlightExposedCats={highlightExposedCats}
+              returnFriendName={returnFriend?.name ?? null}
+              onReturnToFriend={returnFriend ? handleReturnToFriend : undefined}
               onOpenCard={() => void actions.handleOpenCard()}
               onCopyText={(text, ok) => void actions.handleCopyText(text, ok)}
               onRefresh={() => void actions.refresh()}
@@ -284,12 +322,16 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
           ) : (
             <FriendDetailPane
               friend={selectedFriend}
+              agents={agents}
+              globalExposedCatIds={snapshot?.profile.exposedCatIds ?? []}
+              remoteMode={remoteMode}
               fallbackRelayUrl={snapshot?.relayUrl}
               publicRelayDisabled={Boolean(snapshot?.publicRelayDisabled)}
               probing={actions.probingId === selectedFriend.deviceId}
               openingTopic={actions.openingTopicId === selectedFriend.deviceId}
               onProbe={(id) => void actions.handleProbe(id)}
               onOpenTopic={(id) => void actions.handleOpenTopic(id)}
+              onGoToMyProfile={handleGoToMyProfile}
               onCopyText={(text, ok) => void actions.handleCopyText(text, ok)}
               onSnapshotChange={onSnapshotChange}
               onAfterRemove={(next) => { onSnapshotChange(next); setSelectedId(next.friends[0]?.deviceId ?? ME_SELECTION); }}
