@@ -1,3 +1,5 @@
+//go:build windows || (darwin && !ios && !purego)
+
 package main
 
 import (
@@ -10,20 +12,19 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/meow-club/clowder-ai-air/internal/browser/cdpengine"
 )
 
 type browserRequest struct {
 	Type, ID, SessionID, AgentID, TopicID, Tool string
 	TabIDs                                      []int
 	Args                                        struct {
-		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level, PromptText string
-		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front                bool
-		Clear, Accept                                                                                *bool
-		MaxChars, Limit, Amount, Width, Height                                                       int
-		Scale, Seconds, Timeout                                                                      float64
-		Modifiers, Values, Paths                                                                     []string
+		Action, Tab, URL, Go, Ref, Text, TextGone, Key, Button, Direction, Script, Level string
+		PromptText                                                                       *string
+		Interactive, Double, Submit, Slowly, Screenshot, FullPage, PNG, Mobile, Front    bool
+		Clear, Accept                                                                    *bool
+		MaxChars, Limit, Amount, Width, Height                                           int
+		Scale, Seconds, Timeout                                                          float64
+		Modifiers, Values, Paths                                                         []string
 	}
 }
 
@@ -36,7 +37,7 @@ func (h *browserHost) reap(req browserRequest) browserMap {
 	var closed []int
 	for _, t := range h.tabs {
 		if t.Owner == "" && (req.Type == "clean_all" || req.Type == "reap_session" && t.lastSession == req.SessionID) {
-			if t.deferral != nil {
+			if len(t.engine.Dialog()) != 0 {
 				t.fail(t.answerDialog(false, ""))
 			}
 			if t.collabHold != nil || (t.Operator != "" && t.Operation == "") {
@@ -202,7 +203,17 @@ func (h *browserHost) handle(ctx context.Context, req browserRequest) (result br
 	out = browserMap{}
 	if req.Tool == "browser_dialog" {
 		accept := req.Args.Accept == nil || *req.Args.Accept
-		err = h.onUI(op, func() error { return t.answerDialog(accept, req.Args.PromptText) })
+		err = h.onUI(op, func() error {
+			var prompt struct{ Initial string }
+			if req.Args.PromptText != nil {
+				prompt.Initial = *req.Args.PromptText
+			} else if d := t.engine.Dialog(); len(d) > 0 {
+				if err := json.Unmarshal(d, &prompt); err != nil {
+					return err
+				}
+			}
+			return t.answerDialog(accept, prompt.Initial)
+		})
 	} else if len(t.engine.Dialog()) == 0 {
 		if err = t.prepare(op); err == nil {
 			err = t.execute(op, req, created, out)
@@ -227,88 +238,4 @@ func (h *browserHost) handle(ctx context.Context, req browserRequest) (result br
 		return nil
 	})
 	return out, err
-}
-func (t *browserTab) execute(ctx context.Context, r browserRequest, created bool, out browserMap) error {
-	e := &t.engine
-	a := r.Args
-	var err error
-	snapshot := true
-	switch r.Tool {
-	case "browser_tabs", "browser_snapshot":
-		out["fullSnapshot"] = true
-	case "browser_navigate":
-		if !created {
-			err = e.Navigate(ctx, a.URL, a.Go, t.host.origins())
-		}
-		out["fullSnapshot"] = true
-	case "browser_click":
-		err = e.Click(ctx, a.Ref, a.Button, a.Double, a.Modifiers)
-	case "browser_type":
-		err = e.Type(ctx, a.Ref, a.Text, a.Clear == nil || *a.Clear, a.Slowly, a.Submit)
-	case "browser_press":
-		err = e.Press(ctx, a.Ref, a.Key)
-	case "browser_hover":
-		err = e.Hover(ctx, a.Ref)
-	case "browser_select":
-		err = e.Select(ctx, a.Ref, a.Values)
-	case "browser_scroll":
-		err = e.Scroll(ctx, a.Ref, a.Direction, a.Amount)
-	case "browser_upload":
-		err = e.Upload(ctx, a.Ref, a.Paths)
-	case "browser_wait":
-		err = e.Wait(ctx, a.Text, a.TextGone, a.URL, a.Seconds, a.Timeout)
-	case "browser_evaluate":
-		v, x := e.Evaluate(ctx, a.Ref, a.Script)
-		out["text"] = string(v)
-		return x
-	case "browser_text":
-		out["text"], err = e.Text(ctx, a.MaxChars)
-		return err
-	case "browser_console":
-		v, x := json.Marshal(e.Console(a.Level, a.Limit))
-		out["text"] = string(v)
-		return x
-	case "browser_screenshot":
-		snapshot = false
-	default:
-		return errors.New("unknown browser tool")
-	}
-	if err != nil {
-		return err
-	}
-	if len(e.Dialog()) > 0 {
-		return nil
-	}
-	if err = t.ready(ctx); err != nil {
-		return err
-	}
-	if t.reset.Swap(false) {
-		e.ResetRefs()
-	}
-	if snapshot {
-		root := ""
-		if r.Tool == "browser_snapshot" {
-			root = a.Ref
-		}
-		out["snapshot"], err = e.Snapshot(ctx, a.Interactive, root, a.MaxChars)
-		if err != nil {
-			return err
-		}
-	}
-	if !snapshot || a.Screenshot {
-		opts := cdpengine.ScreenshotOptions{FullPage: a.FullPage, PNG: a.PNG, Mobile: a.Mobile, Width: a.Width, Height: a.Height, Scale: a.Scale}
-		if !snapshot {
-			opts.Ref = a.Ref
-		}
-		data, err := e.Screenshot(ctx, opts)
-		if err != nil {
-			return err
-		}
-		mime := "image/jpeg"
-		if a.PNG {
-			mime = "image/png"
-		}
-		out["image"] = browserMap{"mimeType": mime, "data": data}
-	}
-	return nil
 }
