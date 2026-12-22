@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Topic } from "../src/lib/api.ts";
+import {
+  COMPANION_TOPIC_EXTERNAL_KEY,
+  isCompanionDailyTopic,
+  type Topic,
+} from "../src/lib/api/topicsTypes.ts";
 import {
   ancestorTopicIdsForTopic,
   buildSidebarTreeRows,
   computeTopicRelations,
   MAX_VISUAL_TREE_DEPTH,
+  resolveLineageSpawnTarget,
 } from "../src/lib/topicTree.ts";
 
 function makeTopic(overrides: Partial<Topic> & { id: string }): Topic {
@@ -146,4 +151,65 @@ test("computeTopicRelations and ancestorTopicIdsForTopic use native sourceTopicI
   );
   assert.deepEqual(computeTopicRelations(solo, all), []);
   assert.deepEqual(ancestorTopicIdsForTopic(grand, all), ["c1", "root"]);
+});
+
+test("isCompanionDailyTopic identifies companion by externalKey or fallback topic ID", () => {
+  const dailyByKey = makeTopic({
+    id: "topic-daily-1",
+    externalKey: COMPANION_TOPIC_EXTERNAL_KEY,
+  });
+  const dailyById = makeTopic({ id: "topic-daily-2" });
+  const regular = makeTopic({ id: "topic-regular" });
+
+  assert.equal(isCompanionDailyTopic(dailyByKey), true);
+  assert.equal(isCompanionDailyTopic(dailyById), false);
+  assert.equal(isCompanionDailyTopic(dailyById, "topic-daily-2"), true);
+  assert.equal(isCompanionDailyTopic(regular, "topic-daily-2"), false);
+  assert.equal(isCompanionDailyTopic(null, "topic-daily-2"), false);
+});
+
+test("resolveLineageSpawnTarget degrades to current-topic child when parent is the companion daily topic", () => {
+  const companion = makeTopic({
+    id: "daily",
+    title: "伙伴",
+    externalKey: COMPANION_TOPIC_EXTERNAL_KEY,
+    projects: [],
+  });
+  const projectParent = makeTopic({
+    id: "proj-parent",
+    title: "项目主线",
+    projects: [{ id: "p1", name: "clowder", path: "/repo", createdAt: "2026-12-01T00:00:00Z" }],
+  });
+  const spawnedFromCompanion = makeTopic({
+    id: "proj-from-companion",
+    title: "修复 #173",
+    sourceTopicId: companion.id,
+    projects: [{ id: "p1", name: "clowder", path: "/repo", createdAt: "2026-12-01T00:00:00Z" }],
+  });
+  const subtopicOfProject = makeTopic({
+    id: "proj-child",
+    title: "子任务",
+    sourceTopicId: projectParent.id,
+    projects: [{ id: "p1", name: "clowder", path: "/repo", createdAt: "2026-12-01T00:00:00Z" }],
+  });
+
+  const companionParentRel =
+    computeTopicRelations(spawnedFromCompanion, [companion, spawnedFromCompanion]).find(
+      (r) => r.role === "parent",
+    ) ?? null;
+  assert.ok(companionParentRel);
+  // Must NOT spawn with companion as parent (which would create an unassigned topic).
+  assert.deepEqual(resolveLineageSpawnTarget(companionParentRel), { mode: "child" });
+
+  const regularParentRel =
+    computeTopicRelations(subtopicOfProject, [projectParent, subtopicOfProject]).find(
+      (r) => r.role === "parent",
+    ) ?? null;
+  assert.ok(regularParentRel);
+  assert.deepEqual(resolveLineageSpawnTarget(regularParentRel), {
+    mode: "sibling",
+    parentTopic: projectParent,
+  });
+
+  assert.deepEqual(resolveLineageSpawnTarget(null), { mode: "child" });
 });

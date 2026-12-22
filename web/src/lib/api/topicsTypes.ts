@@ -114,10 +114,13 @@ export interface Project {
 
 export type TopicStatus = "idle" | "working" | "needs_reply" | "error";
 
+export const COMPANION_TOPIC_EXTERNAL_KEY = "clowder:companion:daily";
+
 export interface Topic {
   groupName?: string;
   id: string;
   title: string;
+  externalKey?: string;
   scheduleId?: string;
   status: TopicStatus;
   statusNote: string;
@@ -146,6 +149,17 @@ export interface Topic {
   createdAt: string;
   updatedAt: string;
   lastActivityAt?: string;
+}
+
+/** True when a topic is the singleton daily companion conversation. */
+export function isCompanionDailyTopic(
+  topic: Pick<Topic, "id" | "externalKey"> | null | undefined,
+  companionTopicId?: string | null,
+): boolean {
+  if (!topic) return false;
+  if (topic.externalKey?.trim() === COMPANION_TOPIC_EXTERNAL_KEY) return true;
+  const cid = companionTopicId?.trim();
+  return Boolean(cid && topic.id === cid);
 }
 
 export interface TopicRelation {

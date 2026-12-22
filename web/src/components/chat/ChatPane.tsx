@@ -8,19 +8,20 @@ import {
   type CSSProperties,
   type RefObject,
 } from "react";
-import type {
-  ActiveAgentState,
-  Agent,
-  Approval,
-  CompanionSnapshot,
-  DeliveryMode,
-  DetectedHarness,
-  Message,
-  Project,
-  ProjectWorktrees,
-  Topic,
-  TopicQueueSnapshot,
-  Work,
+import {
+  isCompanionDailyTopic,
+  type ActiveAgentState,
+  type Agent,
+  type Approval,
+  type CompanionSnapshot,
+  type DeliveryMode,
+  type DetectedHarness,
+  type Message,
+  type Project,
+  type ProjectWorktrees,
+  type Topic,
+  type TopicQueueSnapshot,
+  type Work,
 } from "../../lib/api";
 import { supportsDesktopFileDrop } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
@@ -285,9 +286,7 @@ function useChatPaneDerived({
   onSpawnSubtopic?: (opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string }) => Promise<void>;
 }) {
   const { L } = useI18n();
-  const isCompanionTopic = Boolean(
-    companionSnapshot && companionSnapshot.config.topicId === topic.id,
-  );
+  const isCompanionTopic = isCompanionDailyTopic(topic, companionSnapshot?.config.topicId);
   const companionMainAgent = useMemo(
     () =>
       isCompanionTopic
@@ -334,7 +333,7 @@ function useChatPaneDerived({
   );
   const handleSpawnFromMessage = useCallback(
     (msg: Message) => {
-      if (!onSpawnSubtopic) return;
+      if (!onSpawnSubtopic || isCompanionTopic) return;
       const snippet = msg.content
         .replace(/```[\s\S]*?```/g, " ")
         .replace(/[#>*`[\]()]/g, " ")
@@ -343,7 +342,7 @@ function useChatPaneDerived({
         .slice(0, 16);
       void onSpawnSubtopic({ title: snippet || L("新子话题", "New subtopic"), sourceMessageId: msg.id });
     },
-    [onSpawnSubtopic, topic.title, L],
+    [onSpawnSubtopic, isCompanionTopic, L],
   );
 
   return {
@@ -502,7 +501,7 @@ function ChatPaneTopbarSlot({
         onDismissStatus={props.onDismissStatus}
         topicRelations={derived.topicRelations}
         parentRelation={derived.parentRelation}
-        onSpawnSubtopic={props.onSpawnSubtopic}
+        onSpawnSubtopic={derived.isCompanionTopic ? undefined : props.onSpawnSubtopic}
         onDetachTopic={props.onDetachTopic}
         onSelectTopic={props.onSelectTopic}
         worktreeRepos={props.worktreeRepos}
@@ -592,7 +591,11 @@ function ChatPaneTimelineSlot({
       onRequestHarnessLogin={
         props.onRequestHarnessLogin ? cbs.handleRequestHarnessLoginStable : undefined
       }
-      onSpawnFromMessage={props.onSpawnSubtopic ? derived.handleSpawnFromMessage : undefined}
+      onSpawnFromMessage={
+        !derived.isCompanionTopic && props.onSpawnSubtopic
+          ? derived.handleSpawnFromMessage
+          : undefined
+      }
       onSelectTopic={props.onSelectTopic ? cbs.handleSelectTopicStable : undefined}
       onMigrationStarted={props.onMigrationStarted}
       onOpenMemberSettings={props.onOpenMemberSettings}

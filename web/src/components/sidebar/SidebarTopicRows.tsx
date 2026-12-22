@@ -7,7 +7,7 @@ import {
   Plus,
 } from "lucide-react";
 import { useState, type MutableRefObject, type RefObject } from "react";
-import { STATUS_META, type Project, type Topic } from "../../lib/api";
+import { isCompanionDailyTopic, STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import {
@@ -209,7 +209,7 @@ export function CompactTopicRowActions({
 }) {
   return (
     <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-      {!t.archived && ctx.onSpawnSubtopic && (
+      {!t.archived && !isCompanionDailyTopic(t) && ctx.onSpawnSubtopic && (
         <button
           type="button"
           className="icon-btn sb-row-act"

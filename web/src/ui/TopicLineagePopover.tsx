@@ -1,7 +1,8 @@
 import { ChevronDown, ListTree, Plus, Unlink } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { STATUS_META, type Topic, type TopicRelation } from "../lib/api";
+import { isCompanionDailyTopic, STATUS_META, type Topic, type TopicRelation } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
+import { resolveLineageSpawnTarget, type LineageSpawnTarget } from "../lib/topicTree";
 import { WorkingIndicator } from "./WorkingIndicator";
 import "./TopicLineagePopover.css";
 
@@ -55,7 +56,7 @@ function buildLineageFamilyItems(
 function TopicLineageMenu({
   familyItems,
   isParentView,
-  parentRel,
+  spawnTarget,
   hasParentLink,
   busy,
   onSelect,
@@ -64,7 +65,7 @@ function TopicLineageMenu({
 }: {
   familyItems: LineageFamilyItem[];
   isParentView: boolean;
-  parentRel: TopicRelation | null;
+  spawnTarget: LineageSpawnTarget;
   hasParentLink: boolean;
   busy: boolean;
   onSelect: (topicId: string, current: boolean) => void;
@@ -123,11 +124,11 @@ function TopicLineageMenu({
                 type="button"
                 className="lineage-act-btn"
                 disabled={busy}
-                onClick={() => onSpawn(parentRel?.topic)}
+                onClick={() => onSpawn(spawnTarget.parentTopic)}
               >
                 <Plus size={13} />
                 <span>
-                  {parentRel
+                  {spawnTarget.mode === "sibling"
                     ? L("在同级新建子话题", "New sibling subtopic")
                     : L("新建子话题", "New subtopic")}
                 </span>
@@ -195,6 +196,8 @@ export function TopicLineagePopover({
   const parentRel = useMemo(() => relations.find((r) => r.role === "parent") ?? null, [relations]);
   const childRels = useMemo(() => relations.filter((r) => r.role === "child"), [relations]);
   const siblingRels = useMemo(() => relations.filter((r) => r.role === "sibling"), [relations]);
+  const spawnTarget = useMemo(() => resolveLineageSpawnTarget(parentRel), [parentRel]);
+  const canSpawn = Boolean(onSpawnSubtopic && !isCompanionDailyTopic(topic));
 
   const hasParentLink = Boolean(topic.sourceTopicId?.trim());
   const visible = relations.length > 0 || hasParentLink;
@@ -249,7 +252,7 @@ export function TopicLineagePopover({
         <TopicLineageMenu
           familyItems={familyItems}
           isParentView={isParentView}
-          parentRel={parentRel}
+          spawnTarget={spawnTarget}
           hasParentLink={hasParentLink}
           busy={busy}
           onSelect={(topicId, current) => {
@@ -257,7 +260,7 @@ export function TopicLineagePopover({
             if (!current) onSelectTopic(topicId);
           }}
           onSpawn={
-            onSpawnSubtopic
+            canSpawn && onSpawnSubtopic
               ? (parentOverride) =>
                   void runAction(() =>
                     onSpawnSubtopic(parentOverride ? { parentTopic: parentOverride } : undefined),

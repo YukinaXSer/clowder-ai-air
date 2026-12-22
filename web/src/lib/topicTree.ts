@@ -1,4 +1,4 @@
-import type { Topic, TopicRelation } from "./api";
+import { isCompanionDailyTopic, type Topic, type TopicRelation } from "./api/topicsTypes.ts";
 import {
   compareActivityTimestampsDesc,
   compareTopicsBySort,
@@ -263,6 +263,26 @@ export function computeTopicRelations(cur: Topic, allTopics: Topic[]): TopicRela
     }
   }
   return [...parents, ...children, ...siblings];
+}
+
+export type LineageSpawnTarget =
+  | { mode: "sibling"; parentTopic: Topic }
+  | { mode: "child"; parentTopic?: undefined };
+
+/**
+ * Resolves the parent topic used when creating a subtopic from TopicLineagePopover.
+ * The singleton daily companion topic is a lightweight provenance link rather than a
+ * sibling-spawn container, so sibling creation degrades cleanly to spawning a child
+ * under the current project topic.
+ */
+export function resolveLineageSpawnTarget(
+  parentRel: TopicRelation | null,
+  companionTopicId?: string | null,
+): LineageSpawnTarget {
+  if (parentRel && !isCompanionDailyTopic(parentRel.topic, companionTopicId)) {
+    return { mode: "sibling", parentTopic: parentRel.topic };
+  }
+  return { mode: "child" };
 }
 
 /**

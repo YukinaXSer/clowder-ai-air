@@ -1,4 +1,4 @@
-import type { Topic } from "./api";
+import { isCompanionDailyTopic, type Topic } from "./api/topicsTypes.ts";
 
 export type TopicStatusFilter =
   | ""
@@ -72,7 +72,7 @@ export function filterTopics(
   companionTopicId = "",
 ): { pool: Topic[]; items: Topic[] } {
   const scope = filter.status === "archived" ? archivedTopics : activeTopics;
-  const pool = companionTopicId ? scope.filter((t) => t.id !== companionTopicId) : scope;
+  const pool = scope.filter((t) => !isCompanionDailyTopic(t, companionTopicId));
   const items = pool.filter((t) => {
     if (!matchesTopicQuery(t, query)) return false;
 

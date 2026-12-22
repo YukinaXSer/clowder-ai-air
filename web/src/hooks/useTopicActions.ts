@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Project, type Topic, type Work, type WorkVersion } from "../lib/api";
+import {
+  api,
+  isCompanionDailyTopic,
+  type Project,
+  type Topic,
+  type Work,
+  type WorkVersion,
+} from "../lib/api";
 import { NEW_TOPIC_DRAFT_KEY, deleteTopicDraft, insertDraftInlineTokens } from "../lib/draftStore";
 import { tr } from "../lib/i18n";
 import { deleteTopicScrollSnapshot } from "../lib/scrollMemory";
@@ -159,6 +166,7 @@ function useTopicLifecycleActions(params: TopicLifecycleActionsParams) {
     opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string },
   ) => {
     const parent = opts?.parentTopic ?? sourceTopic;
+    if (isCompanionDailyTopic(parent)) return;
     const title = opts?.title?.trim() || tr("新子话题", "New subtopic");
     const res = await api.spawnSubtopic(parent.id, {
       title, autoTitle: true, sourceMessageId: opts?.sourceMessageId,

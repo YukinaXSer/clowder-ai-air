@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Topic } from "../lib/api";
+import { isCompanionDailyTopic, type Topic } from "../lib/api";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
 import { useI18n } from "../lib/i18n";
 import "./TopicContextMenu.css";
@@ -244,7 +244,7 @@ function TopicContextPrimaryActions({
         <Pencil size={14} className="topic-ctx-ico" />
         <span className="topic-ctx-label">{L("重命名", "Rename")}</span>
       </button>
-      {!topic.archived && onSpawnSubtopic && (
+      {!topic.archived && !isCompanionDailyTopic(topic) && onSpawnSubtopic && (
         <button
           type="button"
           role="menuitem"

@@ -18,7 +18,14 @@ import type { useTopicStream } from "../../hooks/useTopicStream";
 import type { useTopicWorkbench } from "../../hooks/useTopicWorkbench";
 import type { useTopicWorktrees } from "../../hooks/useTopicWorktrees";
 import type { useWorkspaceData } from "../../hooks/useWorkspaceData";
-import { api, type Approval, type DeliveryMode, type Topic, type Work } from "../../lib/api";
+import {
+  api,
+  isCompanionDailyTopic,
+  type Approval,
+  type DeliveryMode,
+  type Topic,
+  type Work,
+} from "../../lib/api";
 import { supportsEmbeddedBrowser } from "../../lib/desktopBridge";
 import { buildLoopMarkdownLink } from "../../lib/loopLink";
 import { writeLastNewTopicLeadAgentId } from "../../lib/newTopicPrefs";
@@ -132,6 +139,10 @@ function TopicChatSlot(props: TopicChatSlotProps) {
     actions, openTopicById, onMigrationStarted,
   } = props;
   const h = buildTopicChatHandlers(props);
+  const isCompanionActiveTopic = isCompanionDailyTopic(
+    activeTopic,
+    extras.companion?.config.topicId,
+  );
 
   return (
     <ChatPane
@@ -197,9 +208,13 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       onRemoveWorktrees={worktrees.handleRemoveWorktrees}
       onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
       allTopics={workspace.topics}
-      onSpawnSubtopic={async (opts) => actions.handleSpawnSubtopic(activeTopic, opts)}
+      onSpawnSubtopic={
+        isCompanionActiveTopic
+          ? undefined
+          : async (opts) => actions.handleSpawnSubtopic(activeTopic, opts)
+      }
       onDetachTopic={async () => actions.handleDetachTopic(activeTopic)}
-      companionSnapshot={extras.companion?.config.topicId === activeTopic.id ? extras.companion : null}
+      companionSnapshot={isCompanionActiveTopic ? extras.companion : null}
       onSwitchCompanionMainCat={h.onSwitchCompanionMainCat}
     />
   );

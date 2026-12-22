@@ -212,3 +212,40 @@ test("companion unready guidance covers sidebar, topbar, panel strip, empty memo
   assert.match(profilePartsSrc, /mainAgentUnavailable/);
   assert.match(topbarSrc, /!isAgentReady\(companionMainAgent\)/);
 });
+
+test("companion daily conversation blocks web subtopic spawning across chat, lineage popover, sidebar, and actions", () => {
+  const chatPaneSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatPane.tsx"), "utf8");
+  const workbenchSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/app/TopicWorkbenchPane.tsx"),
+    "utf8",
+  );
+  const lineageSrc = fs.readFileSync(path.join(SRC_DIR, "ui/TopicLineagePopover.tsx"), "utf8");
+  const rowSrc = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarTopicRows.tsx"), "utf8");
+  const ctxMenuSrc = fs.readFileSync(path.join(SRC_DIR, "ui/TopicContextMenu.tsx"), "utf8");
+  const actionsSrc = fs.readFileSync(path.join(SRC_DIR, "hooks/useTopicActions.ts"), "utf8");
+
+  // ChatPane must identify companion via externalKey/topicId helper and omit onSpawnFromMessage + onSpawnSubtopic.
+  assert.match(chatPaneSrc, /isCompanionDailyTopic\(topic,\s*companionSnapshot\?\.config\.topicId\)/);
+  assert.match(
+    chatPaneSrc,
+    /onSpawnFromMessage=\{\s*!derived\.isCompanionTopic && props\.onSpawnSubtopic\s*\?\s*derived\.handleSpawnFromMessage\s*:\s*undefined\s*\}/,
+  );
+  assert.match(
+    chatPaneSrc,
+    /onSpawnSubtopic=\{derived\.isCompanionTopic \? undefined : props\.onSpawnSubtopic\}/,
+  );
+
+  // TopicWorkbenchPane must not pass onSpawnSubtopic when the active topic is the companion daily topic.
+  assert.match(workbenchSrc, /isCompanionDailyTopic\(\s*activeTopic,\s*extras\.companion\?\.config\.topicId/);
+  assert.match(workbenchSrc, /onSpawnSubtopic=\{\s*isCompanionActiveTopic\s*\?\s*undefined/);
+
+  // TopicLineagePopover must resolve spawn target through resolveLineageSpawnTarget and never pass raw parentRel?.topic.
+  assert.match(lineageSrc, /resolveLineageSpawnTarget\(parentRel\)/);
+  assert.doesNotMatch(lineageSrc, /onSpawn\(parentRel\?\.topic\)/);
+  assert.match(lineageSrc, /!isCompanionDailyTopic\(topic\)/);
+
+  // Sidebar row actions, context menu, and central spawn action all guard against companion daily topic.
+  assert.match(rowSrc, /!t\.archived && !isCompanionDailyTopic\(t\) && ctx\.onSpawnSubtopic/);
+  assert.match(ctxMenuSrc, /!topic\.archived && !isCompanionDailyTopic\(topic\) && onSpawnSubtopic/);
+  assert.match(actionsSrc, /if \(isCompanionDailyTopic\(parent\)\) return;/);
+});
