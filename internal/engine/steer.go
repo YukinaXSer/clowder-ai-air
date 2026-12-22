@@ -427,7 +427,3 @@ func (e *Engine) cancelTopic(topicID, agentID string, keepQueue bool) {
 func (e *Engine) Cancel(topicID, agentID string) {
 	e.cancelTopic(topicID, agentID, false)
 }
-
-// RetryAgent re-dispatches an idle agent on the latest non-error trigger message
-// in the topic (e.g. immediately after completing an auth sign-in flow) without
-// inserting an extra synthetic human message into the chat timeline.

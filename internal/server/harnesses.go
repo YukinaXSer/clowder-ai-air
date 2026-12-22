@@ -428,6 +428,10 @@ func (s *Server) handleRetryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.RetryAgent(r.Context(), topicID, body.AgentID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
