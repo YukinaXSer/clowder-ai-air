@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestValidateScheduleProjectPathsRejectsUNCAndDeviceWithoutStat(t *testing.T) {
@@ -57,12 +59,13 @@ func TestValidateScheduleProjectPathsRejectsUNCAndDeviceWithoutStat(t *testing.T
 
 	// Valid local directory still passes and calls schedulePathStat.
 	localDir := t.TempDir()
+	wantDir := procutil.CanonicalPath(localDir)
 	statCalls = nil
 	got, err := ValidateScheduleProjectPaths([]string{localDir})
 	if err != nil {
 		t.Fatalf("ValidateScheduleProjectPaths(%q) unexpected error: %v", localDir, err)
 	}
-	if len(got) != 1 || got[0] != localDir || len(statCalls) != 1 {
-		t.Fatalf("got=%v statCalls=%v, want [%q] and 1 stat call", got, statCalls, localDir)
+	if len(got) != 1 || got[0] != wantDir || len(statCalls) != 1 {
+		t.Fatalf("got=%v statCalls=%v, want [%q] and 1 stat call", got, statCalls, wantDir)
 	}
 }

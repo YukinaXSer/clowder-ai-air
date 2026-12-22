@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -96,8 +97,9 @@ func TestRunCheckExitCodeContract(t *testing.T) {
 	if res.Status != CheckStatusMatched || res.ExitCode != 0 || res.Stdout != "ALERT: build failed" {
 		t.Fatalf("expected matched exit 0, got %+v", res)
 	}
-	if res.WorkingDir != wd {
-		t.Fatalf("expected workingDir %q, got %q", wd, res.WorkingDir)
+	wantWD := procutil.CanonicalPath(wd)
+	if res.WorkingDir != wantWD {
+		t.Fatalf("expected workingDir %q, got %q", wantWD, res.WorkingDir)
 	}
 
 	// 2. exit 1 -> skipped
@@ -334,8 +336,10 @@ func TestValidateProjectPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected valid paths, got err: %v", err)
 	}
-	if len(got) != 2 || got[0] != subDir || got[1] != otherDir {
-		t.Fatalf("unexpected normalized paths: %v (want [%q %q])", got, subDir, otherDir)
+	wantSubDir := procutil.CanonicalPath(subDir)
+	wantOtherDir := procutil.CanonicalPath(otherDir)
+	if len(got) != 2 || got[0] != wantSubDir || got[1] != wantOtherDir {
+		t.Fatalf("unexpected normalized paths: %v (want [%q %q])", got, wantSubDir, wantOtherDir)
 	}
 
 	// Missing directory -> error citing path

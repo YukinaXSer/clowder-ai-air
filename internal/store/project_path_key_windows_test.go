@@ -168,3 +168,83 @@ func TestEnsureProjectWindowsAliasesAndMigration(t *testing.T) {
 		t.Fatalf("expected auto-group preserved on survivor p-dot, got %+v err=%v", ag, err)
 	}
 }
+
+func TestEnsureProjectHotHandoverLegacyAliasesWindows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	root := t.TempDir()
+	projDir := filepath.Join(root, "LongHotHandoverProject", "Repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonProj, err := procutil.EvalPath(projDir)
+	if err != nil {
+		t.Fatalf("EvalPath(projDir): %v", err)
+	}
+	junctionDir := filepath.Join(root, "HotHandoverJunction")
+	if err := procutil.CreateWindowsJunction(projDir, junctionDir); err != nil {
+		t.Fatalf("CreateWindowsJunction: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		legacyPath string
+	}{
+		{"trailing_dot", canonProj + "."},
+		{"lower_slash", strings.ToLower(strings.ReplaceAll(canonProj, `\`, "/"))},
+		{"junction", junctionDir},
+	}
+	if shortDir, ok := windowsShortPathForStoreTest(projDir); ok && !strings.EqualFold(shortDir, canonProj) {
+		cases = append(cases, struct {
+			name       string
+			legacyPath string
+		}{"short_8dot3", shortDir})
+	}
+
+	ts := "2026-02-01T00:00:00.000000000Z"
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := Open(filepath.Join(t.TempDir(), "handover-win.db"))
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+			defer st.Close()
+
+			if _, err := st.db.ExecContext(ctx,
+				`INSERT INTO projects (id, name, path, created_at) VALUES ('legacy-1', 'Legacy', ?, ?)`,
+				tc.legacyPath, ts,
+			); err != nil {
+				t.Fatalf("insert legacy row (%q): %v", tc.legacyPath, err)
+			}
+
+			got, err := st.EnsureProject(ctx, "NewName", canonProj)
+			if err != nil {
+				t.Fatalf("EnsureProject(%q): %v", canonProj, err)
+			}
+			if got.ID != "legacy-1" {
+				t.Fatalf("expected EnsureProject to reuse legacy-1 (%q), got %+v", tc.legacyPath, got)
+			}
+			all, err := st.ListProjects(ctx)
+			if err != nil || len(all) != 1 {
+				t.Fatalf("expected 1 project without duplicate, got %+v err=%v", all, err)
+			}
+
+			tp, err := st.CreateTopic(ctx, Topic{Title: "WinHandoverHit-" + tc.name}, []string{"legacy-1"})
+			if err != nil {
+				t.Fatalf("CreateTopic: %v", err)
+			}
+			res, err := st.Search(ctx, SearchOptions{
+				Query:       "WinHandoverHit-" + tc.name,
+				ProjectPath: canonProj,
+			})
+			if err != nil {
+				t.Fatalf("Search: %v", err)
+			}
+			if len(res.Topics) != 1 || res.Topics[0].TopicID != tp.ID {
+				t.Fatalf("expected Search hit for legacy alias %q, got %+v", tc.legacyPath, res.Topics)
+			}
+		})
+	}
+}

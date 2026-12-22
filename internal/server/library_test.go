@@ -16,6 +16,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -683,8 +684,9 @@ func TestLibraryProjectsHTTPPathDedupAndDelete(t *testing.T) {
 	if len(view.Projects) != 1 {
 		t.Fatalf("expected 1 project in view, got %d: %+v", len(view.Projects), view.Projects)
 	}
-	if view.Projects[0].Dir != filepath.Clean(projDir) {
-		t.Fatalf("expected canonical dir %q, got %q", filepath.Clean(projDir), view.Projects[0].Dir)
+	wantDir := procutil.CanonicalPath(projDir)
+	if view.Projects[0].Dir != wantDir {
+		t.Fatalf("expected canonical dir %q, got %q", wantDir, view.Projects[0].Dir)
 	}
 	if view.Projects[0].Instr != "HTTP rule" || len(view.Projects[0].Skills["proj-http-skill"]) != 1 || len(view.Projects[0].Servers["proj-http-mcp"]) != 1 {
 		t.Fatalf("unexpected merged project view: %+v", view.Projects[0])

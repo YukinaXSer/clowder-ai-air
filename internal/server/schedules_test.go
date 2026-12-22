@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -598,8 +599,10 @@ func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
 	if err := json.Unmarshal(createRaw, &created); err != nil {
 		t.Fatal(err)
 	}
-	if len(created.ProjectPaths) != 2 || created.ProjectPaths[0] != validDir || created.ProjectPaths[1] != ephemeralDir {
-		t.Fatalf("expected cleaned deduplicated projectPaths [%q %q], got %+v", validDir, ephemeralDir, created.ProjectPaths)
+	wantValidDir := procutil.CanonicalPath(validDir)
+	wantEphemeralDir := procutil.CanonicalPath(ephemeralDir)
+	if len(created.ProjectPaths) != 2 || created.ProjectPaths[0] != wantValidDir || created.ProjectPaths[1] != wantEphemeralDir {
+		t.Fatalf("expected cleaned deduplicated projectPaths [%q %q], got %+v", wantValidDir, wantEphemeralDir, created.ProjectPaths)
 	}
 
 	// 4. PATCH /api/v1/schedules/{id} rejects non-existent projectPaths with 400.
@@ -621,7 +624,7 @@ func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
 	if err := json.Unmarshal(savedTestRaw, &savedTestRes); err != nil {
 		t.Fatalf("decode saved test-check body: %v raw=%s", err, string(savedTestRaw))
 	}
-	if savedTestCode != http.StatusOK || savedTestRes.Status != scheduler.CheckStatusError || savedTestRes.WorkingDir != "" || !strings.Contains(savedTestRes.Summary, ephemeralDir) {
+	if savedTestCode != http.StatusOK || savedTestRes.Status != scheduler.CheckStatusError || savedTestRes.WorkingDir != "" || !strings.Contains(savedTestRes.Summary, wantEphemeralDir) {
 		t.Fatalf("expected saved test-check error without workingDir, got %d %+v", savedTestCode, savedTestRes)
 	}
 
@@ -633,7 +636,7 @@ func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
 	if err := json.Unmarshal(runRaw, &runErrBody); err != nil {
 		t.Fatalf("decode RunNow error body: %v raw=%s", err, string(runRaw))
 	}
-	if runCode != http.StatusBadRequest || !strings.Contains(runErrBody.Error, ephemeralDir) {
+	if runCode != http.StatusBadRequest || !strings.Contains(runErrBody.Error, wantEphemeralDir) {
 		t.Fatalf("expected 400 on RunNow after dir deleted, got %d error=%q body=%s", runCode, runErrBody.Error, string(runRaw))
 	}
 	runSkipCode, _ := postJSON("/api/v1/schedules/"+created.ID+"/run", map[string]any{"skipCheck": true})
@@ -648,7 +651,7 @@ func TestScheduleProjectPathsValidationAndMissingDirRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterRun.LastStatus != "error" || !strings.Contains(afterRun.LastError, ephemeralDir) || afterRun.LastCheckStatus != scheduler.CheckStatusError {
+	if afterRun.LastStatus != "error" || !strings.Contains(afterRun.LastError, wantEphemeralDir) || afterRun.LastCheckStatus != scheduler.CheckStatusError {
 		t.Fatalf("expected persisted error state on schedule, got %+v", afterRun)
 	}
 

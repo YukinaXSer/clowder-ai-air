@@ -62,11 +62,46 @@ func (s *Store) getProjectByPath(ctx context.Context, cleanPath string) (Project
 		 LIMIT 1`,
 		pathKey, cleanPath, pathKey,
 	).Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw, groupList{&existing.TopicGroups})
+	if err == nil {
+		existing.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) || pathKey == "" {
+		return Project{}, err
+	}
+	// ADR 014 hot-handover fallback: an older draining binary may insert a legacy
+	// row with path_key = '' and an un-normalized path (e.g., Windows 8.3 short
+	// name, trailing dot, or case/slash variant). Scan only unbackfilled rows
+	// (empty in steady state) and match by canonical path_key.
+	return s.findLegacyProjectByPathKey(ctx, pathKey)
+}
+
+func (s *Store) findLegacyProjectByPathKey(ctx context.Context, pathKey string) (Project, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, name, path, created_at, topic_groups_json
+		 FROM projects
+		 WHERE path_key = ''
+		 ORDER BY created_at ASC, id ASC`,
+	)
 	if err != nil {
 		return Project{}, err
 	}
-	existing.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
-	return existing, nil
+	defer rows.Close()
+	for rows.Next() {
+		var cand Project
+		var createdRaw string
+		if err := rows.Scan(&cand.ID, &cand.Name, &cand.Path, &createdRaw, groupList{&cand.TopicGroups}); err != nil {
+			return Project{}, err
+		}
+		if s.projectPathKey(cand.Path) == pathKey {
+			cand.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+			return cand, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Project{}, err
+	}
+	return Project{}, sql.ErrNoRows
 }
 
 // ValidateProjectPath validates and normalizes a local project directory path.

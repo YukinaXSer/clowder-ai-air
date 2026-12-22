@@ -157,8 +157,8 @@ func TestExecuteRejectsLegacyInvalidProjectPathsWithoutRunningAgent(t *testing.T
 	if runCalls.Load() != 1 {
 		t.Fatalf("expected 1 runner call for valid primary project, got %d", runCalls.Load())
 	}
-	if gotReq.Cwd != filepath.Clean(validDir) {
-		t.Fatalf("runner cwd=%q want %q", gotReq.Cwd, filepath.Clean(validDir))
+	if gotReq.Cwd != validProj.Path {
+		t.Fatalf("runner cwd=%q want %q", gotReq.Cwd, validProj.Path)
 	}
 	for _, add := range gotReq.AdditionalDirs {
 		if add == "relproj" || add == rootPath {

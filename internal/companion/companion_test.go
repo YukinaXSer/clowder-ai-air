@@ -202,7 +202,8 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 
 	// Antigravity in daily topic sees both + loops guidance + triage prompt + registered projects.
 	projDir := t.TempDir()
-	if _, err := mgr.store.EnsureProject(ctx, "clowder-ai-air", projDir); err != nil {
+	proj, err := mgr.store.EnsureProject(ctx, "clowder-ai-air", projDir)
+	if err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
 	if _, err := mgr.CreateLoop(ctx, CreateLoopInput{Title: "头疼回访", WhenLabel: "明天上午"}); err != nil {
@@ -218,7 +219,7 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 		"--project",
 		"project list",
 		"clowder-ai-air",
-		projDir,
+		proj.Path,
 		`"$CLOWDER_BIN" companion loop done <id>`,
 		`"$CLOWDER_BIN" companion loop snooze <id> --due "<RFC3339|2d>"`,
 		`"$CLOWDER_BIN" companion loop rm <id>...`,

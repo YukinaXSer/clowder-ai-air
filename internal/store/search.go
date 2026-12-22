@@ -336,6 +336,28 @@ func (s *Store) hasProjectPathKeyColumn(ctx context.Context) bool {
 	return false
 }
 
+func (s *Store) findLegacyProjectIDsByPathKey(ctx context.Context, pathKey string) []string {
+	if pathKey == "" {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, path FROM projects WHERE path_key = ''`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id, path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return ids
+		}
+		if s.projectPathKey(path) == pathKey {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func (s *Store) appendProjectPathPredicate(ctx context.Context, where []string, args []any, topicIDExpr, rawProjectPath string) ([]string, []any) {
 	trimmed := strings.TrimSpace(rawProjectPath)
 	if trimmed == "" {
@@ -344,6 +366,16 @@ func (s *Store) appendProjectPathPredicate(ctx context.Context, where []string, 
 	cleanPath := filepath.Clean(trimmed)
 	pathKey := s.projectPathKey(cleanPath)
 	if s.hasProjectPathKeyColumn(ctx) && pathKey != "" {
+		if legacyIDs := s.findLegacyProjectIDsByPathKey(ctx, pathKey); len(legacyIDs) > 0 {
+			placeholders := strings.Repeat("?,", len(legacyIDs))
+			placeholders = placeholders[:len(placeholders)-1]
+			where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = `+topicIDExpr+` AND (p.path_key = ? OR (p.path_key = '' AND p.path = ?) OR p.id IN (`+placeholders+`)))`)
+			args = append(args, pathKey, cleanPath)
+			for _, id := range legacyIDs {
+				args = append(args, id)
+			}
+			return where, args
+		}
 		where = append(where, `EXISTS (SELECT 1 FROM topic_projects tp JOIN projects p ON p.id = tp.project_id WHERE tp.topic_id = `+topicIDExpr+` AND (p.path_key = ? OR (p.path_key = '' AND p.path = ?)))`)
 		args = append(args, pathKey, cleanPath)
 		return where, args

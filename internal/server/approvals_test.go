@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -934,6 +935,8 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 
 	dirA := t.TempDir()
 	dirB := t.TempDir()
+	wantDirA := procutil.CanonicalPath(dirA)
+	wantDirB := procutil.CanonicalPath(dirB)
 	fileInA := filepath.Join(dirA, "file.txt")
 	if err := os.WriteFile(fileInA, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -980,8 +983,8 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected 201 for single projectPath without checkCmd, got %d", singleResp.StatusCode)
 	}
 	wdRows := findPreviewValues(singleProp.Preview, "工作目录")
-	if len(wdRows) != 1 || wdRows[0].Value != filepath.Clean(dirA) || !wdRows[0].Mono {
-		t.Fatalf("expected 工作目录 preview row %q without checkCmd, got %+v", filepath.Clean(dirA), singleProp.Preview)
+	if len(wdRows) != 1 || wdRows[0].Value != wantDirA || !wdRows[0].Mono {
+		t.Fatalf("expected 工作目录 preview row %q without checkCmd, got %+v", wantDirA, singleProp.Preview)
 	}
 	if len(findPreviewValues(singleProp.Preview, "伪造")) != 0 {
 		t.Fatalf("caller-supplied forged preview must not override authoritative schedule preview: %+v", singleProp.Preview)
@@ -1014,7 +1017,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 	}
 	multiWDRows := findPreviewValues(multiProp.Preview, "工作目录")
 	if len(multiWDRows) != 1 || !multiWDRows[0].Mono ||
-		multiWDRows[0].Value != filepath.Clean(dirA)+"\n"+filepath.Clean(dirB) {
+		multiWDRows[0].Value != wantDirA+"\n"+wantDirB {
 		t.Fatalf("expected all projectPaths in 工作目录 preview, got %+v", multiProp.Preview)
 	}
 	// Approve and verify cleaned & deduplicated ProjectPaths persisted.
@@ -1032,7 +1035,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 	if err != nil || len(schedules) != 1 {
 		t.Fatalf("expected 1 created schedule, got %+v (err=%v)", schedules, err)
 	}
-	if len(schedules[0].ProjectPaths) != 2 || schedules[0].ProjectPaths[0] != filepath.Clean(dirA) || schedules[0].ProjectPaths[1] != filepath.Clean(dirB) {
+	if len(schedules[0].ProjectPaths) != 2 || schedules[0].ProjectPaths[0] != wantDirA || schedules[0].ProjectPaths[1] != wantDirB {
 		t.Fatalf("expected cleaned deduped projectPaths, got %+v", schedules[0].ProjectPaths)
 	}
 
@@ -1063,7 +1066,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 	}
 	checkWD := findPreviewValues(checkProp.Preview, "工作目录")
 	checkCmdRows := findPreviewValues(checkProp.Preview, "前置脚本")
-	if len(checkWD) != 1 || checkWD[0].Value != filepath.Clean(dirA)+"\n"+filepath.Clean(dirB) || len(checkCmdRows) != 1 {
+	if len(checkWD) != 1 || checkWD[0].Value != wantDirA+"\n"+wantDirB || len(checkCmdRows) != 1 {
 		t.Fatalf("expected both 工作目录 (all paths) and 前置脚本, got %+v", checkProp.Preview)
 	}
 
@@ -1102,7 +1105,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected 201 for inherited topic projects, got %d", inheritResp.StatusCode)
 	}
 	inheritWD := findPreviewValues(inheritProp.Preview, "工作目录")
-	if len(inheritWD) != 1 || inheritWD[0].Value != filepath.Clean(dirA)+"\n"+filepath.Clean(dirB) {
+	if len(inheritWD) != 1 || inheritWD[0].Value != wantDirA+"\n"+wantDirB {
 		t.Fatalf("expected inherited topic projects in 工作目录 preview, got %+v", inheritProp.Preview)
 	}
 
@@ -1209,6 +1212,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 
 	// Valid schedule.update changing projectPaths shows 工作目录 preview and persists on approve.
 	dirC := t.TempDir()
+	wantDirC := procutil.CanonicalPath(dirC)
 	updGoodBody, _ := json.Marshal(map[string]any{
 		"topicId":     tp.ID,
 		"fromAgentId": "mock-cat",
@@ -1230,7 +1234,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected 201 for valid schedule.update projectPaths, got %d", updGoodResp.StatusCode)
 	}
 	updWDRows := findPreviewValues(updGoodProp.Preview, "工作目录")
-	if len(updWDRows) != 1 || updWDRows[0].Value != filepath.Clean(dirB)+"\n"+filepath.Clean(dirC) {
+	if len(updWDRows) != 1 || updWDRows[0].Value != wantDirB+"\n"+wantDirC {
 		t.Fatalf("expected updated 工作目录 preview, got %+v", updGoodProp.Preview)
 	}
 	updApResp, err := http.Post(ts.URL+"/api/v1/approvals/"+updGoodProp.ID+"/resolve", "application/json", bytes.NewBufferString(`{"decision":"approve"}`))
@@ -1244,7 +1248,7 @@ func TestScheduleApprovalProjectPathsPreviewAndValidation(t *testing.T) {
 		t.Fatalf("expected schedule.update approve succeeded, got %+v", updSettled)
 	}
 	gotSched, err := st.GetSchedule(ctx, schedID)
-	if err != nil || len(gotSched.ProjectPaths) != 2 || gotSched.ProjectPaths[0] != filepath.Clean(dirB) || gotSched.ProjectPaths[1] != filepath.Clean(dirC) {
+	if err != nil || len(gotSched.ProjectPaths) != 2 || gotSched.ProjectPaths[0] != wantDirB || gotSched.ProjectPaths[1] != wantDirC {
 		t.Fatalf("expected updated schedule projectPaths, got %+v (err=%v)", gotSched, err)
 	}
 

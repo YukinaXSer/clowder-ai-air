@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestWindowsLibraryProjectCaseInsensitiveDedupAndRemove(t *testing.T) {
@@ -73,8 +75,9 @@ func TestWindowsLibraryProjectCaseInsensitiveDedupAndRemove(t *testing.T) {
 	if len(view.Projects) != 1 {
 		t.Fatalf("expected 1 project after case-variant operations, got %d: %+v", len(view.Projects), view.Projects)
 	}
-	if view.Projects[0].Dir != filepath.Clean(projDir) {
-		t.Fatalf("expected original Dir %q preserved, got %q", filepath.Clean(projDir), view.Projects[0].Dir)
+	wantDir := procutil.CanonicalPath(projDir)
+	if view.Projects[0].Dir != wantDir {
+		t.Fatalf("expected canonical Dir %q, got %q", wantDir, view.Projects[0].Dir)
 	}
 	if view.Projects[0].Instr != "Windows rule" || !slices.Equal(view.Projects[0].Skills["win-skill"], []string{"claude"}) || !slices.Equal(view.Projects[0].Servers["win-mcp"], []string{"claude"}) {
 		t.Fatalf("unexpected project state: %+v", view.Projects[0])

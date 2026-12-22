@@ -425,6 +425,7 @@ func TestProjectPathKeyHotHandoverCompat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 
 	// Simulate an older draining binary inserting multiple rows without the path_key column
 	// (defaulting path_key to ''). The partial unique index must allow these writes.
@@ -444,13 +445,53 @@ func TestProjectPathKeyHotHandoverCompat(t *testing.T) {
 		t.Fatalf("legacy insert B failed: %v", err)
 	}
 
-	// New binary EnsureProject must resolve the unbackfilled row rather than hitting UNIQUE(path).
+	// New binary EnsureProject must resolve the unbackfilled row rather than hitting UNIQUE(path)
+	// or creating a duplicate when ValidateProjectPath normalizes dirA (e.g., Windows 8.3 -> long).
 	gotA, err := st.EnsureProject(ctx, "A2", dirA)
 	if err != nil {
 		t.Fatalf("EnsureProject on unbackfilled row: %v", err)
 	}
 	if gotA.ID != "old-a" {
 		t.Fatalf("expected EnsureProject to reuse old-a, got %+v", gotA)
+	}
+	if projects, err := st.ListProjects(ctx); err != nil || len(projects) != 2 {
+		t.Fatalf("expected 2 projects (no duplicate created), got %+v err=%v", projects, err)
+	}
+
+	// Verify hot-handover canonical fallback for case/slash/trailing-dot variants on unbackfilled rows.
+	dirC := filepath.Join(t.TempDir(), "LegacyVariantC")
+	if err := os.MkdirAll(dirC, 0o755); err != nil {
+		t.Fatalf("mkdir dirC: %v", err)
+	}
+	stVar, err := Open(filepath.Join(t.TempDir(), "handover-variants.db"))
+	if err != nil {
+		t.Fatalf("open variant store: %v", err)
+	}
+	defer stVar.Close()
+	if runtime.GOOS != "windows" {
+		stVar.pathKeyFn = windowsPathKey
+	}
+	legacyVariantPath := strings.ToLower(filepath.ToSlash(dirC)) + "./"
+	if _, err := stVar.db.ExecContext(ctx, `INSERT INTO projects (id, name, path, created_at) VALUES ('old-c', 'C', ?, ?)`, legacyVariantPath, ts); err != nil {
+		t.Fatalf("legacy insert C failed: %v", err)
+	}
+	gotC, err := stVar.EnsureProject(ctx, "C2", dirC)
+	if err != nil {
+		t.Fatalf("EnsureProject on legacy variant row: %v", err)
+	}
+	if gotC.ID != "old-c" {
+		t.Fatalf("expected EnsureProject to reuse legacy variant row old-c, got %+v", gotC)
+	}
+	tpC, err := stVar.CreateTopic(ctx, Topic{Title: "HotHandoverSearchHit"}, []string{gotC.ID})
+	if err != nil {
+		t.Fatalf("CreateTopic old-c: %v", err)
+	}
+	searchRes, err := stVar.Search(ctx, SearchOptions{Query: "HotHandoverSearchHit", ProjectPath: dirC})
+	if err != nil {
+		t.Fatalf("Search on legacy variant row: %v", err)
+	}
+	if len(searchRes.Topics) != 1 || searchRes.Topics[0].TopicID != tpC.ID {
+		t.Fatalf("expected Search to hit topic on unbackfilled legacy row, got %+v", searchRes.Topics)
 	}
 	_ = st.Close()
 
@@ -468,8 +509,10 @@ func TestProjectPathKeyHotHandoverCompat(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, `SELECT path_key FROM projects WHERE id = 'old-b'`).Scan(&keyB); err != nil {
 		t.Fatalf("query keyB: %v", err)
 	}
-	if keyA != procutil.PathKey(dirA) || keyB != procutil.PathKey(dirB) {
-		t.Fatalf("expected backfilled path keys (%q, %q), got (%q, %q)", procutil.PathKey(dirA), procutil.PathKey(dirB), keyA, keyB)
+	wantKeyA := procutil.CanonicalPathKey(dirA)
+	wantKeyB := procutil.CanonicalPathKey(dirB)
+	if keyA != wantKeyA || keyB != wantKeyB {
+		t.Fatalf("expected backfilled path keys (%q, %q), got (%q, %q)", wantKeyA, wantKeyB, keyA, keyB)
 	}
 }
 
@@ -481,7 +524,9 @@ func TestSearchProjectPathUsesPathKey(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-	st.pathKeyFn = windowsPathKey
+	if runtime.GOOS != "windows" {
+		st.pathKeyFn = windowsPathKey
+	}
 
 	root := t.TempDir()
 	projDir := filepath.Join(root, "SearchCase", "Repo")
