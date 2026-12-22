@@ -9,6 +9,7 @@
 | PR `#113` | [计划重启后并行交接丢失汇总与回流](pr113-planned-restart-parallel-handoff.md) | `eda906cd` | 2026-12-20 |
 | PR `#139` | [Windows 工位清理 Junction 安全解除与 Git 移除结果核验](pr139-windows-worktree-junction-removal.md) | `b1f0c04e` | 2026-12-21 |
 | Issue `#126` | [SSE Broker 满队静默丢完成事件与 FTS5 流式写放大](issue126-sse-broker-overflow-and-fts5-write-amp.md) | `3645c8a8` | 2026-12-21 |
+| `v2.0.42–47` | [公开自动更新解析 GitHub Release 数字 ID 失败逃逸](updater-github-release-id-unmarshal.md) | `79870ff7` | 2026-12-21 |
 
 ## 准入门槛（反流水账）
 

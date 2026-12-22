@@ -57,7 +57,11 @@ var (
 	ghTokenUntil time.Time
 )
 
-// Release describes a release payload (GitHub Releases or a plugin update source).
+// Release decodes GitHub Releases REST API payloads (primary public auto-update
+// path) and is reused by plugin update sources. Any non-"-" json field MUST match
+// real GitHub API types (e.g. numeric id, object author, nullable name/body);
+// plugin-only fields should use `json:"-"` or custom UnmarshalJSON guarded by
+// TestGitHubReleasePrimaryUpdateContract and TestReleaseAndAssetJSONContractGuard.
 type Release struct {
 	ID          string  `json:"id,omitempty"`
 	TagName     string  `json:"tag_name"`
@@ -230,7 +234,9 @@ func CollectIntermediateReleasesForChannel(currentVersion, targetTag string, lat
 	return out
 }
 
-// Asset describes a single downloadable file in a release.
+// Asset decodes GitHub Release asset payloads and plugin update assets. Keep all
+// non-"-" json fields compatible with real GitHub types (numeric id/size/download_count,
+// object uploader, nullable label); guarded by TestReleaseAndAssetJSONContractGuard.
 type Asset struct {
 	ID                 string `json:"id,omitempty"`
 	Name               string `json:"name"`

@@ -287,6 +287,20 @@ export async function verifyProjectWriteRead(baseUrl, project, { request = rawRe
   verifyProjectPresence(listRes.body, expected);
   return expected;
 }
+export function verifyUpdateCheckResponse(status, body) {
+  if (status !== 200) throw new Error(`POST /api/v1/update/check returned HTTP ${status}`);
+  let json;
+  try { json = JSON.parse(Buffer.isBuffer(body) ? body.toString("utf8") : String(body || "")); } catch { throw new Error("Invalid JSON from /api/v1/update/check"); }
+  if (json.error) throw new Error(`/api/v1/update/check returned error: ${json.error}`);
+  if (json.state !== "up_to_date" && json.state !== "available") throw new Error(`/api/v1/update/check unexpected state=${JSON.stringify(json.state)}`);
+  if (!String(json.latestVersion || "").trim()) throw new Error("/api/v1/update/check missing latestVersion");
+  return json;
+}
+export async function verifyPublicUpdateCheck(baseUrl, { request = rawRequest } = {}) {
+  const base = String(baseUrl).replace(/\/+$/, "");
+  const res = await request(`${base}/api/v1/update/check`, { method: "POST", headers: { Accept: "application/json" }, timeoutMs: 30000 });
+  return verifyUpdateCheckResponse(res.status, res.body);
+}
 export async function verifyProjectPersisted(baseUrl, expected, { request = rawRequest } = {}) {
   const base = String(baseUrl).replace(/\/+$/, "");
   const res = await request(`${base}/api/v1/projects`, { headers: { Accept: "application/json" }, timeoutMs: 15000 });
@@ -684,14 +698,14 @@ async function runReleaseSmoke(ctx, tag, log) {
   const { tempRoot, logDir, env } = ctx;
   const downloads = path.join(tempRoot, "downloads"); fs.mkdirSync(downloads, { recursive: true });
   const assetBase = `https://github.com/${REPO}/releases/download/${tag}`;
-  log("[verify-release] 1/6 anonymous checksums.txt download");
+  log("[verify-release] 1/7 anonymous checksums.txt download");
   const checksumsPath = path.join(downloads, "checksums.txt");
   const checksumsDl = await downloadFile(`${assetBase}/checksums.txt`, checksumsPath);
   const checksums = parseChecksumIndex(fs.readFileSync(checksumsPath, "utf8"));
   log(`[verify-release] ✓ checksums.txt entries=${checksums.size} sha256=${checksumsDl.sha256}`);
   let cliPath;
   if (process.platform === "win32") {
-    log("[verify-release] 2/6 download + verify + extract Windows CLI/desktop zips");
+    log("[verify-release] 2/7 download + verify + extract Windows CLI/desktop zips");
     const cliZipName = `clowder_${tag}_windows_amd64.zip`, desktopZipName = `Clowder-AI_${tag}_windows_amd64.zip`;
     const cliExpected = requireChecksum(checksums, cliZipName);
     const cliZipPath = path.join(downloads, cliZipName);
@@ -714,7 +728,7 @@ async function runReleaseSmoke(ctx, tag, log) {
     log("[verify-release] ✓ Windows zip structure: CLI(zip)->clowder.exe; desktop(zip)->clowder-desktop.exe+clowder.exe");
     ctx.winHelper = await prepareWindowsHelper(tempRoot, env, logDir);
   } else {
-    log("[verify-release] 2/6 install via scripts/install.sh into isolated CLOWDER_INSTALL_DIR");
+    log("[verify-release] 2/7 install via scripts/install.sh into isolated CLOWDER_INSTALL_DIR");
     const installDir = path.join(tempRoot, "install");
     fs.mkdirSync(installDir, { recursive: true });
     const osName = process.platform === "darwin" ? "darwin" : "linux";
@@ -729,7 +743,7 @@ async function runReleaseSmoke(ctx, tag, log) {
     requireFile(cliPath, "installed clowder CLI");
     log(`[verify-release] ✓ scripts/install.sh installed ${archiveName} into isolated dir`);
   }
-  log("[verify-release] 3/6 clowder version exact match");
+  log("[verify-release] 3/7 clowder version exact match");
   const verRes = await runProcess(cliPath, ["version"], { cwd: tempRoot, env, logDir, timeoutMs: 20000 });
   if (verRes.code !== 0) throw new Error(`clowder version failed (exit ${verRes.code}): ${verRes.stderr || verRes.stdout}`);
   verifyVersionOutput(verRes.stdout, tag);
@@ -742,15 +756,18 @@ async function runReleaseSmoke(ctx, tag, log) {
   const projectName = `smoke-${crypto.randomBytes(4).toString("hex")}`;
   let handle = null;
   try {
-    log("[verify-release] 4/6 isolated serve #1: health + HTML/assets");
+    log("[verify-release] 4/7 isolated serve #1: health + HTML/assets");
     const run1 = await startServer(ctx, cliPath, dbPath, serveCwd, tag);
     handle = run1.handle;
     const surface1 = await verifyServerSurface(run1.baseUrl, tag);
     log(`[verify-release] ✓ run1 pid=${handle.pid} addr=${run1.state.addr} health=${surface1.health.status} root=${surface1.rootStatus} assets=${surface1.assets.length} [${surface1.assets.map((a) => `${a.ref}(${a.contentType},${a.bytes}B)`).join(", ")}]`);
-    log("[verify-release] 5/6 lightweight project write/read");
+    log("[verify-release] 5/7 primary public update check (/api/v1/update/check)");
+    const upd = await verifyPublicUpdateCheck(run1.baseUrl);
+    log(`[verify-release] ✓ update check state=${upd.state} latest=${upd.latestVersion} current=${upd.currentVersion || tag}`);
+    log("[verify-release] 6/7 lightweight project write/read");
     const project = await verifyProjectWriteRead(run1.baseUrl, { name: projectName, path: projectPath });
     log(`[verify-release] ✓ project created id=${project.id} name=${project.name} path=${project.path}`);
-    log("[verify-release] 6/6 graceful stop #1 + restart persistence");
+    log("[verify-release] 7/7 graceful stop #1 + restart persistence");
     const stop1 = await stopServerGracefully(ctx, handle);
     handle = null;
     log(`[verify-release] ✓ run1 graceful stop exit=${stop1.exitCode} (${stop1.detail})`);
@@ -762,7 +779,7 @@ async function runReleaseSmoke(ctx, tag, log) {
     const stop2 = await stopServerGracefully(ctx, handle);
     handle = null;
     log(`[verify-release] ✓ run2 graceful stop exit=${stop2.exitCode} (${stop2.detail})`);
-    log(`[verify-release] PASS ${tag}: anonymous download + checksums + install/extract + version + serve/assets + write/read + graceful restart persistence`);
+    log(`[verify-release] PASS ${tag}: anonymous download + checksums + install/extract + version + serve/assets + update-check + write/read + graceful restart persistence`);
     return { tag, project, pid1: run1.handle.pid, pid2: run2.handle.pid, addr1: run1.state.addr, addr2: run2.state.addr };
   } finally {
     if (handle) await handle.forceKill();

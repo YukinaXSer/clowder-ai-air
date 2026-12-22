@@ -27,7 +27,9 @@ import {
   verifyProjectPersisted,
   verifyProjectPresence,
   verifyProjectWriteRead,
+  verifyPublicUpdateCheck,
   verifyServerSurface,
+  verifyUpdateCheckResponse,
   verifyVersionOutput,
   withTempRoot,
 } from "./verify-public-release.mjs";
@@ -532,4 +534,32 @@ test("startServer startup failure reaps helper/target tree with no orphan residu
     assert.equal(isAlive(pids.parent), false, `target pid=${pids.parent} still alive after startup failure`);
     assert.equal(isAlive(pids.child), false, `target child pid=${pids.child} still alive after startup failure`);
   });
+});
+
+test("verifyPublicUpdateCheck accepts up_to_date/available and rejects GitHub JSON decode errors", async () => {
+  const okUpToDate = verifyUpdateCheckResponse(200, JSON.stringify({ state: "up_to_date", currentVersion: "v2.0.48", latestVersion: "v2.0.48" }));
+  assert.equal(okUpToDate.latestVersion, "v2.0.48");
+  const okAvailable = verifyUpdateCheckResponse(200, JSON.stringify({ state: "available", currentVersion: "v2.0.47", latestVersion: "v2.0.48" }));
+  assert.equal(okAvailable.state, "available");
+
+  assert.throws(
+    () => verifyUpdateCheckResponse(200, JSON.stringify({
+      state: "error",
+      error: "解析 GitHub Release 失败: json: cannot unmarshal number into Go struct field Release.id of type string",
+    })),
+    /cannot unmarshal number/,
+  );
+  assert.throws(() => verifyUpdateCheckResponse(200, JSON.stringify({ state: "idle", latestVersion: "v2.0.48" })), /unexpected state/);
+  assert.throws(() => verifyUpdateCheckResponse(200, JSON.stringify({ state: "up_to_date", latestVersion: "" })), /missing latestVersion/);
+  assert.throws(() => verifyUpdateCheckResponse(500, "{}"), /HTTP 500/);
+
+  const calls = [];
+  const res = await verifyPublicUpdateCheck("http://127.0.0.1:43210/", {
+    request: async (url, opts) => {
+      calls.push({ url, method: opts.method });
+      return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ state: "up_to_date", latestVersion: "v2.0.48" })) };
+    },
+  });
+  assert.deepEqual(calls, [{ url: "http://127.0.0.1:43210/api/v1/update/check", method: "POST" }]);
+  assert.equal(res.latestVersion, "v2.0.48");
 });
