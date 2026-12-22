@@ -161,6 +161,10 @@ func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, errors.New("审批单不存在"))
 			return
 		}
+		if errors.Is(err, engine.ErrApprovalProposerDeleted) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

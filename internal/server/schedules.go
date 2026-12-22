@@ -80,6 +80,81 @@ func (s *Server) validateScheduleReuseTopic(ctx context.Context, mode store.Sche
 	return nil
 }
 
+func normalizeScheduleAgentIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		aid := strings.TrimSpace(item)
+		if aid == "" || seen[aid] {
+			continue
+		}
+		seen[aid] = true
+		out = append(out, aid)
+	}
+	return out
+}
+
+func (s *Server) validateScheduleAgentIDs(ctx context.Context, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	cleaned := normalizeScheduleAgentIDs(raw)
+	if len(cleaned) == 0 {
+		return nil, scheduleValidationError{msg: "指定的执行成员 ID 不能为空"}
+	}
+	agents, err := s.store.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(agents))
+	for _, ag := range agents {
+		known[ag.ID] = true
+	}
+	var missing []string
+	for _, aid := range cleaned {
+		if !known[aid] {
+			missing = append(missing, aid)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, scheduleValidationError{
+			msg: fmt.Sprintf("指定的执行成员不存在: %s", strings.Join(missing, ", ")),
+		}
+	}
+	return cleaned, nil
+}
+
+func (s *Server) resolveScheduleAgentIDsForExecute(ctx context.Context, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	cleaned := normalizeScheduleAgentIDs(raw)
+	if len(cleaned) == 0 {
+		return nil, errors.New("定时任务指定的目标成员无效，无法创建定时任务")
+	}
+	agents, err := s.store.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(agents))
+	for _, ag := range agents {
+		known[ag.ID] = true
+	}
+	filtered := make([]string, 0, len(cleaned))
+	for _, aid := range cleaned {
+		if known[aid] {
+			filtered = append(filtered, aid)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, errors.New("定时任务指定的目标成员均已不存在，无法创建定时任务")
+	}
+	return filtered, nil
+}
+
 func writeScheduleValidationErr(w http.ResponseWriter, err error) {
 	var vErr scheduleValidationError
 	if errors.As(err, &vErr) {
@@ -158,7 +233,12 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	var agentIDs, projectPaths []string
 	if in.AgentIDs != nil {
-		agentIDs = *in.AgentIDs
+		validated, err := s.validateScheduleAgentIDs(r.Context(), *in.AgentIDs)
+		if err != nil {
+			writeScheduleValidationErr(w, err)
+			return
+		}
+		agentIDs = validated
 	}
 	if in.ProjectPaths != nil {
 		cleaned, err := scheduler.ValidateProjectPaths(*in.ProjectPaths)
@@ -237,6 +317,14 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if in.AgentIDs != nil {
+		validated, err := s.validateScheduleAgentIDs(r.Context(), *in.AgentIDs)
+		if err != nil {
+			writeScheduleValidationErr(w, err)
+			return
+		}
+		cur.AgentIDs = validated
 	}
 	if in.TopicID != nil || in.TopicMode != nil || (in.Enabled != nil && *in.Enabled) {
 		if err := s.validateScheduleReuseTopic(r.Context(), cur.TopicMode, cur.TopicID); err != nil {
@@ -321,9 +409,6 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	}
 	if in.CheckTimeoutSec != nil {
 		cur.CheckTimeoutSec = scheduler.NormalizeCheckTimeout(*in.CheckTimeoutSec)
-	}
-	if in.AgentIDs != nil {
-		cur.AgentIDs = *in.AgentIDs
 	}
 	if in.ProjectPaths != nil {
 		cleaned, err := scheduler.ValidateProjectPaths(*in.ProjectPaths)

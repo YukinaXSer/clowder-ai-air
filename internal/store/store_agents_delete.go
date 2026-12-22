@@ -8,14 +8,20 @@ import (
 	"time"
 )
 
+// ApprovalDeletedAgentCancelReason is recorded on pending approvals automatically
+// canceled when their proposing agent is deleted.
+const ApprovalDeletedAgentCancelReason = "发起成员已删除，审批已自动取消"
+
 // AgentDeleteCleanup reports which active references were cleaned up atomically
 // when deleting an agent so runtime/SSE/file-backed subsystems can synchronize.
 type AgentDeleteCleanup struct {
-	UpdatedTopicIDs      []string
-	EndlessDisabledIDs   []string
-	UpdatedQueueTopicIDs []string
-	SchedulesAffected    bool
-	IngressAffected      bool
+	UpdatedTopicIDs         []string
+	EndlessDisabledIDs      []string
+	UpdatedQueueTopicIDs    []string
+	CanceledApprovalIDs     []string
+	UpdatedApprovalTopicIDs []string
+	SchedulesAffected       bool
+	IngressAffected         bool
 }
 
 func removeStringExact(list []string, target string) ([]string, bool) {
@@ -41,8 +47,9 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 
 // DeleteAgentWithCleanup deletes an agent and atomically clears all active config/runtime
 // references across topics, schedules, ingress_sources, queue_entries, agent_sessions, and
-// agent_seen_messages within a single SQLite transaction, while preserving historical audit
-// records (messages, works, work_versions, approvals).
+// agent_seen_messages, and cancels any still-pending approvals proposed by the deleted agent
+// within a single SQLite transaction, while preserving historical audit records
+// (messages, works, work_versions, and already-settled approvals).
 func (s *Store) DeleteAgentWithCleanup(ctx context.Context, id string) (AgentDeleteCleanup, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -84,6 +91,9 @@ func (s *Store) DeleteAgentWithCleanup(ctx context.Context, id string) (AgentDel
 		return AgentDeleteCleanup{}, err
 	}
 	if err := cleanupQueueEntriesForDeletedAgentTx(ctx, tx, id, &cleanup); err != nil {
+		return AgentDeleteCleanup{}, err
+	}
+	if err := cleanupApprovalsForDeletedAgentTx(ctx, tx, id, now, &cleanup); err != nil {
 		return AgentDeleteCleanup{}, err
 	}
 
@@ -342,6 +352,56 @@ func cleanupQueueEntriesForDeletedAgentTx(ctx context.Context, tx *sql.Tx, id st
 	for _, topicID := range cleanup.UpdatedQueueTopicIDs {
 		if _, err := bumpQueueRevisionTx(ctx, tx, topicID); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
+		}
+	}
+	return nil
+}
+
+func cleanupApprovalsForDeletedAgentTx(ctx context.Context, tx *sql.Tx, id, now string, cleanup *AgentDeleteCleanup) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, topic_id
+		FROM approvals
+		WHERE agent_id = ? AND status = 'pending'`, id)
+	if err != nil {
+		return err
+	}
+	type approvalRow struct {
+		id      string
+		topicID string
+	}
+	var pending []approvalRow
+	for rows.Next() {
+		var r approvalRow
+		if err := rows.Scan(&r.id, &r.topicID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		pending = append(pending, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(pending) == 0 {
+		return nil
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE approvals
+		SET status = 'canceled', decision_reason = ?, decided_at = ?, updated_at = ?
+		WHERE agent_id = ? AND status = 'pending'`,
+		ApprovalDeletedAgentCancelReason, now, now, id,
+	); err != nil {
+		return err
+	}
+
+	seenTopics := map[string]bool{}
+	for _, r := range pending {
+		cleanup.CanceledApprovalIDs = append(cleanup.CanceledApprovalIDs, r.id)
+		if tid := strings.TrimSpace(r.topicID); tid != "" && !seenTopics[tid] {
+			seenTopics[tid] = true
+			cleanup.UpdatedApprovalTopicIDs = append(cleanup.UpdatedApprovalTopicIDs, tid)
 		}
 	}
 	return nil

@@ -257,6 +257,19 @@ func (e *Engine) OnAgentDeleted(ctx context.Context, agentID string, cleanup sto
 			e.publishTopicUpdated(tp)
 		}
 	}
+	for _, aprID := range cleanup.CanceledApprovalIDs {
+		if apr, err := e.store.GetApproval(ctx, aprID); err == nil {
+			e.publishApprovalUpdated(apr)
+		}
+	}
+	reconciledApprovalTopics := map[string]bool{}
+	for _, topicID := range cleanup.UpdatedApprovalTopicIDs {
+		if topicID == "" || reconciledApprovalTopics[topicID] {
+			continue
+		}
+		reconciledApprovalTopics[topicID] = true
+		e.reconcileTopicAfterApprovalChange(ctx, topicID)
+	}
 	for _, topicID := range cleanup.UpdatedQueueTopicIDs {
 		e.publishQueueUpdated(topicID)
 		e.scheduleDrainTopic(topicID)

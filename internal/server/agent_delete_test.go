@@ -141,7 +141,29 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create pending approvals proposed by lead-cat (one decision, one schedule.create with lead-cat in agentIds).
+	// Create approvals proposed by lead-cat:
+	// - one historical settled (approved) decision that MUST remain preserved as audit history;
+	// - two pending approvals (decision + schedule.create) that MUST be auto-canceled on delete.
+	histApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     tpApprovals.ID,
+		FromAgentID: "lead-cat",
+		Kind:        store.ApprovalKindDecision,
+		ActionType:  "decision.choice",
+		Title:       "Historical decision",
+		Options:     []store.ApprovalOption{{ID: "opt-h", Label: "Hist A", Recommended: true}},
+		WakePolicy:  store.ApprovalWakeNever,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.ResolveApproval(ctx, engine.ResolveApprovalInput{
+		ApprovalID: histApr.ID,
+		Decision:   "choose",
+		Option:     "opt-h",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	decisionApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
 		TopicID:     tpApprovals.ID,
 		FromAgentID: "lead-cat",
@@ -169,6 +191,13 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	tpBeforeDel, err := st.GetTopic(ctx, tpApprovals.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpBeforeDel.Status != store.TopicNeedsReply {
+		t.Fatalf("expected tpApprovals in needs_reply before delete, got %q", tpBeforeDel.Status)
 	}
 
 	ts := httptest.NewServer(srv.Handler())
@@ -203,6 +232,7 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 	// Verify SSE events emitted for live UI sync.
 	wantEvents := map[string]bool{
 		"topic_updated":     false,
+		"approval_updated":  false,
 		"schedules_changed": false,
 		"companion_updated": false,
 		"agents_changed":    false,
@@ -353,21 +383,66 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 		t.Fatalf("expected memory config disabled & agentId cleared, got %+v", memSt.Config)
 	}
 
-	// 7. Pending approvals proposed by deleted lead-cat resolve cleanly:
-	//    - decision approval resolves without crashing or marking topic as error.
-	resDecResp, err := http.Post(
-		ts.URL+"/api/v1/approvals/"+decisionApr.ID+"/resolve",
-		"application/json",
-		bytes.NewReader([]byte(`{"decision":"choose","option":"opt-a"}`)),
-	)
+	// 7. Pending approvals proposed by deleted lead-cat are auto-canceled on delete,
+	//    disappear from pending/inbox, reconcile topic out of needs_reply, and cannot
+	//    execute side effects; historical settled approval remains intact as audit record.
+	pendingResp, err := http.Get(ts.URL + "/api/v1/approvals?status=pending")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = resDecResp.Body.Close()
-	if resDecResp.StatusCode != http.StatusOK {
-		t.Fatalf("resolve decision approval: want 200, got %d", resDecResp.StatusCode)
+	var pendingBody struct {
+		Approvals []store.Approval `json:"approvals"`
 	}
-	//    - schedule.create approval strips deleted lead-cat before persisting the new schedule.
+	if err := json.NewDecoder(pendingResp.Body).Decode(&pendingBody); err != nil {
+		t.Fatal(err)
+	}
+	_ = pendingResp.Body.Close()
+	if len(pendingBody.Approvals) != 0 {
+		t.Fatalf("expected 0 pending approvals after agent delete, got %+v", pendingBody.Approvals)
+	}
+
+	inboxResp, err := http.Get(ts.URL + "/api/v1/inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inboxBody struct {
+		PendingApprovals []store.Approval `json:"pendingApprovals"`
+		HandledApprovals []store.Approval `json:"handledApprovals"`
+		AttentionTopics  []store.Topic    `json:"attentionTopics"`
+	}
+	if err := json.NewDecoder(inboxResp.Body).Decode(&inboxBody); err != nil {
+		t.Fatal(err)
+	}
+	_ = inboxResp.Body.Close()
+	if len(inboxBody.PendingApprovals) != 0 {
+		t.Fatalf("expected inbox pendingApprovals empty after agent delete, got %+v", inboxBody.PendingApprovals)
+	}
+	if len(inboxBody.AttentionTopics) != 0 {
+		t.Fatalf("expected inbox attentionTopics empty after pending approvals auto-canceled, got %+v", inboxBody.AttentionTopics)
+	}
+
+	gotHist, err := st.GetApproval(ctx, histApr.ID)
+	if err != nil || gotHist.Status != store.ApprovalApproved || gotHist.AgentID != "lead-cat" {
+		t.Fatalf("expected historical settled approval preserved, err=%v apr=%+v", err, gotHist)
+	}
+	gotDec, err := st.GetApproval(ctx, decisionApr.ID)
+	if err != nil || gotDec.Status != store.ApprovalCanceled || gotDec.DecisionReason != store.ApprovalDeletedAgentCancelReason || gotDec.DecidedAt == nil {
+		t.Fatalf("expected decision approval auto-canceled, err=%v apr=%+v", err, gotDec)
+	}
+	gotSchedApr, err := st.GetApproval(ctx, schedApr.ID)
+	if err != nil || gotSchedApr.Status != store.ApprovalCanceled || gotSchedApr.DecisionReason != store.ApprovalDeletedAgentCancelReason || gotSchedApr.DecidedAt == nil {
+		t.Fatalf("expected schedule approval auto-canceled, err=%v apr=%+v", err, gotSchedApr)
+	}
+
+	finalTopic, err := st.GetTopic(ctx, tpApprovals.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finalTopic.Status != store.TopicIdle || finalTopic.NeedsReplyNote != "" {
+		t.Fatalf("expected tpApprovals reconciled to idle after agent delete, got status=%q note=%q", finalTopic.Status, finalTopic.NeedsReplyNote)
+	}
+
+	// Attempting to resolve the auto-canceled schedule.create approval must NOT execute it or create a schedule.
 	resSchedResp, err := http.Post(
 		ts.URL+"/api/v1/approvals/"+schedApr.ID+"/resolve",
 		"application/json",
@@ -381,34 +456,340 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resSchedResp.Body.Close()
-	if resSchedResp.StatusCode != http.StatusOK || resolvedSchedApr.ExecStatus != store.ApprovalExecSucceeded {
-		t.Fatalf("resolve schedule approval failed: status=%d apr=%+v", resSchedResp.StatusCode, resolvedSchedApr)
-	}
-	eng.Wait()
-
-	finalTopic, err := st.GetTopic(ctx, tpApprovals.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if finalTopic.Status == store.TopicError {
-		t.Fatalf("expected topic not marked error after resolving deleted agent approval, note=%q", finalTopic.StatusNote)
+	if resSchedResp.StatusCode != http.StatusOK || resolvedSchedApr.Status != store.ApprovalCanceled || resolvedSchedApr.ExecStatus != store.ApprovalExecNone {
+		t.Fatalf("resolving auto-canceled approval must remain canceled with no exec, got status=%d apr=%+v", resSchedResp.StatusCode, resolvedSchedApr)
 	}
 
 	allSchedules, err := st.ListSchedules(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	foundPendingCron := false
 	for _, sc := range allSchedules {
 		if sc.Name == "Pending Cron" {
-			foundPendingCron = true
-			if !reflect.DeepEqual(sc.AgentIDs, []string{"backup-cat"}) {
-				t.Fatalf("expected approved schedule to strip deleted lead-cat, got %v", sc.AgentIDs)
-			}
+			t.Fatalf("auto-canceled schedule.create approval must not create Pending Cron: %+v", sc)
 		}
 	}
-	if !foundPendingCron {
-		t.Fatal("expected Pending Cron to be created after approval")
+}
+
+func TestDeleteAgentApprovalGuardsAndScheduleAgentValidation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "guards.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	for _, ag := range []store.Agent{
+		{ID: "proposer-cat", Name: "Proposer", DisplayName: "Proposer", Adapter: "mock", Available: true},
+		{ID: "target-a", Name: "TargetA", DisplayName: "TargetA", Adapter: "mock", Available: true},
+		{ID: "target-b", Name: "TargetB", DisplayName: "TargetB", Adapter: "mock", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, ag); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:          "Issue 243 Guards Topic",
+		Status:         store.TopicNeedsReply,
+		NeedsReplyNote: "待审批",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Legacy/orphan pending approvals whose proposing agent no longer exists:
+	//    - approve returns 409 Conflict, does not execute side effect, auto-cancels & reconciles topic.
+	orphanSchedPayload, _ := json.Marshal(map[string]any{
+		"name":     "Ghost Orphan Cron",
+		"cronExpr": "0 9 * * *",
+		"prompt":   "should never run",
+		"agentIds": []string{"ghost-proposer"},
+	})
+	orphanAction, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:     tp.ID,
+		AgentID:     "ghost-proposer",
+		AgentName:   "GhostProposer",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Title:       "Orphan schedule proposal",
+		PayloadJSON: string(orphanSchedPayload),
+		Status:      store.ApprovalPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanApproveResp, err := http.Post(
+		ts.URL+"/api/v1/approvals/"+orphanAction.ID+"/resolve",
+		"application/json",
+		bytes.NewReader([]byte(`{"decision":"approve"}`)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = orphanApproveResp.Body.Close()
+	if orphanApproveResp.StatusCode != http.StatusConflict {
+		t.Fatalf("resolve orphan pending action approval: want 409, got %d", orphanApproveResp.StatusCode)
+	}
+	gotOrphanAction, err := st.GetApproval(ctx, orphanAction.ID)
+	if err != nil || gotOrphanAction.Status != store.ApprovalCanceled || gotOrphanAction.ExecStatus != store.ApprovalExecNone {
+		t.Fatalf("expected orphan approval auto-canceled without exec, err=%v apr=%+v", err, gotOrphanAction)
+	}
+	reconciledTP, err := st.GetTopic(ctx, tp.ID)
+	if err != nil || reconciledTP.Status != store.TopicIdle || reconciledTP.NeedsReplyNote != "" {
+		t.Fatalf("expected topic reconciled to idle after orphan auto-cancel, err=%v tp=%+v", err, reconciledTP)
+	}
+	if list, _ := st.ListSchedules(ctx); len(list) != 0 {
+		t.Fatalf("orphan approval must not create any schedule, got %+v", list)
+	}
+
+	//    - choose on an orphan decision approval also returns 409 Conflict.
+	orphanDec, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:    tp.ID,
+		AgentID:    "ghost-proposer",
+		AgentName:  "GhostProposer",
+		Kind:       store.ApprovalKindDecision,
+		ActionType: "decision.choice",
+		Title:      "Orphan decision",
+		Options:    []store.ApprovalOption{{ID: "opt-1", Label: "Go"}},
+		Status:     store.ApprovalPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanChooseResp, err := http.Post(
+		ts.URL+"/api/v1/approvals/"+orphanDec.ID+"/resolve",
+		"application/json",
+		bytes.NewReader([]byte(`{"decision":"choose","option":"opt-1"}`)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = orphanChooseResp.Body.Close()
+	if orphanChooseResp.StatusCode != http.StatusConflict {
+		t.Fatalf("choose orphan decision approval: want 409, got %d", orphanChooseResp.StatusCode)
+	}
+
+	//    - explicit reject on an orphan pending approval succeeds cleanly (no side effect, no wake).
+	orphanRejectTarget, err := st.CreateApproval(ctx, store.Approval{
+		TopicID:    tp.ID,
+		AgentID:    "ghost-proposer",
+		AgentName:  "GhostProposer",
+		Kind:       store.ApprovalKindDecision,
+		ActionType: "decision.choice",
+		Title:      "Orphan rejectable",
+		Options:    []store.ApprovalOption{{ID: "opt-1", Label: "Go"}},
+		Status:     store.ApprovalPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanRejResp, err := http.Post(
+		ts.URL+"/api/v1/approvals/"+orphanRejectTarget.ID+"/resolve",
+		"application/json",
+		bytes.NewReader([]byte(`{"decision":"reject","reason":"obsolete"}`)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejSettled store.Approval
+	if err := json.NewDecoder(orphanRejResp.Body).Decode(&rejSettled); err != nil {
+		t.Fatal(err)
+	}
+	_ = orphanRejResp.Body.Close()
+	if orphanRejResp.StatusCode != http.StatusOK || rejSettled.Status != store.ApprovalRejected {
+		t.Fatalf("reject orphan approval: want 200 rejected, got %d %+v", orphanRejResp.StatusCode, rejSettled)
+	}
+
+	// 2. Validate rejects unknown agentIds consistently on schedule.create proposal, POST /schedules, and PATCH /schedules.
+	badPropBody, _ := json.Marshal(map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "proposer-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"payload": map[string]any{
+			"name":     "Invalid Agent Proposal",
+			"cronExpr": "0 9 * * *",
+			"prompt":   "p",
+			"agentIds": []string{"non-existent-agent"},
+		},
+	})
+	badPropResp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(badPropBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badPropResp.Body.Close()
+	if badPropResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("schedule.create with unknown agentIds: want 400, got %d", badPropResp.StatusCode)
+	}
+
+	badSchedResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewReader([]byte(`{"name":"bad-agent","cronExpr":"0 9 * * *","prompt":"p","agentIds":["non-existent-agent"]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badSchedResp.Body.Close()
+	if badSchedResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /schedules with unknown agentIds: want 400, got %d", badSchedResp.StatusCode)
+	}
+
+	// Omitted/empty agentIds on POST /schedules remains valid (default routing).
+	defaultSchedResp, err := http.Post(ts.URL+"/api/v1/schedules", "application/json", bytes.NewReader([]byte(`{"name":"default-route","cronExpr":"0 9 * * *","prompt":"p"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaultSched store.Schedule
+	if err := json.NewDecoder(defaultSchedResp.Body).Decode(&defaultSched); err != nil {
+		t.Fatal(err)
+	}
+	_ = defaultSchedResp.Body.Close()
+	if defaultSchedResp.StatusCode != http.StatusCreated || len(defaultSched.AgentIDs) != 0 {
+		t.Fatalf("POST /schedules without agentIds: want 201 empty agentIds, got %d %+v", defaultSchedResp.StatusCode, defaultSched)
+	}
+
+	badPatchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/schedules/"+defaultSched.ID, bytes.NewReader([]byte(`{"agentIds":["non-existent-agent"]}`)))
+	badPatchResp, err := http.DefaultClient.Do(badPatchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badPatchResp.Body.Close()
+	if badPatchResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH /schedules with unknown agentIds: want 400, got %d", badPatchResp.StatusCode)
+	}
+
+	// 3. Surviving proposer's schedule.create approvals when target agents are deleted before approve:
+	//    a) partial target deletion keeps surviving targets;
+	//    b) full explicit target deletion FAILS execution instead of creating agentIds:[];
+	//    c) omitted agentIds (default routing) still succeeds with agentIds:[].
+	partialPayload, _ := json.Marshal(map[string]any{
+		"name":     "Partial Target Cron",
+		"cronExpr": "0 10 * * *",
+		"prompt":   "run partial",
+		"agentIds": []string{"target-a", "target-b"},
+	})
+	partialApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     tp.ID,
+		FromAgentID: "proposer-cat",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Payload:     partialPayload,
+		WakePolicy:  store.ApprovalWakeNever,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allDeletedPayload, _ := json.Marshal(map[string]any{
+		"name":     "All Targets Deleted Cron",
+		"cronExpr": "0 11 * * *",
+		"prompt":   "run all deleted",
+		"agentIds": []string{"target-a"},
+	})
+	allDeletedApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     tp.ID,
+		FromAgentID: "proposer-cat",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Payload:     allDeletedPayload,
+		WakePolicy:  store.ApprovalWakeNever,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defaultPayload, _ := json.Marshal(map[string]any{
+		"name":     "Default Routing Proposal Cron",
+		"cronExpr": "0 12 * * *",
+		"prompt":   "run default",
+	})
+	defaultApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     tp.ID,
+		FromAgentID: "proposer-cat",
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Payload:     defaultPayload,
+		WakePolicy:  store.ApprovalWakeNever,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete target-a (proposer-cat & target-b survive).
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/agents/target-a", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE target-a: want 204, got %d", delResp.StatusCode)
+	}
+
+	// (a) Partial target deletion -> succeeds with surviving [target-b].
+	pResp, err := http.Post(ts.URL+"/api/v1/approvals/"+partialApr.ID+"/resolve", "application/json", bytes.NewReader([]byte(`{"decision":"approve"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pSettled store.Approval
+	if err := json.NewDecoder(pResp.Body).Decode(&pSettled); err != nil {
+		t.Fatal(err)
+	}
+	_ = pResp.Body.Close()
+	if pResp.StatusCode != http.StatusOK || pSettled.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("partial target schedule.create: want succeeded, got %d %+v", pResp.StatusCode, pSettled)
+	}
+
+	// (b) All explicit targets deleted -> exec_status=failed, NO schedule created.
+	aResp, err := http.Post(ts.URL+"/api/v1/approvals/"+allDeletedApr.ID+"/resolve", "application/json", bytes.NewReader([]byte(`{"decision":"approve"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aSettled store.Approval
+	if err := json.NewDecoder(aResp.Body).Decode(&aSettled); err != nil {
+		t.Fatal(err)
+	}
+	_ = aResp.Body.Close()
+	if aResp.StatusCode != http.StatusOK || aSettled.Status != store.ApprovalApproved || aSettled.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("all-deleted target schedule.create: want approved+failed, got %d %+v", aResp.StatusCode, aSettled)
+	}
+
+	// (c) Default routing (no explicit agentIds) -> succeeds with agentIds:[].
+	dResp, err := http.Post(ts.URL+"/api/v1/approvals/"+defaultApr.ID+"/resolve", "application/json", bytes.NewReader([]byte(`{"decision":"approve"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dSettled store.Approval
+	if err := json.NewDecoder(dResp.Body).Decode(&dSettled); err != nil {
+		t.Fatal(err)
+	}
+	_ = dResp.Body.Close()
+	if dResp.StatusCode != http.StatusOK || dSettled.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("default-routing schedule.create: want succeeded, got %d %+v", dResp.StatusCode, dSettled)
+	}
+
+	schedules, err := st.ListSchedules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]store.Schedule{}
+	for _, sc := range schedules {
+		byName[sc.Name] = sc
+	}
+	if _, leaked := byName["All Targets Deleted Cron"]; leaked {
+		t.Fatalf("failed schedule.create must not persist ghost schedule: %+v", byName["All Targets Deleted Cron"])
+	}
+	if partialSc, ok := byName["Partial Target Cron"]; !ok || !reflect.DeepEqual(partialSc.AgentIDs, []string{"target-b"}) {
+		t.Fatalf("expected Partial Target Cron with agentIds=[target-b], got ok=%v sc=%+v", ok, partialSc)
+	}
+	if defSc, ok := byName["Default Routing Proposal Cron"]; !ok || len(defSc.AgentIDs) != 0 {
+		t.Fatalf("expected Default Routing Proposal Cron with empty agentIds, got ok=%v sc=%+v", ok, defSc)
 	}
 }
 

@@ -92,16 +92,44 @@ func TestDeleteAgentWithCleanupAtomicallyClearsActiveRefsAndPreservesHistory(t *
 	if err != nil {
 		t.Fatalf("publish work: %v", err)
 	}
-	apr, err := st.CreateApproval(ctx, Approval{
+	// Settled historical approval must remain intact as audit history;
+	// pending approval by deleted cat must be auto-canceled;
+	// pending approval by prefix-overlapping cat-2 must remain pending.
+	settledApr, err := st.CreateApproval(ctx, Approval{
 		TopicID:    parentTopic.ID,
 		AgentID:    "cat",
 		AgentName:  "Cat",
 		Kind:       ApprovalKindDecision,
 		ActionType: "decision.choice",
-		Title:      "Keep approval history",
+		Title:      "Keep settled approval history",
 	})
 	if err != nil {
-		t.Fatalf("create approval: %v", err)
+		t.Fatalf("create settled approval: %v", err)
+	}
+	if _, _, err := st.ResolveApprovalCAS(ctx, settledApr.ID, ApprovalApproved, "Yes", "audit note", "用户"); err != nil {
+		t.Fatalf("resolve settled approval: %v", err)
+	}
+	pendingCatApr, err := st.CreateApproval(ctx, Approval{
+		TopicID:    parentTopic.ID,
+		AgentID:    "cat",
+		AgentName:  "Cat",
+		Kind:       ApprovalKindAction,
+		ActionType: "schedule.create",
+		Title:      "Cancel pending cat approval",
+	})
+	if err != nil {
+		t.Fatalf("create pending cat approval: %v", err)
+	}
+	pendingCat2Apr, err := st.CreateApproval(ctx, Approval{
+		TopicID:    childTopic.ID,
+		AgentID:    "cat-2",
+		AgentName:  "Cat2",
+		Kind:       ApprovalKindDecision,
+		ActionType: "decision.choice",
+		Title:      "Keep cat-2 pending approval",
+	})
+	if err != nil {
+		t.Fatalf("create pending cat-2 approval: %v", err)
 	}
 
 	schedSolo, err := st.CreateSchedule(ctx, Schedule{
@@ -195,6 +223,12 @@ func TestDeleteAgentWithCleanupAtomicallyClearsActiveRefsAndPreservesHistory(t *
 	}
 	if len(cleanup.UpdatedQueueTopicIDs) != 1 || cleanup.UpdatedQueueTopicIDs[0] != parentTopic.ID {
 		t.Fatalf("expected UpdatedQueueTopicIDs=[%s], got %+v", parentTopic.ID, cleanup.UpdatedQueueTopicIDs)
+	}
+	if !reflect.DeepEqual(cleanup.CanceledApprovalIDs, []string{pendingCatApr.ID}) {
+		t.Fatalf("expected CanceledApprovalIDs=[%s], got %+v", pendingCatApr.ID, cleanup.CanceledApprovalIDs)
+	}
+	if !reflect.DeepEqual(cleanup.UpdatedApprovalTopicIDs, []string{parentTopic.ID}) {
+		t.Fatalf("expected UpdatedApprovalTopicIDs=[%s], got %+v", parentTopic.ID, cleanup.UpdatedApprovalTopicIDs)
 	}
 
 	// Verify parentTopic cleaned while cat-2 settings remain intact.
@@ -296,8 +330,16 @@ func TestDeleteAgentWithCleanupAtomicallyClearsActiveRefsAndPreservesHistory(t *
 	if err != nil || gotWork.AgentID != "cat" || ver.AgentID != "cat" {
 		t.Fatalf("expected historical work preserved, err=%v work=%+v", err, gotWork)
 	}
-	gotApr, err := st.GetApproval(ctx, apr.ID)
-	if err != nil || gotApr.AgentID != "cat" || gotApr.AgentName != "Cat" {
-		t.Fatalf("expected historical approval preserved, err=%v apr=%+v", err, gotApr)
+	gotSettledApr, err := st.GetApproval(ctx, settledApr.ID)
+	if err != nil || gotSettledApr.Status != ApprovalApproved || gotSettledApr.AgentID != "cat" || gotSettledApr.AgentName != "Cat" || gotSettledApr.DecisionReason != "audit note" {
+		t.Fatalf("expected historical settled approval preserved, err=%v apr=%+v", err, gotSettledApr)
+	}
+	gotPendingCatApr, err := st.GetApproval(ctx, pendingCatApr.ID)
+	if err != nil || gotPendingCatApr.Status != ApprovalCanceled || gotPendingCatApr.DecisionReason != ApprovalDeletedAgentCancelReason || gotPendingCatApr.DecidedAt == nil {
+		t.Fatalf("expected pending cat approval auto-canceled, err=%v apr=%+v", err, gotPendingCatApr)
+	}
+	gotPendingCat2Apr, err := st.GetApproval(ctx, pendingCat2Apr.ID)
+	if err != nil || gotPendingCat2Apr.Status != ApprovalPending {
+		t.Fatalf("expected cat-2 pending approval untouched, err=%v apr=%+v", err, gotPendingCat2Apr)
 	}
 }
