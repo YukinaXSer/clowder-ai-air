@@ -407,9 +407,7 @@ func (p targetProbe) detectOnePluginTarget(sp PluginTargetSpec) *Target {
 			dir = expandPluginPathVars(p.homeDir, rawDir, p.usePATH)
 		}
 	}
-	if procutil.IsUNCOrDevicePath(dir) {
-		dir = ""
-	}
+	// Keep a rejected config directory distinct from an omitted one (relative to HOME).
 	mcpRaw := sp.MCPPath
 	if envOverridden && strings.TrimSpace(sp.MCPPathWhenEnv) != "" {
 		mcpRaw = sp.MCPPathWhenEnv

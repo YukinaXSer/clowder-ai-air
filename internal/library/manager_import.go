@@ -163,8 +163,11 @@ func validMagpieProjectDir(raw string) bool {
 	return trimmed != "" && !strings.ContainsRune(trimmed, 0) && !procutil.IsUNCOrDevicePath(trimmed)
 }
 
-func normalizedMagpieSetID(raw string) (string, error) {
-	setID := strings.TrimSpace(raw)
+func normalizedMagpieSetID(s magpieInstrSet) (string, error) {
+	if procutil.IsUNCOrDevicePath(s.File) {
+		return "", procutil.ErrPathUNCOrDevice
+	}
+	setID := strings.TrimSpace(s.ID)
 	if setID == "" {
 		return DefaultSetID, nil
 	}
@@ -187,8 +190,8 @@ func previewMagpieImport(
 		MCPImported: len(src.MCP),
 	}
 	for _, s := range setsToImport {
-		if _, err := normalizedMagpieSetID(s.ID); err != nil {
-			res.Skipped = append(res.Skipped, "instruction-set:"+s.ID+" (invalid id)")
+		if _, err := normalizedMagpieSetID(s); err != nil {
+			res.Skipped = append(res.Skipped, "instruction-set:"+s.ID+" (invalid id or file path)")
 			continue
 		}
 		res.SetsImported++
@@ -228,15 +231,12 @@ func (m *Manager) importMagpieInstructions(
 	lib.Instructions.Agents = filterKnown(src.Instructions.Agents)
 	var nextSets []InstrSet
 	for _, s := range setsToImport {
-		setID, idErr := normalizedMagpieSetID(s.ID)
+		setID, idErr := normalizedMagpieSetID(s)
 		if idErr != nil {
 			continue
 		}
 		var textPath string
 		if s.File != "" {
-			if procutil.IsUNCOrDevicePath(s.File) {
-				continue
-			}
 			textPath = s.File
 		} else if setID == DefaultSetID {
 			textPath = filepath.Join(magpieLibDir, "instructions.md")

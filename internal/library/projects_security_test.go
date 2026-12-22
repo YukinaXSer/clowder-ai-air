@@ -291,3 +291,40 @@ func TestPluginTargetRejectsUNCPathsBeforeReader(t *testing.T) {
 		t.Fatal("readTargetInstrText accepted UNC InstructionsPath")
 	}
 }
+
+func TestPluginTargetRejectedConfigDirDoesNotDefaultToHome(t *testing.T) {
+	home := t.TempDir()
+	p := targetProbe{homeDir: home, usePATH: true}
+	spec := PluginTargetSpec{
+		ID: "demo", ConfigDirEnv: "TEST_PLUGIN_CONFIG",
+		InstructionsPath: "guide.md", MCPPath: "config.json", SkillsDir: "skills",
+		ResolveBinary: func() (string, bool) { return "demo", true },
+	}
+	t.Setenv(spec.ConfigDirEnv, "//invalid.example/share")
+	target := p.detectOnePluginTarget(spec)
+	if target.InstructionsPath != "" || target.MCPPath != "" || target.SkillsDir != "" {
+		t.Fatalf("relative paths resolved against rejected config directory: %+v", target)
+	}
+	t.Setenv(spec.ConfigDirEnv, "")
+	if got := p.detectOnePluginTarget(spec).InstructionsPath; got != filepath.Join(home, "guide.md") {
+		t.Fatalf("omitted config directory should default to home, got %q", got)
+	}
+}
+
+func TestImportFromMagpieSkipsUNCInstructionFile(t *testing.T) {
+	home, src := t.TempDir(), t.TempDir()
+	mgr := NewManager(filepath.Join(home, "lib"), Options{HomeDir: home, DisablePATH: true})
+	data := `{"instructions":{"sets":[{"id":"valid","file":"//invalid.example/share/guide.md"}]}}`
+	if err := os.WriteFile(filepath.Join(src, "library.json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		res, err := mgr.ImportFromMagpie(src, dry, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.SetsImported != 0 || len(res.Skipped) != 1 {
+			t.Fatalf("dry=%v: imported=%d skipped=%v", dry, res.SetsImported, res.Skipped)
+		}
+	}
+}
