@@ -374,7 +374,7 @@ func writeMemoryError(w http.ResponseWriter, reqCtx context.Context, err error) 
 	case errors.Is(err, context.DeadlineExceeded):
 		status, msg, code = http.StatusGatewayTimeout, "memory operation timed out", "memory_timeout"
 	case errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled)):
-		status, msg, code = 499, "request canceled", "request_canceled"
+		status, msg, code = statusClientClosedRequest, "request canceled", "request_canceled"
 	}
 	payload := map[string]string{"error": msg}
 	if code != "" {

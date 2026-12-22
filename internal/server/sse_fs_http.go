@@ -634,11 +634,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+const statusClientClosedRequest = 499
+
 func writeErr(w http.ResponseWriter, status int, err error) {
 	if maxErr, ok := isRequestBodyTooLarge(err); ok {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
 			"error": fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit),
 		})
+		return
+	}
+	if status >= http.StatusInternalServerError && errors.Is(err, context.Canceled) {
+		writeJSON(w, statusClientClosedRequest, map[string]string{"error": "request canceled"})
 		return
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
