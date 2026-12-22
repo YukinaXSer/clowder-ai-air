@@ -3,10 +3,12 @@ package companion
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1308,5 +1310,309 @@ func TestOrganizerErrorSanitizationLegacyConfigAndAuthFeedback(t *testing.T) {
 	}
 	if !strings.Contains(legacySnap.Config.LastOrganizeErrorDetail, "llm-deepseek") {
 		t.Fatalf("expected legacy raw error preserved in LastOrganizeErrorDetail, got %q", legacySnap.Config.LastOrganizeErrorDetail)
+	}
+}
+
+func TestPostProactiveMessageConcurrentDailyCap(t *testing.T) {
+	mgr, st, _, _, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := mgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+	maxPerDay := 2
+	cooldown := 0
+	if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{
+		MaxProactivePerDay:     &maxPerDay,
+		ProactiveCooldownHours: &cooldown,
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	const workers = 8
+	start := make(chan struct{})
+	type outcome struct {
+		res SayResult
+		err error
+	}
+	outcomes := make([]outcome, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			res, err := mgr.PostProactiveMessage(ctx, fmt.Sprintf("probe-%d", idx), "concurrent-cap")
+			outcomes[idx] = outcome{res: res, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var sent, gated int
+	for i, o := range outcomes {
+		if o.err != nil {
+			t.Fatalf("worker %d unexpected error: %v", i, o.err)
+		}
+		if o.res.Sent {
+			sent++
+		} else if o.res.Gated {
+			gated++
+		} else {
+			t.Fatalf("worker %d returned neither sent nor gated: %+v", i, o.res)
+		}
+	}
+	if sent != maxPerDay || gated != workers-maxPerDay {
+		t.Fatalf("expected sent=%d gated=%d, got sent=%d gated=%d", maxPerDay, workers-maxPerDay, sent, gated)
+	}
+
+	snap, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if snap.Config.ProactiveSentToday != maxPerDay {
+		t.Fatalf("expected ProactiveSentToday=%d, got %d", maxPerDay, snap.Config.ProactiveSentToday)
+	}
+	wantLastAt := now.UTC().Truncate(time.Second).Format(time.RFC3339)
+	if snap.Config.LastProactiveAt != wantLastAt {
+		t.Fatalf("expected LastProactiveAt=%q, got %q", wantLastAt, snap.Config.LastProactiveAt)
+	}
+
+	msgs, err := st.ListMessages(ctx, snap.Config.TopicID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(msgs) != maxPerDay {
+		t.Fatalf("expected %d persisted messages, got %d", maxPerDay, len(msgs))
+	}
+
+	// Verify persisted config on disk matches in-memory state after restart.
+	reloaded := NewManager(mgr.dir, st, mgr.engine, mgr.runners)
+	reloadedSnap, err := reloaded.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("reloaded Snapshot: %v", err)
+	}
+	if reloadedSnap.Config.ProactiveSentToday != maxPerDay || reloadedSnap.Config.LastProactiveAt != wantLastAt {
+		t.Fatalf("reloaded config mismatch: sent=%d lastAt=%q", reloadedSnap.Config.ProactiveSentToday, reloadedSnap.Config.LastProactiveAt)
+	}
+}
+
+func TestPostProactiveMessageConcurrentCooldown(t *testing.T) {
+	mgr, st, _, _, now := setupCompanionTest(t)
+	ctx := context.Background()
+	// Intentionally skip pre-calling EnsureReady to also exercise concurrent cold-start topic init.
+	const workers = 8
+	start := make(chan struct{})
+	type outcome struct {
+		res SayResult
+		err error
+	}
+	outcomes := make([]outcome, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			res, err := mgr.PostProactiveMessage(ctx, fmt.Sprintf("cooldown-probe-%d", idx), "concurrent-cooldown")
+			outcomes[idx] = outcome{res: res, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var sent, gated int
+	for i, o := range outcomes {
+		if o.err != nil {
+			t.Fatalf("worker %d unexpected error: %v", i, o.err)
+		}
+		if o.res.Sent {
+			sent++
+		} else if o.res.Gated {
+			gated++
+		} else {
+			t.Fatalf("worker %d returned neither sent nor gated: %+v", i, o.res)
+		}
+	}
+	if sent != 1 || gated != workers-1 {
+		t.Fatalf("expected sent=1 gated=%d under 4h cooldown, got sent=%d gated=%d", workers-1, sent, gated)
+	}
+
+	snap, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	wantLastAt := now.UTC().Truncate(time.Second).Format(time.RFC3339)
+	if snap.Config.ProactiveSentToday != 1 || snap.Config.LastProactiveAt != wantLastAt {
+		t.Fatalf("expected sent=1 lastAt=%q, got sent=%d lastAt=%q", wantLastAt, snap.Config.ProactiveSentToday, snap.Config.LastProactiveAt)
+	}
+	msgs, err := st.ListMessages(ctx, snap.Config.TopicID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 persisted message under cooldown, got %d", len(msgs))
+	}
+
+	reloaded := NewManager(mgr.dir, st, mgr.engine, mgr.runners)
+	reloadedSnap, err := reloaded.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("reloaded Snapshot: %v", err)
+	}
+	if reloadedSnap.Config.ProactiveSentToday != 1 || reloadedSnap.Config.LastProactiveAt != wantLastAt {
+		t.Fatalf("reloaded config mismatch: sent=%d lastAt=%q", reloadedSnap.Config.ProactiveSentToday, reloadedSnap.Config.LastProactiveAt)
+	}
+}
+
+func TestPostProactiveMessageFailureRollback(t *testing.T) {
+	mgr, st, _, _, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := mgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	// Inject a deterministic failure on CreateMessage when content contains "FAIL_ME".
+	rawDB, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)", st.Path()))
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	defer func() { _ = rawDB.Close() }()
+	if _, err := rawDB.ExecContext(ctx, `
+		CREATE TRIGGER fail_proactive_insert
+		BEFORE INSERT ON messages
+		WHEN NEW.content LIKE '%FAIL_ME%'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected create message failure');
+		END;
+	`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	// 1. Cross-day single failure rolls back day, count, and LastProactiveAt both in memory and on disk.
+	yesterday := now.Add(-24 * time.Hour)
+	yesterdayDay := yesterday.In(time.Local).Format("2006-01-02")
+	yesterdayAt := yesterday.UTC().Truncate(time.Second).Format(time.RFC3339)
+	mgr.mu.Lock()
+	mgr.cfg.ProactiveDay = yesterdayDay
+	mgr.cfg.ProactiveSentToday = 2
+	mgr.cfg.LastProactiveAt = yesterdayAt
+	if err := mgr.saveConfigLocked(); err != nil {
+		mgr.mu.Unlock()
+		t.Fatalf("saveConfigLocked: %v", err)
+	}
+	mgr.mu.Unlock()
+
+	if _, err := mgr.PostProactiveMessage(ctx, "FAIL_ME first", "rollback-single"); err == nil {
+		t.Fatalf("expected injected CreateMessage failure")
+	}
+	reloaded := NewManager(mgr.dir, st, mgr.engine, mgr.runners)
+	snap, err := reloaded.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot after rollback: %v", err)
+	}
+	if snap.Config.ProactiveDay != yesterdayDay || snap.Config.ProactiveSentToday != 2 || snap.Config.LastProactiveAt != yesterdayAt {
+		t.Fatalf("expected full cross-day rollback to (%s, 2, %s), got (%s, %d, %s)",
+			yesterdayDay, yesterdayAt, snap.Config.ProactiveDay, snap.Config.ProactiveSentToday, snap.Config.LastProactiveAt)
+	}
+
+	// 2. Cooldown is NOT tripped by the rolled-back failure: immediate valid send succeeds.
+	resOK, err := mgr.PostProactiveMessage(ctx, "正常问候", "after-rollback")
+	if err != nil || !resOK.Sent {
+		t.Fatalf("expected send after rollback to succeed without false cooldown, res=%+v err=%v", resOK, err)
+	}
+	firstSentAt := now.UTC().Truncate(time.Second).Format(time.RFC3339)
+
+	// 3. Concurrent mixed success + failure under cooldown=0: failing call decrements its quota
+	//    without erasing the sibling successful call's LastProactiveAt.
+	*now = now.Add(24 * time.Hour) // Move to next day for clean quota=0/2.
+	maxPerDay := 2
+	cooldown := 0
+	if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{
+		MaxProactivePerDay:     &maxPerDay,
+		ProactiveCooldownHours: &cooldown,
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	secondDayAt := now.UTC().Truncate(time.Second).Format(time.RFC3339)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var okRes SayResult
+	var okErr, failErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, failErr = mgr.PostProactiveMessage(ctx, "FAIL_ME concurrent", "")
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		okRes, okErr = mgr.PostProactiveMessage(ctx, "并发成功消息", "")
+	}()
+	close(start)
+	wg.Wait()
+
+	if failErr == nil {
+		t.Fatalf("expected FAIL_ME concurrent call to fail")
+	}
+	if okErr != nil || !okRes.Sent {
+		t.Fatalf("expected sibling concurrent call to succeed, res=%+v err=%v", okRes, okErr)
+	}
+	snap2, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot after mixed concurrent: %v", err)
+	}
+	if snap2.Config.ProactiveSentToday != 1 {
+		t.Fatalf("expected ProactiveSentToday=1 after 1 success + 1 rollback, got %d", snap2.Config.ProactiveSentToday)
+	}
+	if snap2.Config.LastProactiveAt != secondDayAt {
+		t.Fatalf("expected LastProactiveAt=%q preserved from successful sibling, got %q (firstSentAt=%q)",
+			secondDayAt, snap2.Config.LastProactiveAt, firstSentAt)
+	}
+
+	// Remaining 1 quota slot should still be usable, then 3rd call hits daily cap.
+	resSlot2, err := mgr.PostProactiveMessage(ctx, "补齐第二条", "")
+	if err != nil || !resSlot2.Sent {
+		t.Fatalf("expected 2nd quota slot to succeed, res=%+v err=%v", resSlot2, err)
+	}
+	resGated, err := mgr.PostProactiveMessage(ctx, "超出上限第三条", "")
+	if err != nil || resGated.Sent || !resGated.Gated {
+		t.Fatalf("expected 3rd message to be gated, res=%+v err=%v", resGated, err)
+	}
+
+	// 4. Two concurrent failures on a fresh day restore LastProactiveAt back to previous committed timestamp.
+	*now = now.Add(24 * time.Hour)
+	start2 := make(chan struct{})
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start2
+			_, errs[idx] = mgr.PostProactiveMessage(ctx, fmt.Sprintf("FAIL_ME pair-%d", idx), "")
+		}(i)
+	}
+	close(start2)
+	wg.Wait()
+	for i, e := range errs {
+		if e == nil {
+			t.Fatalf("pair failure %d expected error", i)
+		}
+	}
+	reloaded3 := NewManager(mgr.dir, st, mgr.engine, mgr.runners)
+	snap3, err := reloaded3.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot after pair failures: %v", err)
+	}
+	if snap3.Config.LastProactiveAt != secondDayAt {
+		t.Fatalf("expected LastProactiveAt restored to %q after both concurrent calls failed, got %q",
+			secondDayAt, snap3.Config.LastProactiveAt)
+	}
+	// Verify quota on the new day is still 0 (so 2 sends can succeed).
+	for i := 0; i < 2; i++ {
+		r, err := mgr.PostProactiveMessage(ctx, fmt.Sprintf("恢复后正常消息-%d", i), "")
+		if err != nil || !r.Sent {
+			t.Fatalf("expected send %d after double rollback to succeed, res=%+v err=%v", i, r, err)
+		}
 	}
 }

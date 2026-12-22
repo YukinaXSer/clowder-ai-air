@@ -49,22 +49,26 @@ type Manager struct {
 	readinessFn   func(ctx context.Context, agents []store.Agent) []store.Agent
 	nowFn         func() time.Time
 
-	mu                  sync.Mutex
-	loaded              bool
-	cfg                 Config
-	memories            []Memory
-	loops               []OpenLoop
-	organizing          bool
-	runUpdatedID        map[string]bool
-	runUpdatedProfileID map[string]bool
-	runLoopsAdded       int
-	runLoopsUpdated     map[string]bool
-	runLoopsClosed      map[string]bool
-	runSentSay          bool
-	hasPendingBacklog   bool
-	version             string
-	startedAt           time.Time
-	retryAfter          time.Time
+	mu                   sync.Mutex
+	loaded               bool
+	cfg                  Config
+	memories             []Memory
+	loops                []OpenLoop
+	organizing           bool
+	runUpdatedID         map[string]bool
+	runUpdatedProfileID  map[string]bool
+	runLoopsAdded        int
+	runLoopsUpdated      map[string]bool
+	runLoopsClosed       map[string]bool
+	runSentSay           bool
+	hasPendingBacklog    bool
+	version              string
+	startedAt            time.Time
+	retryAfter           time.Time
+	proactiveSeq         uint64
+	proactiveCommittedAt string
+	proactiveCommittedTS time.Time
+	proactivePending     []proactiveReservation
 
 	loopMu  sync.Mutex
 	started bool
@@ -481,10 +485,15 @@ func (m *Manager) ensureDailyTopic(ctx context.Context, loc i18n.Locale, mainAge
 			ExternalKey:       store.CompanionTopicExternalKey,
 		}, nil)
 		if cErr != nil {
-			return cErr
+			if existing, eErr := m.store.GetTopicByExternalKey(ctx, store.CompanionTopicExternalKey); eErr == nil && existing.ID != "" {
+				topic = existing
+			} else {
+				return cErr
+			}
+		} else {
+			topic = created
+			changed = true
 		}
-		topic = created
-		changed = true
 	} else {
 		needsUpdate := false
 		// Idempotently normalize legacy "<name> · 日常" / "<name> · Daily" titles in their
@@ -666,101 +675,6 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 
 	m.publishUpdated(ctx)
 	return m.Snapshot(ctx)
-}
-
-// PostProactiveMessage delivers a proactive short message from the main cat into the daily companion topic,
-// enforcing daily cap and cooldown gates.
-func (m *Manager) PostProactiveMessage(ctx context.Context, content, cue string) (SayResult, error) {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return SayResult{}, errors.New("主动消息内容不能为空")
-	}
-	if _, err := m.EnsureReady(ctx); err != nil {
-		return SayResult{}, err
-	}
-
-	now := m.nowFn()
-	today := now.In(time.Local).Format("2006-01-02")
-
-	m.mu.Lock()
-	if err := m.loadLocked(); err != nil {
-		m.mu.Unlock()
-		return SayResult{}, err
-	}
-	if m.cfg.ProactiveDay != today {
-		m.cfg.ProactiveDay = today
-		m.cfg.ProactiveSentToday = 0
-	}
-	if m.cfg.MaxProactivePerDay > 0 && m.cfg.ProactiveSentToday >= m.cfg.MaxProactivePerDay {
-		reason := fmt.Sprintf("今日主动开口已达上限（%d/%d）", m.cfg.ProactiveSentToday, m.cfg.MaxProactivePerDay)
-		m.mu.Unlock()
-		return SayResult{Sent: false, Gated: true, GateReason: reason}, nil
-	}
-	if m.cfg.ProactiveCooldownHours > 0 && m.cfg.LastProactiveAt != "" {
-		if prev, err := time.Parse(time.RFC3339, m.cfg.LastProactiveAt); err == nil {
-			cooldown := time.Duration(m.cfg.ProactiveCooldownHours) * time.Hour
-			if now.Sub(prev) < cooldown {
-				rem := cooldown - now.Sub(prev)
-				reason := fmt.Sprintf("距上次主动开口冷却中（剩余约 %d 分钟）", int(rem.Minutes())+1)
-				m.mu.Unlock()
-				return SayResult{Sent: false, Gated: true, GateReason: reason}, nil
-			}
-		}
-	}
-	topicID := m.cfg.TopicID
-	mainID := m.cfg.MainAgentID
-	m.mu.Unlock()
-
-	if m.store == nil || topicID == "" {
-		return SayResult{}, errors.New("companion topic is not ready")
-	}
-	senderName := mainID
-	if a, err := m.store.GetAgent(ctx, mainID); err == nil && a.DisplayName != "" {
-		senderName = a.DisplayName
-	}
-	routingNote := "proactive"
-	if c := strings.TrimSpace(cue); c != "" {
-		routingNote = "proactive:" + c
-	}
-	msg, err := m.store.CreateMessage(ctx, store.Message{
-		TopicID:     topicID,
-		SenderType:  store.SenderAgent,
-		SenderName:  senderName,
-		AgentID:     mainID,
-		Content:     content,
-		RoutingNote: routingNote,
-		Status:      store.StatusComplete,
-		Channel:     store.ChannelPublic,
-	})
-	if err != nil {
-		return SayResult{}, err
-	}
-	tp, _ := m.store.TouchTopicActivity(ctx, topicID)
-
-	m.mu.Lock()
-	m.cfg.ProactiveDay = today
-	m.cfg.ProactiveSentToday++
-	m.cfg.LastProactiveAt = now.UTC().Format(time.RFC3339)
-	if m.organizing {
-		m.runSentSay = true
-	}
-	_ = m.saveConfigLocked()
-	m.mu.Unlock()
-
-	if m.engine != nil {
-		m.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "message_created", Data: msg})
-		if tp.ID != "" {
-			m.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "topic_updated", Data: tp})
-			m.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_updated", Data: tp})
-		}
-	}
-	m.publishUpdated(ctx)
-
-	return SayResult{
-		Sent:      true,
-		TopicID:   topicID,
-		MessageID: msg.ID,
-	}, nil
 }
 
 func (m *Manager) SetRuntimeInfo(version string, startedAt time.Time) {
