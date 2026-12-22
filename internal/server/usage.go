@@ -43,6 +43,24 @@ func (s *Server) handleUsageRequests(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func sanitizeCSVFilenameToken(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" {
+		return "30d"
+	}
+	return out
+}
+
 func (s *Server) handleUsageRequestsCSV(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	loc := usage.ParseLocation(q.Get("tz"))
@@ -52,11 +70,12 @@ func (s *Server) handleUsageRequestsCSV(w http.ResponseWriter, r *http.Request) 
 	if stamp == "" {
 		stamp = "30d"
 	}
-	stamp = strings.ReplaceAll(stamp, ":", "-")
 	if f.Day != "" {
 		stamp = "day-" + f.Day
 	}
+	stamp = sanitizeCSVFilenameToken(stamp)
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="clowder-usage-%s-%s.csv"`, stamp, now.In(loc).Format("2006-01-02")))
 	if err := usage.WriteCSV(r.Context(), s.store, w, q.Get("period"), q.Get("from"), q.Get("to"), f, now); err != nil {
 		// Headers may already be sent; log silently if partial.

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -299,6 +300,27 @@ func BuildHeatmap(ctx context.Context, st *store.Store, f Filter, now time.Time)
 	}, nil
 }
 
+// sanitizeCSVCell neutralizes spreadsheet formula injection (CSV injection) on text cells.
+// Any value starting with =, +, -, @, \t, or \r (or leading whitespace followed by =, +, -, @)
+// is prefixed with a single quote so spreadsheet applications treat it as literal text.
+func sanitizeCSVCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	trimmed := strings.TrimLeftFunc(s, unicode.IsSpace)
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
+	}
+	return s
+}
+
 // WriteCSV streams all matching ledger rows (unpaginated, up to 100,000, newest first) as UTF-8 CSV.
 func WriteCSV(ctx context.Context, st *store.Store, w io.Writer, periodRaw, fromRaw, toRaw string, f Filter, now time.Time) error {
 	if f.Loc == nil {
@@ -321,12 +343,12 @@ func WriteCSV(ctx context.Context, st *store.Store, w io.Writer, periodRaw, from
 	for _, r := range res.Rows {
 		rec := []string{
 			r.CreatedAt.In(f.Loc).Format(time.RFC3339),
-			r.TopicTitle,
-			r.ProjectName,
-			r.AgentName,
-			r.Adapter,
-			r.Model,
-			r.Status,
+			sanitizeCSVCell(r.TopicTitle),
+			sanitizeCSVCell(r.ProjectName),
+			sanitizeCSVCell(r.AgentName),
+			sanitizeCSVCell(r.Adapter),
+			sanitizeCSVCell(r.Model),
+			sanitizeCSVCell(r.Status),
 			strconv.Itoa(r.InputTokens),
 			strconv.Itoa(r.CacheReadTokens),
 			strconv.Itoa(r.CacheWriteTokens),
@@ -334,12 +356,12 @@ func WriteCSV(ctx context.Context, st *store.Store, w io.Writer, periodRaw, from
 			strconv.Itoa(r.ReasoningTokens),
 			strconv.Itoa(r.TotalTokens),
 			fmt.Sprintf("%.6f", r.CostUSD),
-			r.PriceSource,
+			sanitizeCSVCell(r.PriceSource),
 			strconv.FormatInt(r.DurationMS, 10),
 			strconv.FormatInt(r.TTFTMS, 10),
 			fmt.Sprintf("%.1f", r.TPS),
 			strconv.Itoa(r.ToolCalls),
-			r.ErrorText,
+			sanitizeCSVCell(r.ErrorText),
 		}
 		if err := cw.Write(rec); err != nil {
 			return err

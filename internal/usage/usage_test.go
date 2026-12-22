@@ -3,6 +3,7 @@ package usage
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -695,5 +696,178 @@ func TestBuildSummaryAndLedgerPreserveDurationMSWithToolAndAPITPS(t *testing.T) 
 	}
 	if r := byModel["claude-sonnet-4-6"]; r.DurationMS != 60000 || r.APIDurationMS != 10000 || r.TPS != 60.0 {
 		t.Fatalf("claude ledger row = %+v", r)
+	}
+}
+
+func TestSanitizeCSVCell(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "equals", in: `=1+1,"a,b",c`, want: `'=1+1,"a,b",c`},
+		{name: "plus", in: "+1+1", want: "'+1+1"},
+		{name: "minus", in: "-2+3", want: "'-2+3"},
+		{name: "at", in: "@SUM(1+1)", want: "'@SUM(1+1)"},
+		{name: "leading-tab-plain", in: "\tplain", want: "'\tplain"},
+		{name: "leading-tab-formula", in: "\t=cmd", want: "'\t=cmd"},
+		{name: "leading-cr-plain", in: "\rplain", want: "'\rplain"},
+		{name: "leading-cr-formula", in: "\r+1", want: "'\r+1"},
+		{name: "leading-space-equals", in: " =1+1", want: "' =1+1"},
+		{name: "leading-spaces-plus", in: "   +cmd|' /C calc'!A0", want: "'   +cmd|' /C calc'!A0"},
+		{name: "leading-newline-minus", in: "\n-1+2", want: "'\n-1+2"},
+		{name: "leading-nbsp-at", in: "\u00a0@SUM(A1:A2)", want: "'\u00a0@SUM(A1:A2)"},
+		{name: "normal-text", in: "普通话题标题", want: "普通话题标题"},
+		{name: "normal-with-comma-quote-newline", in: "hello, \"world\"\nline2", want: "hello, \"world\"\nline2"},
+		{name: "normal-with-inline-symbols", in: "a=b+c-d@e.com", want: "a=b+c-d@e.com"},
+		{name: "leading-space-normal", in: "  normal text", want: "  normal text"},
+		{name: "already-quoted", in: "'=1+1", want: "'=1+1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeCSVCell(tc.in); got != tc.want {
+				t.Fatalf("sanitizeCSVCell(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWriteCSVNeutralizesFormulaInjection(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	proj, err := st.EnsureProject(ctx, "=proj-formula", "/tmp/proj-formula")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := st.CreateAgent(ctx, store.Agent{
+		Name:        "formula-agent",
+		DisplayName: "+agent",
+		Adapter:     "claude",
+		Model:       "@model",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicFormula, err := st.CreateTopic(ctx, store.Topic{Title: `=1+1,"a,b",c`, PreferredAgentIDs: []string{ag.ID}}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicNormal, err := st.CreateTopic(ctx, store.Topic{Title: "正常话题, \"引号\"\n换行", PreferredAgentIDs: []string{ag.ID}}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m1, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    topicFormula.ID,
+		SenderType: store.SenderAgent,
+		SenderName: ag.DisplayName,
+		AgentID:    ag.ID,
+		Content:    "done",
+		Status:     store.StatusComplete,
+		ErrorText:  "  -1+1",
+		Usage: &store.Usage{
+			InputTokens:      120,
+			CacheReadTokens:  10,
+			CacheWriteTokens: 5,
+			OutputTokens:     32,
+			ReasoningTokens:  3,
+			Model:            "@model",
+			Adapter:          "=claude",
+			DurationMS:       8005,
+			TTFTMS:           4,
+			ToolCalls:        1,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.CreateMessage(ctx, store.Message{
+		TopicID:    topicNormal.ID,
+		SenderType: store.SenderAgent,
+		SenderName: ag.DisplayName,
+		AgentID:    ag.ID,
+		Content:    "done",
+		Status:     store.StatusComplete,
+		ErrorText:  "ok: x=1",
+		Usage: &store.Usage{
+			InputTokens:  500,
+			OutputTokens: 100,
+			Model:        "claude-sonnet-4-6",
+			Adapter:      "claude",
+			DurationMS:   2000,
+			TTFTMS:       200,
+			ToolCalls:    2,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	now := m1.CreatedAt.Add(time.Minute)
+	if err := WriteCSV(ctx, st, &buf, "7d", "", "", Filter{Loc: time.UTC}, now); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	if !bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("expected UTF-8 BOM")
+	}
+	records, err := csv.NewReader(bytes.NewReader(raw[3:])).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv: %v\nraw:\n%s", err, string(raw))
+	}
+	if len(records) != 3 {
+		t.Fatalf("records=%d want 3", len(records))
+	}
+
+	byInput := map[string][]string{}
+	for _, r := range records[1:] {
+		byInput[r[7]] = r
+	}
+
+	rFormula := byInput["120"]
+	if rFormula == nil {
+		t.Fatalf("missing formula row: %#v", records)
+	}
+	if _, err := time.Parse(time.RFC3339, rFormula[0]); err != nil {
+		t.Fatalf("time col not RFC3339: %q (%v)", rFormula[0], err)
+	}
+	if rFormula[1] != `'=1+1,"a,b",c` {
+		t.Fatalf("topic=%q", rFormula[1])
+	}
+	if rFormula[2] != "'=proj-formula" {
+		t.Fatalf("project=%q", rFormula[2])
+	}
+	if rFormula[3] != "'+agent" {
+		t.Fatalf("agent=%q", rFormula[3])
+	}
+	if rFormula[4] != "'=claude" {
+		t.Fatalf("adapter=%q", rFormula[4])
+	}
+	if rFormula[5] != "'@model" {
+		t.Fatalf("model=%q", rFormula[5])
+	}
+	if rFormula[6] != "complete" {
+		t.Fatalf("status=%q", rFormula[6])
+	}
+	if rFormula[7] != "120" || rFormula[8] != "10" || rFormula[9] != "5" || rFormula[10] != "32" || rFormula[11] != "3" || rFormula[12] != "167" {
+		t.Fatalf("unexpected token cols: %#v", rFormula[7:13])
+	}
+	if rFormula[13] != "0.000000" || rFormula[14] != "unpriced" || rFormula[15] != "8005" || rFormula[16] != "4" || rFormula[17] != "4.0" || rFormula[18] != "1" {
+		t.Fatalf("unexpected metric cols: %#v", rFormula[13:19])
+	}
+	if rFormula[19] != "'  -1+1" {
+		t.Fatalf("error=%q", rFormula[19])
+	}
+
+	rNormal := byInput["500"]
+	if rNormal == nil {
+		t.Fatalf("missing normal row")
+	}
+	if rNormal[1] != "正常话题, \"引号\"\n换行" || rNormal[4] != "claude" || rNormal[5] != "claude-sonnet-4-6" || rNormal[19] != "ok: x=1" {
+		t.Fatalf("normal row unexpectedly altered: %#v", rNormal)
 	}
 }
