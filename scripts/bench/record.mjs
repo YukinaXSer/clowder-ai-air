@@ -72,6 +72,7 @@ export function mergeBenchRecord(history, entry) {
       env: entry.env || "",
       go: entry.go || {},
       web: entry.web || {},
+      ...(entry.webAttempted && { webAttempted: true }),
     });
   }
   records.sort((a, b) => (a.ts || 0) - (b.ts || 0));
@@ -103,6 +104,32 @@ function detectEnvLabel() {
   return host ? `${process.platform}/${process.arch} · ${host}` : `${process.platform}/${process.arch}`;
 }
 
+const lastAttempt = history => history.records.findLast(r => r.webAttempted || Object.keys(r.web || {}).length);
+
+export function shouldRunWebBench(history, { force, webChangedSinceLast, commitsSinceLast, minCommits = 5 }) {
+  const last = lastAttempt(history);
+  if (force === true || !last) return true;
+  // Retry failed attempts after the cooldown even without further Web changes.
+  return commitsSinceLast >= minCommits && (!Object.keys(last.web || {}).length || webChangedSinceLast === true);
+}
+
+function webGate(history, opts) {
+  const last = lastAttempt(history);
+  if (opts.force || !last) return true;
+  const git = (...args) => execFileSync("git", args, {
+    cwd: REPO_ROOT, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+  const range = (last.fullHash || last.hash) + ".." + opts.ref;
+  try {
+    const commitsSinceLast = Number(git("rev-list", "--count", range));
+    const files = git("diff", "--name-only", range, "--", "web/src/", "web/package.json", "web/vite.config.*", "web/index.html");
+    return shouldRunWebBench(history, { ...opts, commitsSinceLast, webChangedSinceLast: files.length > 0 });
+  } catch (err) {
+    console.warn("[bench-record] Cannot compare Web history, skipping automatic sample:", err.message);
+    return false;
+  }
+}
+
 function parseArgs(argv) {
   const opts = {
     history: path.join(REPO_ROOT, "dist/health/bench-history.json"),
@@ -122,6 +149,14 @@ function parseArgs(argv) {
     if (a === "--history" && argv[i + 1]) opts.history = path.resolve(argv[++i]);
     else if (a === "--go-file" && argv[i + 1]) opts.goFile = path.resolve(argv[++i]);
     else if (a === "--web-file" && argv[i + 1]) opts.webFile = path.resolve(argv[++i]);
+    else if (a === "--should-run-web") opts.webGate = true;
+    else if (a === "--web-soft-fail") opts.webSoftFail = true;
+    else if (a === "--web-build-failed") opts.webBuildFailed = true;
+    else if (a === "--force") opts.force = true;
+    else if (a === "--min-commits") {
+      opts.minCommits = Number(argv[++i]);
+      if (!Number.isInteger(opts.minCommits) || opts.minCommits < 0) throw Error("Invalid --min-commits");
+    }
     else if (a === "--run-go") opts.runGo = true;
     else if (a === "--run-web") opts.runWeb = true;
     else if (a === "--count" && argv[i + 1]) opts.count = Math.max(1, Number(argv[++i]) || 3);
@@ -189,9 +224,13 @@ function runWebBenchToTemp() {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const meta = readGitCommitMeta(opts.ref);
   const history = loadBenchHistory(opts.history);
 
+  if (opts.webGate) {
+    console.log(webGate(history, opts));
+    return;
+  }
+  const meta = readGitCommitMeta(opts.ref);
   if (opts.skipIfPresent) {
     const existing = history.records.find(
       (r) => r.fullHash === meta.fullHash || r.hash === meta.hash,
@@ -215,7 +254,12 @@ function main() {
   if (opts.webFile) {
     webMetrics = readWeb(opts.webFile);
   } else if (opts.runWeb) {
-    webMetrics = runWebBenchToTemp();
+    try {
+      webMetrics = runWebBenchToTemp();
+    } catch (err) {
+      if (!opts.webSoftFail) throw err;
+      console.warn("[bench-record] Warning: Web benchmark failed, skipping Web metrics:", err.message);
+    }
   }
 
   if (Object.keys(goMetrics).length === 0 && Object.keys(webMetrics).length === 0) {
@@ -229,6 +273,7 @@ function main() {
     env: opts.env || detectEnvLabel(),
     go: goMetrics,
     web: webMetrics,
+    ...((opts.webBuildFailed || opts.runWeb) && { webAttempted: true }),
   });
 
   fs.mkdirSync(path.dirname(opts.history), { recursive: true });
