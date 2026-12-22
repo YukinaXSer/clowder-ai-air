@@ -1,9 +1,9 @@
 import { canSaveSource, previewFileName, publishError } from "../lib/saveWork";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BookmarkPlus } from "lucide-react";
 import { tr, useI18n } from "../lib/i18n";
 import { relayClient } from "../lib/relayClient";
+import { toast } from "../lib/toast";
 import type { Work } from "../lib/api";
 
 type Source = { src: string; name: string } | { html: string; name: string; title?: string };
@@ -41,39 +41,33 @@ export function SaveWorkProvider({ topicId, open, children }: {
 }) {
   const { L } = useI18n();
   const busy = useRef<symbol | null>(null);
-  const [notice, setNotice] = useState<{ text: string; id?: string; error?: boolean }>();
   useLayoutEffect(() => {
     busy.current = null;
-    setNotice(undefined);
+    toast.dismiss("save-work");
   }, [topicId]);
-  useEffect(() => {
-    if (!notice || busy.current) return;
-    const timer = window.setTimeout(() => setNotice(undefined), 5000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
   const save: Save = async source => {
     if (busy.current) return;
     const request = Symbol();
     busy.current = request;
-    setNotice({ text: L("正在保存…", "Saving…") });
+    toast.info(L("正在保存…", "Saving…"), { id: "save-work", durationMs: 0 });
     try {
       const work = await publishPreview(topicId, source);
       if (busy.current !== request) return;
-      setNotice({ text: L("已存为作品，点击查看", "Saved as work, click to view"), id: work.id });
+      toast.success(L("已存为作品", "Saved as work"), {
+        id: "save-work",
+        durationMs: 5000,
+        action: { label: L("查看", "View"), onClick: () => open(work.id) },
+      });
     } catch (err) {
       if (busy.current !== request) return;
-      setNotice({ text: L("保存失败 ", "Save failed ") + (err instanceof Error ? err.message : String(err)), error: true });
+      toast.error(L("保存失败 ", "Save failed ") + (err instanceof Error ? err.message : String(err)), {
+        id: "save-work",
+      });
     } finally {
       if (busy.current === request) busy.current = null;
     }
   };
-  return <SaveContext.Provider value={save}>
-    {children}
-    {notice && createPortal(
-      <div role="status" className={"file-ctx-toast save-work-notice" + (notice.error ? " is-error" : "")}>
-        {notice.id ? <button type="button" onClick={() => open(notice.id!)}>{notice.text}</button> : notice.text}
-      </div>, document.body)}
-  </SaveContext.Provider>;
+  return <SaveContext.Provider value={save}>{children}</SaveContext.Provider>;
 }
 
 export function SaveWorkButton({ source, className, close, iconSize = 14, label }: {

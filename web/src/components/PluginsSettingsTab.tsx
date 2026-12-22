@@ -1,7 +1,8 @@
-import { AlertTriangle, ArrowUp, Check, Compass, Plus, X } from "lucide-react";
+import { ArrowUp, Compass, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { PluginInfo } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import { SettingsHeader } from "../ui/SettingsHeader";
 import { RefreshSpinner } from "../ui/WorkingIndicator";
 import { DiscoverPluginsView } from "./plugins/DiscoverPluginsView";
@@ -93,35 +94,6 @@ function PluginsHeaderActions({
   );
 }
 
-interface PluginsNoticeBarProps {
-  notice: PluginNotice;
-  onViewTarget: (targetId: string) => void;
-  onDismiss: () => void;
-}
-
-function PluginsNoticeBar({ notice, onViewTarget, onDismiss }: PluginsNoticeBarProps) {
-  const { L } = useI18n();
-  return (
-    <div className={`plg-notice ${notice.kind === "err" ? "is-err" : "is-ok"}`} role="status">
-      {notice.kind === "err" ? <AlertTriangle size={13} /> : <Check size={13} />}
-      <span>{notice.text}</span>
-      {notice.target && (
-        <button type="button" className="btn ghost btn-sm" onClick={() => onViewTarget(notice.target!)}>
-          {L("查看", "View")}
-        </button>
-      )}
-      <button
-        type="button"
-        className="plg-notice-dismiss"
-        aria-label={L("关闭提示", "Dismiss notice")}
-        onClick={onDismiss}
-      >
-        <X size={12} />
-      </button>
-    </div>
-  );
-}
-
 function PluginsViewTabs({
   view,
   installedCount,
@@ -161,7 +133,7 @@ function PluginsViewTabs({
 function useInitialPluginLocate(
   initialPluginId: string | undefined,
   loading: boolean,
-  notice: PluginNotice | null,
+  hasLoadError: boolean,
   targetSwitch: RefObject<HTMLButtonElement | null>,
   setExpandedId: (id: string | null) => void,
   setDiscoverQuery: (q: string) => void,
@@ -169,7 +141,7 @@ function useInitialPluginLocate(
 ) {
   const located = useRef(false);
   useEffect(() => {
-    if (!initialPluginId || located.current || loading || notice?.kind === "err") return;
+    if (!initialPluginId || located.current || loading || hasLoadError) return;
     located.current = true;
     if (targetSwitch.current) {
       setExpandedId(initialPluginId);
@@ -179,12 +151,11 @@ function useInitialPluginLocate(
       setDiscoverQuery(initialPluginId);
       setView("discover");
     }
-  }, [initialPluginId, loading, notice, targetSwitch, setExpandedId, setDiscoverQuery, setView]);
+  }, [initialPluginId, loading, hasLoadError, targetSwitch, setExpandedId, setDiscoverQuery, setView]);
 }
 
 function PluginsSettingsBody({
   view,
-  notice,
   actions,
   expandedId,
   initialPluginId,
@@ -196,13 +167,10 @@ function PluginsSettingsBody({
   setExpandedId,
   onOpenSettings,
   setView,
-  setNotice,
   setDiscoverQuery,
   handleReinstall,
-  handleViewNoticeTarget,
 }: {
   view: PluginsSubView;
-  notice: PluginNotice | null;
   actions: ReturnType<typeof usePluginsActions>;
   expandedId: string | null;
   initialPluginId?: string;
@@ -214,16 +182,11 @@ function PluginsSettingsBody({
   setExpandedId: (id: string | null) => void;
   onOpenSettings: (id: string) => void;
   setView: (v: PluginsSubView) => void;
-  setNotice: (n: PluginNotice | null) => void;
   setDiscoverQuery: (q: string) => void;
   handleReinstall: (p: PluginInfo) => void;
-  handleViewNoticeTarget: (targetId: string) => void;
 }) {
   return (
     <div className="plg-body">
-      {notice && (
-        <PluginsNoticeBar notice={notice} onViewTarget={handleViewNoticeTarget} onDismiss={() => setNotice(null)} />
-      )}
 
       {view === "installed" ? (
         <InstalledPluginsView
@@ -262,12 +225,35 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
   const [addOpen, setAddOpen] = useState(false);
   const [addPrefill, setAddPrefill] = useState<PluginAddPrefill | null>(null);
   const [discoverQuery, setDiscoverQuery] = useState("");
-  const [notice, setNotice] = useState<PluginNotice | null>(null);
+  const [hasLoadError, setHasLoadError] = useState(false);
   const [resetFilterTick, setResetFilterTick] = useState(0);
 
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const targetSwitch = useRef<HTMLButtonElement>(null);
   const prefillSeq = useRef(0);
+
+  const handleViewNoticeTarget = useCallback((targetId: string) => {
+    setConfigPluginId(null);
+    setView("installed");
+    setResetFilterTick((t) => t + 1);
+    setExpandedId(targetId);
+    requestAnimationFrame(() =>
+      document.getElementById(`plugin-row-${targetId}`)?.scrollIntoView({ block: "center" }),
+    );
+  }, []);
+
+  const handlePluginNotice = useCallback((next: PluginNotice | null) => {
+    if (!next) {
+      setHasLoadError(false);
+      return;
+    }
+    setHasLoadError(next.kind === "err");
+    const action = next.target
+      ? { label: L("查看", "View"), onClick: () => handleViewNoticeTarget(next.target!) }
+      : undefined;
+    if (next.kind === "err") toast.error(next.text, { action });
+    else toast.success(next.text, { action });
+  }, [L, handleViewNoticeTarget]);
 
   const handleAfterInstall = useCallback((firstInstalledId?: string) => {
     setAddOpen(false);
@@ -282,14 +268,14 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
   const actions = usePluginsActions({
     view,
-    onNotice: setNotice,
+    onNotice: handlePluginNotice,
     onChanged,
     onAfterInstall: handleAfterInstall,
     onAfterRemove: handleAfterRemove,
   });
 
   useInitialPluginLocate(
-    initialPluginId, actions.loading, notice, targetSwitch, setExpandedId, setDiscoverQuery, setView,
+    initialPluginId, actions.loading, hasLoadError, targetSwitch, setExpandedId, setDiscoverQuery, setView,
   );
 
   const installedByID = useMemo(() => new Map(actions.plugins.map((p) => [p.id, p])), [actions.plugins]);
@@ -309,15 +295,6 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
   const handleCloseAddPopover = useCallback(() => setAddOpen(false), []);
   const handleSelectView = (next: PluginsSubView) => { setView(next); setAddOpen(false); setConfigPluginId(null); };
-  const handleViewNoticeTarget = (targetId: string) => {
-    setConfigPluginId(null);
-    setView("installed");
-    setResetFilterTick((t) => t + 1);
-    setExpandedId(targetId);
-    requestAnimationFrame(() =>
-      document.getElementById(`plugin-row-${targetId}`)?.scrollIntoView({ block: "center" }),
-    );
-  };
 
   const configPlugin = configPluginId ? installedByID.get(configPluginId) : undefined;
   if (configPlugin && (configPlugin.settings?.length ?? 0) > 0) {
@@ -368,14 +345,13 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       />
 
       <PluginsSettingsBody
-        view={view} notice={notice} actions={actions} expandedId={expandedId}
+        view={view} actions={actions} expandedId={expandedId}
         initialPluginId={initialPluginId} targetSwitch={targetSwitch}
         resetFilterTick={resetFilterTick} discoverQuery={discoverQuery}
         installedByID={installedByID} installedIDSet={installedIDSet}
         setExpandedId={setExpandedId} onOpenSettings={setConfigPluginId}
-        setView={setView} setNotice={setNotice}
+        setView={setView}
         setDiscoverQuery={setDiscoverQuery} handleReinstall={handleReinstall}
-        handleViewNoticeTarget={handleViewNoticeTarget}
       />
     </div>
   );

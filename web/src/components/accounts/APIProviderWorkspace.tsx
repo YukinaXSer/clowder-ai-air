@@ -1,4 +1,4 @@
-import { Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
@@ -26,8 +26,6 @@ interface APIProviderWorkspaceProps {
   onOpenCLITools: (id: string) => void;
   targets: APIProviderTarget[];
   agents: Agent[];
-  notice: string;
-  errMsg: string;
   onClearNotice: () => void;
   onNotice: (msg: string) => void;
   onError: (msg: string) => void;
@@ -296,7 +294,7 @@ function useAPIProviderWorkspaceState(provider: APIProviderView, agents: Agent[]
 }
 
 export function APIProviderWorkspace({
-  provider, onOpenCLITools, targets, agents, notice, errMsg,
+  provider, onOpenCLITools, targets, agents,
   onClearNotice, onNotice, onError, onSnapshot, onOpenAddKey, onProviderDeleted, onAccountsChanged,
 }: APIProviderWorkspaceProps) {
   const { L, resolvedLocale } = useI18n();
@@ -326,12 +324,6 @@ export function APIProviderWorkspace({
 
       <div className="acct-body">
         <SyncHint targets={targets} preset={provider.preset} />
-        {(notice || errMsg) && (
-          <div className={`acct-banner${errMsg ? " is-err" : " is-ok"}`}>
-            <span>{errMsg || notice}</span>
-            <button type="button" className="acct-banner-x" onClick={onClearNotice}><X size={12} /></button>
-          </div>
-        )}
 
         {provider.keys.length === 0 ? (
           <div className="acct-empty">

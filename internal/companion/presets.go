@@ -10,6 +10,7 @@ import (
 type presetMemoryLocale struct {
 	zhTitle       string
 	enTitle       string
+	legacyTitles  []string
 	zhPrompt      string
 	enPrompt      string
 	legacyPrompts []string
@@ -67,8 +68,12 @@ var presetMemoryLocales = map[string]presetMemoryLocale{
 		enPrompt: "Track sleep/schedule shifts, diet/exercise cues, recent discomfort, and cross-referenced potential triggers.",
 	},
 	"hypotheses": {
-		zhTitle:  "行为模式与猜想",
-		enTitle:  "Patterns & Hypotheses",
+		zhTitle: "待求证猜想",
+		enTitle: "Open Hypotheses",
+		legacyTitles: []string{
+			"行为模式与猜想",
+			"Patterns & Hypotheses",
+		},
 		zhPrompt: "只留尚未证实的猜想、言行落差与待求证问题（附线索来源）；一旦证实即迁入 persona 或 boundary 并从此处原地删除，证伪直接删除，不与画像两头重复。",
 		enPrompt: "Keep only unverified hypotheses, gaps between words and actions, and open questions to test (with clues); once confirmed, move into persona or boundary and delete from here; delete immediately if disproved—never duplicate persona.",
 		legacyPrompts: []string{
@@ -99,7 +104,7 @@ func LocalizedMemoryDisplay(mem Memory, loc i18n.Locale) (string, string) {
 	}
 	title := mem.Title
 	trimmedTitle := strings.TrimSpace(mem.Title)
-	if trimmedTitle == meta.zhTitle || trimmedTitle == meta.enTitle {
+	if trimmedTitle == meta.zhTitle || trimmedTitle == meta.enTitle || slices.Contains(meta.legacyTitles, trimmedTitle) {
 		title = i18n.Pick(loc, meta.zhTitle, meta.enTitle)
 	}
 	prompt := mem.Prompt

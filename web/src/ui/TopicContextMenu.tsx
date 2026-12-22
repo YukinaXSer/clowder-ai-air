@@ -768,26 +768,3 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
 
   return typeof document !== "undefined" ? createPortal(portalContent, document.body) : null;
 }
-
-export function TopicContextToast({
-  toast,
-}: {
-  toast: { text: string; isError?: boolean; action?: { label: string; onClick: () => void } } | null;
-}) {
-  if (!toast || typeof document === "undefined") return null;
-  return createPortal(
-    <div
-      className={`topic-ctx-toast${toast.isError ? " is-error" : ""}${toast.action ? " has-action" : ""}`}
-      role="status"
-      aria-live="polite"
-    >
-      <span>{toast.text}</span>
-      {toast.action && (
-        <button type="button" className="archive-toast-undo" onClick={toast.action.onClick}>
-          {toast.action.label}
-        </button>
-      )}
-    </div>,
-    document.body,
-  );
-}

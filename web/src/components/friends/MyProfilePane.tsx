@@ -72,10 +72,7 @@ function MyProfileCardSection({
           type="button"
           className={`friends-toggle${acceptRequests ? " is-on" : ""}`}
           aria-label={L("开关接收好友申请", "Toggle accept friend requests")}
-          onClick={() => void onSaveProfile(
-            { acceptRequests: !acceptRequests },
-            acceptRequests ? L("已暂停接收新的好友申请", "Friend requests paused") : L("已开启接收好友申请", "Friend requests enabled"),
-          )}
+          onClick={() => void onSaveProfile({ acceptRequests: !acceptRequests })}
         />
       </div>
 
@@ -158,10 +155,7 @@ function MyTransportCardSection({
         <button
           type="button" className={`friends-toggle${snapshot?.profile.lanEnabled ? " is-on" : ""}`}
           aria-label={L("开关内网直连", "Toggle LAN direct")}
-          onClick={() => void onSaveProfile(
-            { lanEnabled: !(snapshot?.profile.lanEnabled ?? true) },
-            snapshot?.profile.lanEnabled ? L("已关闭内网直连，统一走中继", "LAN direct disabled; using relay") : L("已开启内网直连", "LAN direct enabled"),
-          )}
+          onClick={() => void onSaveProfile({ lanEnabled: !(snapshot?.profile.lanEnabled ?? true) })}
         />
       </div>
 
@@ -290,9 +284,8 @@ export function MyProfilePane({
   const handleSetDefaultCat = useCallback((agentId: string) => {
     const prevExposed = snapshot?.profile.exposedCatIds ?? [];
     const nextExposed = prevExposed.includes(agentId) ? prevExposed : [agentId, ...prevExposed];
-    const cat = agents.find((a) => a.id === agentId);
-    void onSaveProfile({ defaultCatId: agentId, exposedCatIds: nextExposed }, L(`默认接待猫已设为「${cat?.displayName || agentId}」`, `Default reception cat set to ${cat?.displayName || agentId}`));
-  }, [snapshot, agents, onSaveProfile, L]);
+    void onSaveProfile({ defaultCatId: agentId, exposedCatIds: nextExposed });
+  }, [snapshot, onSaveProfile]);
 
   const handleToggleExposeCat = useCallback((agentId: string) => {
     const defId = snapshot?.profile.defaultCatId || defaultLocalAgent?.id;
@@ -303,20 +296,19 @@ export function MyProfilePane({
     const prev = snapshot?.profile.exposedCatIds ?? [];
     const exists = prev.includes(agentId);
     const next = exists ? prev.filter((id) => id !== agentId) : [...prev, agentId];
-    const cat = agents.find((a) => a.id === agentId);
-    void onSaveProfile({ exposedCatIds: next }, exists ? L(`已对好友隐藏「${cat?.displayName || agentId}」`, `Hidden ${cat?.displayName || agentId} from friends`) : L(`已开放「${cat?.displayName || agentId}」给好友点名`, `Exposed ${cat?.displayName || agentId} to friends`));
-  }, [snapshot, defaultLocalAgent, agents, onSaveProfile, onFlashNotice, L]);
+    void onSaveProfile({ exposedCatIds: next });
+  }, [snapshot, defaultLocalAgent, onSaveProfile, onFlashNotice, L]);
 
   const handleCommitDisplayName = useCallback(async () => {
     const trimmed = displayNameDraft.trim();
     if (trimmed && trimmed !== snapshot?.profile.displayName) {
-      const ok = await onSaveProfile({ displayName: trimmed }, L("已更新对外显示名", "Display name updated"));
+      const ok = await onSaveProfile({ displayName: trimmed });
       if (!ok) {
         const fallbackName = syncedDisplayNameRef.current ?? snapshot?.profile.displayName ?? "";
         setDisplayNameDraft((cur) => (cur.trim() === trimmed ? fallbackName : cur));
       }
     }
-  }, [displayNameDraft, snapshot, onSaveProfile, L]);
+  }, [displayNameDraft, snapshot, onSaveProfile]);
 
   const handleCommitLanPort = useCallback(async () => {
     const serverPort = syncedLanPortRef.current ?? snapshot?.profile.lanPort ?? 18991;
@@ -327,7 +319,7 @@ export function MyProfilePane({
       return;
     }
     if (parsed !== snapshot?.profile.lanPort) {
-      const ok = await onSaveProfile({ lanPort: parsed }, L(`直连端口已更新为 ${parsed}`, `LAN port updated to ${parsed}`));
+      const ok = await onSaveProfile({ lanPort: parsed });
       if (!ok) {
         const rollbackPort = syncedLanPortRef.current ?? snapshot?.profile.lanPort ?? 18991;
         setLanPortDraft((cur) => resolveLanPortRollback(cur, parsed, rollbackPort));

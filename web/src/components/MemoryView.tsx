@@ -1,7 +1,8 @@
-import { AlertTriangle, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { AlertTriangle, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { Agent, MemoryCreateRequest, MemoryScope, Project } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { MemorySettingsDrawer } from "./MemorySettingsDrawer";
 import { SearchField } from "../ui/SearchField";
@@ -116,11 +117,9 @@ function MemoryTopbars({
 }
 
 function MemoryStatusBanners({
-  notice, onDismissNotice, data, summary, staleError, view, debounced, scopeFilter,
+  data, summary, staleError, view, debounced, scopeFilter,
   readyAgentsCount, onOpenSettings, onOpenMemberSettings,
 }: {
-  notice: { kind: "ok" | "err"; text: string } | null;
-  onDismissNotice: () => void;
   data: ReturnType<typeof useMemoryData>;
   summary: ReturnType<typeof memorySummary>;
   staleError: string | false | null;
@@ -134,12 +133,6 @@ function MemoryStatusBanners({
   const { L } = useI18n();
   return (
     <>
-      {notice && (
-        <div className={`mem-banner ${notice.kind === "ok" ? "is-ok" : "is-err"}`} role={notice.kind === "err" ? "alert" : "status"}>
-          <span>{notice.text}</span>
-          <button type="button" className="btn btn-sm ghost" aria-label={L("关闭提示", "Dismiss")} onClick={onDismissNotice}><X size={12} /></button>
-        </div>
-      )}
       {data.statusErr && (
         <div className="mem-banner is-err" role="alert">
           <AlertTriangle size={15} /><span>{data.statusErr}</span>
@@ -167,13 +160,12 @@ function MemoryStatusBanners({
 }
 
 function MemoryViewBody({
-  view, notice, data, summary, staleError, debounced, scopeFilter,
+  view, data, summary, staleError, debounced, scopeFilter,
   agents, projects, agentMap, projectMap, readyAgent, readyAgents, creating,
-  onDismissNotice, onOpenSettings, onOpenMemberSettings, onSetCreating,
+  onOpenSettings, onOpenMemberSettings, onSetCreating,
   onClearFilters, onCreate, onNotice,
 }: {
   view: "items" | "dreams";
-  notice: { kind: "ok" | "err"; text: string } | null;
   data: ReturnType<typeof useMemoryData>;
   summary: ReturnType<typeof memorySummary>;
   staleError: string | null | false;
@@ -186,7 +178,6 @@ function MemoryViewBody({
   readyAgent: Agent | undefined;
   readyAgents: Agent[];
   creating: boolean;
-  onDismissNotice: () => void;
   onOpenSettings: () => void;
   onOpenMemberSettings?: () => void;
   onSetCreating: (v: boolean) => void;
@@ -197,7 +188,7 @@ function MemoryViewBody({
   return (
     <div className="mem-body thin-scroll">
       <MemoryStatusBanners
-        notice={notice} onDismissNotice={onDismissNotice} data={data} summary={summary}
+        data={data} summary={summary}
         staleError={staleError} view={view} debounced={debounced} scopeFilter={scopeFilter}
         readyAgentsCount={readyAgents.length} onOpenSettings={onOpenSettings}
         onOpenMemberSettings={onOpenMemberSettings}
@@ -237,8 +228,13 @@ export function MemoryView({
   const [scopeFilter, setScopeFilter] = useState<MemoryScope | "">("");
   const [view, setView] = useState<"items" | "dreams">("items");
   const [creating, setCreating] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const reportNotice = useCallback((next: { kind: "ok" | "err"; text: string } | null) => {
+    if (!next) return;
+    if (next.kind === "err") toast.error(next.text);
+    else toast.success(next.text);
+  }, []);
 
   const data = useMemoryData({ debouncedQuery: debounced, scopeFilter, view });
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -266,7 +262,7 @@ export function MemoryView({
 
   const handleCreate = async (body: MemoryCreateRequest) => {
     await data.createItem(body);
-    setNotice({ kind: "ok", text: L("已新建记忆", "Memory created") });
+    reportNotice({ kind: "ok", text: L("已新建记忆", "Memory created") });
   };
   const handleDream = async () => {
     if (!readyAgent) {
@@ -276,12 +272,12 @@ export function MemoryView({
     }
     try {
       await data.runDream();
-      setNotice({ kind: "ok", text: L("已整理记忆", "Memories organized") });
+      reportNotice({ kind: "ok", text: L("已整理记忆", "Memories organized") });
     } catch (e) {
-      setNotice({ kind: "err", text: L("整理失败：", "Could not organize memories: ") + memoryDreamErrorText(e) });
+      reportNotice({ kind: "err", text: L("整理失败：", "Could not organize memories: ") + memoryDreamErrorText(e) });
     }
   };
-  const selectView = (next: "items" | "dreams") => { setView(next); setNotice(null); };
+  const selectView = (next: "items" | "dreams") => { setView(next); };
   const onTabKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
@@ -303,13 +299,13 @@ export function MemoryView({
         readyAgentsCount={readyAgents.length} onDream={() => void handleDream()}
       />
       <MemoryViewBody
-        view={view} notice={notice} data={data} summary={summary} staleError={staleError}
+        view={view} data={data} summary={summary} staleError={staleError}
         debounced={debounced} scopeFilter={scopeFilter} agents={agents} projects={projects}
         agentMap={agentMap} projectMap={projectMap} readyAgent={readyAgent} readyAgents={readyAgents}
-        creating={creating} onDismissNotice={() => setNotice(null)}
+        creating={creating}
         onOpenSettings={() => setSettingsOpen(true)} onOpenMemberSettings={onOpenMemberSettings}
         onSetCreating={setCreating} onClearFilters={() => { setQuery(""); setScopeFilter(""); }}
-        onCreate={handleCreate} onNotice={setNotice}
+        onCreate={handleCreate} onNotice={reportNotice}
       />
       <MemorySettingsDrawer
         open={settingsOpen} status={data.status} statusLoading={!data.status && !data.statusErr}

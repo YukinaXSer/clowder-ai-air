@@ -232,17 +232,11 @@
 .storage-row[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .storage-detail { display: grid; gap: 7px; color: var(--ink-2); padding: 0 6px 12px 21px; }
 .storage-clean, .storage-body [role="alert"] { color: var(--danger); }
-.storage-toast, .storage-body [role="alert"] {
+.storage-body [role="alert"] {
   background: var(--card);
   box-shadow: var(--card-shadow);
   border-radius: 8px;
   padding: 10px;
-}
-.storage-toast {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  color: var(--green);
 }
 @container (max-width: 350px) {
   .storage-card, .storage-item { padding: 6px; }

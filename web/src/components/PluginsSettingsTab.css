@@ -162,11 +162,6 @@
   min-width: 0;
 }
 
-.plg-notice.is-ok {
-  background: var(--green-tint);
-  color: var(--ink-strong);
-}
-
 .plg-notice.is-err {
   background: var(--danger-tint);
   color: var(--danger);
@@ -180,17 +175,6 @@
 .plg-notice.is-auth > svg {
   color: var(--blue);
   flex-shrink: 0;
-}
-
-.plg-notice-dismiss {
-  color: inherit;
-  opacity: 0.65;
-  display: inline-flex;
-  align-items: center;
-}
-
-.plg-notice-dismiss:hover {
-  opacity: 1;
 }
 
 /* Magpie-style symmetric filter bar */

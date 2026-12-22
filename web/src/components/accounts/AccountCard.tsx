@@ -17,7 +17,6 @@ export interface AccountCardProps {
   expanded: boolean;
   busySwitchId: string;
   refreshing: boolean;
-  errMsg: string;
   onToggleFold: () => void;
   onToggleManage: () => void;
   onCloseManage: () => void;
@@ -218,7 +217,7 @@ function AccountCardQuotaSection({
 }
 
 export function AccountCard({
-  acc, cap, boundAgents, canFold, isOpen, expanded, busySwitchId, refreshing, errMsg,
+  acc, cap, boundAgents, canFold, isOpen, expanded, busySwitchId, refreshing,
   onToggleFold, onToggleManage, onCloseManage, onSwitch, onRefreshOne, onReauth,
   onOpenTrend, onCommitAlias, onToggleInPool, onDelete,
 }: AccountCardProps) {
@@ -247,7 +246,7 @@ export function AccountCard({
 
       {expanded && (
         <AccountManageDrawer
-          acc={acc} cap={cap} sourceText={sourceText} canFold={canFold} errMsg={errMsg}
+          acc={acc} cap={cap} sourceText={sourceText} canFold={canFold}
           onClose={onCloseManage} onCommitAlias={onCommitAlias} onToggleInPool={onToggleInPool} onDelete={onDelete}
         />
       )}

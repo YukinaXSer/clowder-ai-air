@@ -702,11 +702,6 @@ body.is-dragging-topic * {
   -webkit-user-select: none !important;
 }
 
-body.is-dragging-topic .archive-toast,
-body.is-dragging-topic .topic-ctx-toast {
-  pointer-events: none;
-}
-
 .topic-row.is-selected {
   background: var(--selected-strong);
 }
@@ -918,50 +913,6 @@ body.is-dragging-topic .topic-ctx-toast {
   color: var(--blue);
   box-shadow: none;
   font-weight: 600;
-}
-
-.archive-toast {
-  position: absolute;
-  left: 2px;
-  right: calc(2px + var(--sb-scroll-gutter));
-  bottom: 6px;
-  z-index: var(--z-sticky);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: var(--r-md);
-  background: var(--elevated);
-  box-shadow: var(--shadow-pop);
-  font-size: 0.89286rem;
-  color: var(--ink);
-}
-
-.archive-toast.is-error {
-  color: var(--danger);
-}
-
-.archive-toast-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.archive-toast-undo {
-  flex-shrink: 0;
-  padding: 2px 7px;
-  border-radius: var(--r-sm);
-  font-size: 0.89286rem;
-  font-weight: 500;
-  color: var(--blue);
-  background: transparent;
-  transition: background 120ms ease;
-}
-
-.archive-toast-undo:hover {
-  background: var(--blue-tint);
 }
 
 /* Refined-B multi-level tag tree (quiet, guides appear only on list hover) */

@@ -7,7 +7,9 @@ import { relayClient } from "../../lib/relayClient";
 import { resolveAgentRuntimeDisplay } from "../../lib/topicEffort";
 import { collectTopicImages, resolveLightboxGallery, type LightboxOpenRequest } from "../../lib/topicImages";
 import { UIStyleContext } from "../../lib/uiStyle";
+import { toast } from "../../lib/toast";
 import { resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
+import { GlobalToast } from "../../ui/GlobalToast";
 import { groupMobileTimelineItems, type AgentRuntimeBadgeMeta } from "./MobileMessageItem";
 import { ImageLightbox } from "../markdown/FilePreviewModal";
 import { MobileDevicesSheet } from "./MobileDevicesSheet";
@@ -104,7 +106,6 @@ interface MobileRelayOverlaysProps {
   filePreview: FilePreviewState;
   lightboxImg: LightboxOpenRequest | null;
   resolvedLightbox: ReturnType<typeof resolveLightboxGallery> | null;
-  toastMsg: string;
   L: (zh: string, en: string) => string;
   closeSheet: () => void;
   setSheet: (s: MobileSheet) => void;
@@ -172,7 +173,7 @@ function MobileRelayTopicSheets({
 function MobileRelayOverlays(props: MobileRelayOverlaysProps) {
   const {
     sheet, initialPairError, host, session, leadAgent, filePreview, lightboxImg,
-    resolvedLightbox, toastMsg, L, closeSheet, setSheet, setLightboxImg,
+    resolvedLightbox, L, closeSheet, setSheet, setLightboxImg,
     handleOpenFilePreview, showToast, onSelectInboxTopic,
   } = props;
   return (
@@ -210,7 +211,7 @@ function MobileRelayOverlays(props: MobileRelayOverlaysProps) {
           onClose={() => setLightboxImg(null)}
         />
       )}
-      {toastMsg && <div className="m-toast">{toastMsg}</div>}
+      <GlobalToast bridgeExternalLinks={false} />
     </>
   );
 }
@@ -362,11 +363,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
     null,
   );
   const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
-  const [toastMsg, setToastMsg] = useState("");
 
   const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => setToastMsg((cur) => (cur === msg ? "" : cur)), 2400);
+    if (msg) toast.info(msg, { durationMs: 2400 });
   }, []);
   const closeSheet = useCallback(() => setSheet("none"), []);
 
@@ -472,7 +471,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
           <MobileRelayOverlays
             sheet={sheet} initialPairError={initialPairError} host={host} session={session}
             leadAgent={leadAgent} filePreview={filePreview} lightboxImg={lightboxImg}
-            resolvedLightbox={resolvedLightbox} toastMsg={toastMsg} L={L} closeSheet={closeSheet}
+            resolvedLightbox={resolvedLightbox} L={L} closeSheet={closeSheet}
             setSheet={setSheet} setLightboxImg={setLightboxImg}
             handleOpenFilePreview={handleOpenFilePreview} showToast={showToast}
             onSelectInboxTopic={handleSelectInboxTopic}

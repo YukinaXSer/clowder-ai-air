@@ -82,8 +82,6 @@ interface SidebarProps {
   onNewTopicWithProject?: (projectId: string | null) => void;
   onDeleteProject?: (project: Project) => Promise<void>;
   onOpenSearch: (initialQuery?: string) => void;
-  archiveToast?: { topicIds: string[]; label: string } | null;
-  onUndoArchive?: (topicIds: string[]) => void;
   hideTopSearchBar?: boolean;
   newTopicButtonPosition?: NewTopicButtonPosition;
   width?: number;
@@ -570,7 +568,6 @@ export function Sidebar(props: SidebarProps) {
   const companionTopic = props.companionTopic ?? null;
   const notificationsMuted = props.notificationsMuted ?? false;
   const manuallyUnreadTopicId = props.manuallyUnreadTopicId ?? null;
-  const archiveToast = props.archiveToast ?? null;
   const hideTopSearchBar = props.hideTopSearchBar ?? false;
   const newTopicButtonPosition =
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
@@ -643,8 +640,6 @@ export function Sidebar(props: SidebarProps) {
         onJumpToPinned={ctrl.feedback.scrollToPinnedTopic}
         manual={ctrl.manual}
         rowCtx={ctrl.rowCtx}
-        archiveToast={archiveToast}
-        onUndoArchive={props.onUndoArchive}
       />
       {newTopicButtonPosition === "bottom" && (
         <div className="sb-footer">
@@ -667,7 +662,6 @@ export function Sidebar(props: SidebarProps) {
         agents={agents}
         manualContext={ctrl.manual.context}
         ctxMenu={ctrl.ctxMenu}
-        ctxToast={ctrl.feedback.ctxToast}
         activeTopicId={props.activeTopicId}
         chatViewActive={chatViewActive}
         newTopicActive={newTopicActive}

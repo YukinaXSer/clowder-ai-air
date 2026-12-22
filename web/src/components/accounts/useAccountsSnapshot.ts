@@ -10,6 +10,7 @@ import {
 import { useI18n } from "../../lib/i18n";
 import { mergeAccountReadings } from "../../lib/quotaTrend";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
+import { toast } from "../../lib/toast";
 import {
   platformAdapters,
   resolveRailSelection,
@@ -382,9 +383,6 @@ export function useAccountsSnapshot({
       : { kind: "adapter", id: "" };
     return cachedSnap ? resolveRailSelection(cachedSnap, base, initialAdapter) : base;
   });
-  const [notice, setNotice] = useState("");
-  const [errMsg, setErrMsg] = useState("");
-
   const snapshotRequest = useRef(0);
   const latestSnap = useRef(cachedSnap);
   const pendingProvider = useRef(initialProvider);
@@ -397,8 +395,11 @@ export function useAccountsSnapshot({
   }, []);
 
   const showNotice = useCallback((msg: string) => {
-    setNotice(msg);
-    setErrMsg("");
+    if (msg) toast.success(msg);
+  }, []);
+
+  const setErrMsg = useCallback((msg: string) => {
+    if (msg) toast.error(msg);
   }, []);
 
   const loadAccounts = useAccountsLoader({
@@ -432,7 +433,7 @@ export function useAccountsSnapshot({
 
   return {
     snap, loading, selection, setSelection, adapters, accounts, providers, adapterMap,
-    notice, setNotice, errMsg, setErrMsg, applySnap, showNotice, loadAccounts,
+    setErrMsg, applySnap, showNotice, loadAccounts,
     ...switchAction,
     ...metaActions,
     ...refreshActions,

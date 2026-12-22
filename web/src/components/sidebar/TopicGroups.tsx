@@ -9,6 +9,7 @@ import {
   type Topic,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import { toast as globalToast } from "../../lib/toast";
 import {
   findFolderUnreadSummary,
   type FolderTopicIndicators,
@@ -56,7 +57,7 @@ function applySuggestTaskState(
 }
 
 function useSuggestTasks(
-  setToast: React.Dispatch<React.SetStateAction<TopicGroupToastState | undefined>>,
+  setToast: (next?: TopicGroupToastState) => void,
 ) {
   const [smart, setSmart] = useState<Project>();
   const [tasks, setTasks] = useState<Record<string, SuggestTask>>({});
@@ -111,19 +112,26 @@ function useSuggestTasks(
   return { smart, setSmart, tasks, advance, update, openSmart };
 }
 
-function useTopicGroupPanelState() {
+function useTopicGroupPanelState(L: (zh: string, en: string) => string) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [panel, setPanel] = useState<TopicGroupPanel>();
   const [batch, setBatch] = useState<BatchState>();
-  const [toast, setToast] = useState<TopicGroupToastState>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(undefined), 8000);
-    return () => clearTimeout(timer);
-  }, [toast]);
+  const setToast = useCallback((next?: TopicGroupToastState) => {
+    if (!next) {
+      globalToast.dismiss("topic-groups-toast");
+      return;
+    }
+    const opts = {
+      id: "topic-groups-toast",
+      durationMs: next.undo ? 8000 : next.isError ? 5500 : 2800,
+      action: next.undo ? { label: L("撤销", "Undo"), onClick: next.undo } : undefined,
+    };
+    if (next.isError) globalToast.error(next.text, opts);
+    else globalToast.success(next.text, opts);
+  }, [L]);
 
   const open = useCallback((next?: TopicGroupPanel, restoreFocus = false) => {
     setPanel(next);
@@ -143,7 +151,7 @@ function useTopicGroupPanelState() {
     return () => window.removeEventListener("keydown", cancel);
   }, [panel, open]);
 
-  return { triggerRef, panel, batch, setBatch, toast, setToast, error, setError, busy, setBusy, open };
+  return { triggerRef, panel, batch, setBatch, setToast, error, setError, busy, setBusy, open };
 }
 
 function useTopicGroupSave({
@@ -461,7 +469,7 @@ export function useTopicGroups(
   onMarkTopicsRead?: (topicIds: string[]) => Promise<Topic[] | void> | void,
 ) {
   const { L } = useI18n();
-  const ui = useTopicGroupPanelState();
+  const ui = useTopicGroupPanelState(L);
   const { smart, setSmart, tasks, advance, update, openSmart } = useSuggestTasks(ui.setToast);
 
   const latest = (project: Project) => projects.find((p) => p.id === project.id) ?? project;
@@ -607,7 +615,6 @@ export function useTopicGroups(
           void save(proj, "apply", changes, changes.assignments?.[0]?.groupName)
         }
         popupNode={popupNode}
-        toast={ui.toast}
       />
     ),
   };

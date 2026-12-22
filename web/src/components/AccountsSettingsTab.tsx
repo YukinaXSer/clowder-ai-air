@@ -178,10 +178,7 @@ function AccountsMainWorkspace({
 }: AccountsMainWorkspaceProps) {
   const { L } = useI18n();
   const providerTargets = state.snap?.providerTargets ?? [];
-  const clearBanner = () => {
-    state.setNotice("");
-    state.setErrMsg("");
-  };
+  const noopClear = () => {};
 
   if (state.loading) {
     return <div className="acct-empty">{L("正在读取本机账号...", "Loading local accounts...")}</div>;
@@ -193,9 +190,7 @@ function AccountsMainWorkspace({
         provider={vm.currentProvider}
         targets={providerTargets}
         agents={agents}
-        notice={state.notice}
-        errMsg={state.errMsg}
-        onClearNotice={clearBanner}
+        onClearNotice={noopClear}
         onNotice={state.showNotice}
         onError={state.setErrMsg}
         onSnapshot={state.applySnap}
@@ -230,14 +225,11 @@ function AccountsMainWorkspace({
       agents={agents}
       initialFocusAccountId={initialProvider?.kind === "account" ? initialProvider.id : undefined}
       switchTick={state.switchTick}
-      notice={state.notice}
-      errMsg={state.errMsg}
       busySwitchId={state.busySwitchId}
       busyRefreshAll={state.busyRefreshAll}
       busyRefreshIds={state.busyRefreshIds}
       busyRediscover={state.busyRediscover}
       busyImport={state.busyImport}
-      onClearBanner={clearBanner}
       onOpenAdd={(adapterId, mode, alias) =>
         openAddModal(adapterId, mode, alias ?? "", "account", null, true)
       }
@@ -259,7 +251,7 @@ function useAccountsRailHandlers(
   vm: ReturnType<typeof useAccountsViewModel>,
   setAddModal: React.Dispatch<React.SetStateAction<AddModalRequest | null>>,
 ) {
-  const { selection, setSelection, setNotice, setErrMsg } = state;
+  const { selection, setSelection } = state;
 
   const openAddModal = useCallback(
     (
@@ -291,19 +283,15 @@ function useAccountsRailHandlers(
   const handleSelectAdapter = useCallback(
     (id: string) => {
       setSelection({ kind: "adapter", id });
-      setNotice("");
-      setErrMsg("");
     },
-    [setSelection, setNotice, setErrMsg],
+    [setSelection],
   );
 
   const handleSelectProvider = useCallback(
     (id: string) => {
       setSelection({ kind: "provider", id });
-      setNotice("");
-      setErrMsg("");
     },
-    [setSelection, setNotice, setErrMsg],
+    [setSelection],
   );
 
   const handleCloseAddModal = useCallback(() => setAddModal(null), [setAddModal]);

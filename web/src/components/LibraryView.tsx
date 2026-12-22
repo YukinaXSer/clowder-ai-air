@@ -6,7 +6,6 @@ import {
   FolderGit2,
   Plug,
   Sparkles,
-  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -18,6 +17,7 @@ import {
   type Project,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { groupTwinTargets } from "./library/LibraryAgentIcons";
 import { InstructionsTab } from "./library/InstructionsTab";
@@ -417,14 +417,17 @@ export function LibraryView({
   const [tab, setTab] = useState<LibraryTab>("instructions");
   const [data, setData] = useState<LibraryViewData | null>(cachedView);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<LibraryNotice | null>(null);
-  const noticeRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (notice?.kind === "err") {
-      noticeRef.current?.scrollIntoView({ block: "nearest" });
-    }
-  }, [notice]);
   const bannerRef = useRef<HTMLElement | null>(null);
+
+  const setNotice = useCallback((next: LibraryNotice | null) => {
+    if (!next) return;
+    const opts = next.action
+      ? { action: { label: next.action.label, onClick: next.action.onClick } }
+      : undefined;
+    if (next.kind === "err") toast.error(next.text, opts);
+    else if (next.kind === "warn") toast.warning(next.text, opts);
+    else toast.success(next.text, opts);
+  }, []);
 
   const {
     visibleProblems,
@@ -464,25 +467,6 @@ export function LibraryView({
 
       <div className="lib-body">
         <div className="lib-inner">
-          {notice && (
-            <div ref={noticeRef} className={`lib-banner is-${notice.kind}`} role={notice.kind === "err" ? "alert" : "status"}>
-              <span>{notice.text}</span>
-              {notice.action && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={notice.action.disabled}
-                  onClick={notice.action.onClick}
-                >
-                  {notice.action.label}
-                </button>
-              )}
-              <button type="button" onClick={() => setNotice(null)} aria-label={L("关闭提示", "Dismiss notice")}>
-                <X size={13} />
-              </button>
-            </div>
-          )}
-
           {data && data.targets.length === 0 && (
             <div className="lib-banner">
               <span>{L("尚未检测到可用的 CLI", "No available CLI detected")}</span>

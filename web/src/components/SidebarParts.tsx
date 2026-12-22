@@ -12,7 +12,6 @@ import type { useSidebarState } from "./sidebar/useSidebarState";
 import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
 import {
   TopicContextMenu,
-  TopicContextToast,
   type TopicContextMenuState,
 } from "../ui/TopicContextMenu";
 import type { useTopicGroups } from "./sidebar/TopicGroups";
@@ -41,31 +40,6 @@ export function SidebarNewTopicAction({
       >
         <Plus size={15} strokeWidth={2} />
         <span>{label}</span>
-      </button>
-    </div>
-  );
-}
-
-export function SidebarArchiveToast({
-  archiveToast,
-  onUndoArchive,
-}: {
-  archiveToast: { topicIds: string[]; label: string } | null;
-  onUndoArchive?: (topicIds: string[]) => void;
-}) {
-  const { L } = useI18n();
-  if (!archiveToast) return null;
-  return (
-    <div className="archive-toast" role="status" aria-live="polite">
-      <span className="archive-toast-text" title={archiveToast.label}>
-        {archiveToast.label}
-      </span>
-      <button
-        type="button"
-        className="archive-toast-undo"
-        onClick={() => onUndoArchive?.(archiveToast.topicIds)}
-      >
-        {L("撤销", "Undo")}
       </button>
     </div>
   );
@@ -315,8 +289,6 @@ export function SidebarTopicListArea({
   onJumpToPinned,
   manual,
   rowCtx,
-  archiveToast,
-  onUndoArchive,
 }: {
   state: SidebarStateResult;
   topicsCount: number;
@@ -333,8 +305,6 @@ export function SidebarTopicListArea({
   onJumpToPinned: (targetTopicId?: string) => void;
   manual: TopicGroupsManual;
   rowCtx: SidebarRowContext;
-  archiveToast: { topicIds: string[]; label: string } | null;
-  onUndoArchive?: (topicIds: string[]) => void;
 }) {
   const { L } = useI18n();
   const hasAnyTopicsInWorkspace =
@@ -383,7 +353,6 @@ export function SidebarTopicListArea({
           )}
         </div>
       )}
-      <SidebarArchiveToast archiveToast={archiveToast} onUndoArchive={onUndoArchive} />
     </div>
   );
 }
@@ -396,7 +365,6 @@ export function SidebarOverlays({
   agents,
   manualContext,
   ctxMenu,
-  ctxToast,
   activeTopicId,
   chatViewActive,
   newTopicActive,
@@ -421,7 +389,6 @@ export function SidebarOverlays({
   agents: Agent[];
   manualContext: (t: Topic, organizeAll: boolean) => void;
   ctxMenu: TopicContextMenuState | null;
-  ctxToast: ComponentProps<typeof TopicContextToast>["toast"];
   activeTopicId: string | null;
   chatViewActive: boolean;
   newTopicActive: boolean;
@@ -490,7 +457,6 @@ export function SidebarOverlays({
         onDeleteTopic={onDeleteTopic}
         onNotify={onNotify}
       />
-      <TopicContextToast toast={ctxToast} />
     </>
   );
 }

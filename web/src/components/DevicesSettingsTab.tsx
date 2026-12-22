@@ -2,6 +2,7 @@ import { Check, ChevronRight, Lock, QrCode } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, subscribeGlobalEvents, type RelayActivePairing, type RelayStatusView } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import {
   DevicesEmptyStage,
   DevicesHostCard,
@@ -61,8 +62,6 @@ function useDevicesRelayState() {
   const { L } = useI18n();
   const [status, setStatus] = useState<RelayStatusView | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
   const [view, setView] = useState<DevicesView>("overview");
   const [relayMode, setRelayMode] = useState<RelayMode>("official");
@@ -75,6 +74,13 @@ function useDevicesRelayState() {
 
   const relayInputRef = useRef<HTMLInputElement>(null);
   const savedTimerRef = useRef<number | null>(null);
+
+  const reportError = useCallback((msg: string) => {
+    if (msg) toast.error(msg);
+  }, []);
+  const reportNotice = useCallback((msg: string) => {
+    if (msg) toast.success(msg);
+  }, []);
 
   const applyStatus = useCallback((st: RelayStatusView, syncInputs: boolean) => {
     setStatus(st);
@@ -90,10 +96,9 @@ function useDevicesRelayState() {
     try {
       const st = await api.getRelayStatus();
       applyStatus(st, syncInputs);
-      setError("");
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { reportError(e instanceof Error ? e.message : String(e)); }
     finally { setLoading(false); }
-  }, [applyStatus]);
+  }, [applyStatus, reportError]);
 
   useEffect(() => {
     void load(true);
@@ -101,11 +106,11 @@ function useDevicesRelayState() {
       onRelayStatusUpdated: (st) => { setStatus(st); setEnabled(Boolean(st.enabled)); },
       onRelayClientPaired: (client) => {
         setPairing(null);
-        setNotice(L(`已配对新设备：${client.name || "手机浏览器"}`, `Paired new device: ${client.name || "Mobile browser"}`));
+        reportNotice(L(`已配对新设备：${client.name || "手机浏览器"}`, `Paired new device: ${client.name || "Mobile browser"}`));
         void load(false);
       },
     });
-  }, [L, load]);
+  }, [L, load, reportNotice]);
 
   useEffect(() => () => { if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current); }, []);
   useEffect(() => {
@@ -131,7 +136,7 @@ function useDevicesRelayState() {
   }, []);
 
   return {
-    status, setStatus, loading, error, setError, notice, setNotice, savedFlash,
+    status, setStatus, loading, setError: reportError, setNotice: reportNotice, savedFlash,
     view, setView, relayMode, setRelayMode, customRelayUrl, setCustomRelayUrl,
     tokenInput, setTokenInput, deviceName, setDeviceName, enabled, setEnabled,
     pairing, setPairing, setNowMs, relayInputRef, applyStatus, remainingSec, qrDataUrl,
@@ -291,7 +296,6 @@ function DevicesRelaySubpage({
       />
       <div className="devices-wrap">
         <div className="devices-scroll">
-          {s.error && <div className="devices-alert is-err">{s.error}</div>}
           <DevicesRelayServerCard
             status={s.status} relayMode={s.relayMode} defaultRelayUrl={defaultRelayUrl}
             customRelayUrl={s.customRelayUrl} tokenInput={s.tokenInput} relayInputRef={s.relayInputRef}
@@ -326,8 +330,6 @@ function DevicesOverviewBody({
   return (
     <div className="devices-wrap">
       <div className="devices-scroll">
-        {s.error && <div className="devices-alert is-err">{s.error}</div>}
-        {s.notice && <div className="devices-alert is-ok">{s.notice}</div>}
         {s.status?.enabled && !s.status.connected && s.status.lastError && (
           <div className="devices-alert is-warn">
             <span className="devices-alert-text">{L(`中继连接异常：${s.status.lastError}`, `Relay connection error: ${s.status.lastError}`)}</span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
 import {
   api,
   isCompanionDailyTopic,
@@ -17,6 +17,7 @@ import {
   settleReorderFailure,
   settleReorderSuccess,
 } from "../lib/sidebarView";
+import { toast } from "../lib/toast";
 import { applyManualTopicOrder, compareTopics } from "../lib/topicFilter";
 import { VIEW_CACHE_KEYS, deleteCached } from "../lib/viewCache";
 import { workQuote } from "../lib/works";
@@ -113,8 +114,6 @@ interface TopicLifecycleActionsParams {
   removeTopicApprovals?: (topicId: string) => void;
   openTopicById: (id: string) => void;
   removeTopicWorkbenchState: (topicId: string) => void;
-  showArchiveToast: (topicIds: string[], label: string) => void;
-  setArchiveToast: React.Dispatch<React.SetStateAction<{ topicIds: string[]; label: string } | null>>;
 }
 
 function formatArchiveToastLabel(title: string, extraCount: number): string {
@@ -136,38 +135,52 @@ function useTopicLifecycleActions(params: TopicLifecycleActionsParams) {
   const {
     activeTopicId, topics, setTopics, setExternalTopic, setActiveTopicId,
     updateKnownTopic, refreshTopics, removeTopicApprovals, openTopicById, removeTopicWorkbenchState,
-    showArchiveToast, setArchiveToast,
   } = params;
+  const archivedToastIdsRef = useRef<string[]>([]);
+
+  const handleUnarchiveTopicsBatch = async (topicIds: string[], selectFirst = false) => {
+    if (topicIds.length === 0) {
+      archivedToastIdsRef.current = [];
+      toast.dismiss("archive-toast");
+      return;
+    }
+    const restored = await api.unarchiveTopicsBatch(topicIds);
+    for (const tp of restored) updateKnownTopic(tp);
+    archivedToastIdsRef.current = [];
+    toast.dismiss("archive-toast");
+    if (selectFirst && restored.length > 0) openTopicById(restored[0].id);
+    await refreshTopics();
+  };
 
   const handleArchiveTopic = async (topic: Topic) => {
     const res = await api.archiveTopicSubtree(topic.id);
-    const archivedSet = new Set(res.archivedIds.length > 0 ? res.archivedIds : [topic.id]);
+    const archivedIds = res.archivedIds.length > 0 ? res.archivedIds : [topic.id];
+    const archivedSet = new Set(archivedIds);
     const remaining = topics.filter((t) => !archivedSet.has(t.id));
     if (activeTopicId && archivedSet.has(activeTopicId)) {
       setExternalTopic(null);
       setActiveTopicId(remaining[0]?.id ?? null);
     }
-    showArchiveToast(Array.from(archivedSet), formatArchiveToastLabel(topic.title, Math.max(0, archivedSet.size - 1)));
+    archivedToastIdsRef.current = archivedIds;
+    toast.info(formatArchiveToastLabel(topic.title, Math.max(0, archivedSet.size - 1)), {
+      id: "archive-toast",
+      durationMs: 5500,
+      action: {
+        label: tr("撤销", "Undo"),
+        onClick: () => void handleUnarchiveTopicsBatch(archivedIds, true),
+      },
+    });
     await refreshTopics();
   };
 
   const handleUnarchiveTopic = async (topicId: string, selectAfter = false) => {
     const restored = await api.updateTopic(topicId, { archived: false });
     updateKnownTopic(restored);
-    setArchiveToast((prev) => (prev?.topicIds.includes(topicId) ? null : prev));
-    if (selectAfter) openTopicById(restored.id);
-    await refreshTopics();
-  };
-
-  const handleUnarchiveTopicsBatch = async (topicIds: string[], selectFirst = false) => {
-    if (topicIds.length === 0) {
-      setArchiveToast(null);
-      return;
+    if (archivedToastIdsRef.current.includes(topicId)) {
+      archivedToastIdsRef.current = [];
+      toast.dismiss("archive-toast");
     }
-    const restored = await api.unarchiveTopicsBatch(topicIds);
-    for (const tp of restored) updateKnownTopic(tp);
-    setArchiveToast(null);
-    if (selectFirst && restored.length > 0) openTopicById(restored[0].id);
+    if (selectAfter) openTopicById(restored.id);
     await refreshTopics();
   };
 
@@ -196,7 +209,10 @@ function useTopicLifecycleActions(params: TopicLifecycleActionsParams) {
     purgeDeletedTopicLocalCaches(topicId);
     removeTopicWorkbenchState(topicId);
     removeTopicApprovals?.(topicId);
-    setArchiveToast((prev) => (prev?.topicIds.includes(topicId) ? null : prev));
+    if (archivedToastIdsRef.current.includes(topicId)) {
+      archivedToastIdsRef.current = [];
+      toast.dismiss("archive-toast");
+    }
     setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
     setTopics((prev) => {
       const next = prev.filter((t) => t.id !== topicId);
@@ -281,24 +297,7 @@ export function useTopicActions(options: UseTopicActionsOptions) {
     setTopics, setExternalTopic, setActiveTopicId, updateKnownTopic,
     refreshTopics, refreshProjects, removeTopicApprovals, openTopicById, removeTopicWorkbenchState,
   } = options;
-  const [archiveToast, setArchiveToast] = useState<{ topicIds: string[]; label: string } | null>(null);
-  const archiveToastTimerRef = useRef<number | null>(null);
   const reorderTrackerRef = useRef(createReorderRollbackTracker());
-
-  const showArchiveToast = useCallback((topicIds: string[], label: string) => {
-    if (archiveToastTimerRef.current !== null) window.clearTimeout(archiveToastTimerRef.current);
-    setArchiveToast({ topicIds, label });
-    archiveToastTimerRef.current = window.setTimeout(() => {
-      setArchiveToast(null);
-      archiveToastTimerRef.current = null;
-    }, 5500);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (archiveToastTimerRef.current !== null) window.clearTimeout(archiveToastTimerRef.current);
-    };
-  }, []);
 
   const handleReorderTopics = useCallback(
     async (reorderedMainIds: string[]): Promise<boolean> => {
@@ -335,11 +334,9 @@ export function useTopicActions(options: UseTopicActionsOptions) {
   const lifecycleActions = useTopicLifecycleActions({
     activeTopicId, topics, setTopics, setExternalTopic, setActiveTopicId,
     updateKnownTopic, refreshTopics, removeTopicApprovals, openTopicById, removeTopicWorkbenchState,
-    showArchiveToast, setArchiveToast,
   });
 
   return {
-    archiveToast,
     handleReorderTopics,
     ...feedbackAndQuote,
     ...projectActions,
