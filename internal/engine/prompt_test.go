@@ -261,7 +261,7 @@ func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
 }
 
 func TestBuildSystemPromptFeedbackTargetOverride(t *testing.T) {
-	t.Parallel()
+	// Mutates process-wide feedback target override; must not run in parallel with prompt tests.
 	t.Cleanup(func() { SetFeedbackTargetOverride(nil) })
 
 	self := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity"}
