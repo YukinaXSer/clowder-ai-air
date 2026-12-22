@@ -371,7 +371,6 @@ export function TopicGroupsOverlay({
   onNewSmartTopic,
   onApplySmart,
   popupNode,
-  toast,
 }: {
   smart?: Project;
   smartProject?: Project;
@@ -386,9 +385,7 @@ export function TopicGroupsOverlay({
   onNewSmartTopic: (id: string) => void;
   onApplySmart: (project: Project, changes: GroupChanges) => void;
   popupNode: ReactNode;
-  toast?: TopicGroupToastState;
 }) {
-  const { L } = useI18n();
   return (
     <>
       {smart && smartProject && (
@@ -407,19 +404,6 @@ export function TopicGroupsOverlay({
         />
       )}
       {popupNode}
-      {toast && (
-        <div
-          className={`archive-toast${toast.isError ? " is-error" : ""}`}
-          role="status"
-        >
-          {toast.text}
-          {toast.undo && (
-            <button type="button" className="archive-toast-undo" onClick={toast.undo}>
-              {L("撤销", "Undo")}
-            </button>
-          )}
-        </div>
-      )}
     </>
   );
 }

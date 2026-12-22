@@ -1,4 +1,4 @@
-import { Download, Plus, X } from "lucide-react";
+import { Download, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountView, AccountsSnapshot, AdapterAccountCapability, Agent } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -15,14 +15,11 @@ export interface PlatformAccountsWorkspaceProps {
   agents: Agent[];
   initialFocusAccountId?: string;
   switchTick: number;
-  notice: string;
-  errMsg: string;
   busySwitchId: string;
   busyRefreshAll: boolean;
   busyRefreshIds: Set<string>;
   busyRediscover: boolean;
   busyImport: boolean;
-  onClearBanner: () => void;
   onOpenAdd: (adapterId: string, mode?: AddTabMode, alias?: string) => void;
   onToggleAutoSwitch: (adapter: string) => void;
   onRediscoverLive: (adapter: string) => void;
@@ -132,16 +129,13 @@ function PlatformAccountsHeader({
 }
 
 function PlatformAccountsEmpty({
-  cap, snap, notice, errMsg, busyRediscover, busyImport,
-  onClearBanner, onRediscoverLive, onOpenAdd, onImportMagpie,
+  cap, snap, busyRediscover, busyImport,
+  onRediscoverLive, onOpenAdd, onImportMagpie,
 }: {
   cap: AdapterAccountCapability;
   snap: AccountsSnapshot | null;
-  notice: string;
-  errMsg: string;
   busyRediscover: boolean;
   busyImport: boolean;
-  onClearBanner: () => void;
   onRediscoverLive: () => void;
   onOpenAdd: () => void;
   onImportMagpie: () => void;
@@ -150,14 +144,6 @@ function PlatformAccountsEmpty({
   const hasDismissed = (snap?.dismissedLive?.[cap.id] ?? 0) > 0;
   return (
     <div className="acct-empty">
-      {(notice || errMsg) && (
-        <div className={`acct-banner${errMsg ? " is-err" : " is-ok"}`} style={{ alignSelf: "stretch", marginBottom: 12 }}>
-          <span>{errMsg || notice}</span>
-          <button type="button" className="acct-banner-x" onClick={onClearBanner}>
-            <X size={12} />
-          </button>
-        </div>
-      )}
       <div className="acct-empty-ico">
         <HarnessGlyph adapter={cap.id} size={22} />
       </div>
@@ -200,18 +186,16 @@ function PlatformAccountsEmpty({
 }
 
 function PlatformAccountsListBody({
-  snap, cap, platformAccounts, boundAgentsByAccount, notice, errMsg,
+  snap, cap, platformAccounts, boundAgentsByAccount,
   busySwitchId, busyRefreshAll, busyRefreshIds, busyRediscover,
   canFold, isOpen, managedAccId,
-  onClearBanner, onRediscoverLive, onToggleFold, onToggleManage, onCloseManage,
+  onRediscoverLive, onToggleFold, onToggleManage, onCloseManage,
   onSwitch, onRefreshOne, onOpenAdd, onOpenTrend, onCommitAlias, onToggleInPool, onDelete,
 }: {
   snap: AccountsSnapshot | null;
   cap: AdapterAccountCapability;
   platformAccounts: AccountView[];
   boundAgentsByAccount: Map<string, Agent[]>;
-  notice: string;
-  errMsg: string;
   busySwitchId: string;
   busyRefreshAll: boolean;
   busyRefreshIds: Set<string>;
@@ -219,7 +203,6 @@ function PlatformAccountsListBody({
   canFold: (a: AccountView) => boolean;
   isOpen: (a: AccountView) => boolean;
   managedAccId: string;
-  onClearBanner: () => void;
   onRediscoverLive: (adapter: string) => void;
   onToggleFold: (id: string, nextOpen: boolean) => void;
   onToggleManage: (id: string) => void;
@@ -235,15 +218,6 @@ function PlatformAccountsListBody({
   const { L } = useI18n();
   return (
     <div className="acct-body">
-      {(notice || errMsg) && (
-        <div className={`acct-banner${errMsg ? " is-err" : " is-ok"}`}>
-          <span>{errMsg || notice}</span>
-          <button type="button" className="acct-banner-x" onClick={onClearBanner}>
-            <X size={12} />
-          </button>
-        </div>
-      )}
-
       {(snap?.dismissedLive?.[cap.id] ?? 0) > 0 && (
         <div className="acct-dismissed-bar">
           <span>
@@ -272,7 +246,6 @@ function PlatformAccountsListBody({
             expanded={managedAccId === acc.id}
             busySwitchId={busySwitchId}
             refreshing={busyRefreshAll || busyRefreshIds.has(acc.id)}
-            errMsg={errMsg}
             onToggleFold={() => onToggleFold(acc.id, !open)}
             onToggleManage={() => onToggleManage(acc.id)}
             onCloseManage={onCloseManage}
@@ -291,9 +264,9 @@ function PlatformAccountsListBody({
 }
 
 export function PlatformAccountsWorkspace({
-  snap, cap, platformAccounts, agents, initialFocusAccountId, switchTick, notice, errMsg,
+  snap, cap, platformAccounts, agents, initialFocusAccountId, switchTick,
   busySwitchId, busyRefreshAll, busyRefreshIds, busyRediscover, busyImport,
-  onClearBanner, onOpenAdd, onToggleAutoSwitch, onRediscoverLive, onImportMagpie,
+  onOpenAdd, onToggleAutoSwitch, onRediscoverLive, onImportMagpie,
   onSwitch, onRefreshOne, onOpenTrend, onCommitAlias, onToggleInPool, onDelete,
 }: PlatformAccountsWorkspaceProps) {
   const [openQuotas, setOpenQuotas] = useState<Record<string, boolean>>({});
@@ -359,19 +332,19 @@ export function PlatformAccountsWorkspace({
 
       {platformAccounts.length === 0 ? (
         <PlatformAccountsEmpty
-          cap={cap} snap={snap} notice={notice} errMsg={errMsg}
+          cap={cap} snap={snap}
           busyRediscover={busyRediscover} busyImport={busyImport}
-          onClearBanner={onClearBanner} onRediscoverLive={() => onRediscoverLive(cap.id)}
+          onRediscoverLive={() => onRediscoverLive(cap.id)}
           onOpenAdd={() => onOpenAdd(cap.id)} onImportMagpie={onImportMagpie}
         />
       ) : (
         <PlatformAccountsListBody
           snap={snap} cap={cap} platformAccounts={platformAccounts}
-          boundAgentsByAccount={boundAgentsByAccount} notice={notice} errMsg={errMsg}
+          boundAgentsByAccount={boundAgentsByAccount}
           busySwitchId={busySwitchId} busyRefreshAll={busyRefreshAll}
           busyRefreshIds={busyRefreshIds} busyRediscover={busyRediscover}
           canFold={canFold} isOpen={isOpen} managedAccId={managedAccId}
-          onClearBanner={onClearBanner} onRediscoverLive={onRediscoverLive}
+          onRediscoverLive={onRediscoverLive}
           onToggleFold={(id, nextOpen) => setOpenQuotas((prev) => ({ ...prev, [id]: nextOpen }))}
           onToggleManage={(id) => setManagedAccId((prev) => (prev === id ? "" : id))}
           onCloseManage={() => setManagedAccId("")}

@@ -203,8 +203,6 @@ function AppSidebarSlot({
         onNewTopicWithProject={(projectId) => nav.startNewTopic(projectId)}
         onDeleteProject={actions.handleDeleteProject}
         onOpenSearch={(q = "") => modals.openSearch(q)}
-        archiveToast={actions.archiveToast}
-        onUndoArchive={(topicIds) => void actions.handleUnarchiveTopicsBatch(topicIds, true)}
       />
 
       <PaneResizer

@@ -4,6 +4,7 @@ import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useR
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import { applyStorageScanEvent, cleanupReason, cleanableStorageCount, isStorageErrorVisible, storageErrorKey, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover } from "../ui/FolderPickerPopover";
@@ -142,7 +143,6 @@ function useStorageActions(
   setError: (err: string) => void,
   store: ReturnType<typeof createCleanupStore>,
 ) {
-  const [toast, setToast] = useState("");
   const [operation, setOperation] = useState<StorageOperation>();
   const [targets, setTargets] = useState<StorageEntry[]>([]);
   const [receipt, setReceipt] = useState<Receipt>();
@@ -183,12 +183,6 @@ function useStorageActions(
     if (target) dialog.current?.showModal();
   }, [target]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const id = setTimeout(() => setToast(""), 3800);
-    return () => clearTimeout(id);
-  }, [toast]);
-
   async function run(fn: () => Promise<unknown>, action: "running" | "cleaning" = "running") {
     setOperation(action);
     setError("");
@@ -228,13 +222,13 @@ function useStorageActions(
         else setPending(undefined);
       } catch (err) {
         const reason = err instanceof ApiError && err.status !== 0 ? cleanupReason(err.code) : "unknown_result";
-        if (reason === "unknown_result") setToast(L("正在确认结果…", "Checking result…"));
+        if (reason === "unknown_result") toast.info(L("正在确认结果…", "Checking result…"), { id: "storage-cleanup-check", durationMs: 3800 });
         record(cleanupReceipt(targets, [{ targetId: target.cleanTargetId, removed: false, reason }]));
         setPending(undefined);
       } finally {
         store.set(undefined);
         await refresh();
-        setToast("");
+        toast.dismiss("storage-cleanup-check");
         submitting.current = false;
       }
     }, "cleaning");
@@ -244,7 +238,7 @@ function useStorageActions(
     if (path) setFailures(prev => { const next = new Map(prev); next.delete(path); return next; });
     setReceipt(prev => !path || prev?.skipped.some(r => r.path === path) ? undefined : prev);
   }
-  return { toast, operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean };
+  return { operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean };
 }
 
 function StorageCleanupDialog({
@@ -278,9 +272,8 @@ function StorageCleanupDialog({
 }
 
 function StorageStatusFeedback({
-  toast, snapshot, hasResults, scanning, busy, progress, L, onCancelScan,
+  snapshot, hasResults, scanning, busy, progress, L, onCancelScan,
 }: {
-  toast: string;
   snapshot: StorageSnapshot | undefined;
   hasResults: boolean;
   scanning: boolean;
@@ -290,7 +283,6 @@ function StorageStatusFeedback({
   onCancelScan: () => void;
 }) {
   return <>
-    {toast && <div className="storage-toast" role="status">{toast}</div>}
     {snapshot?.error && !hasResults && <div role="alert">{L("操作失败", "Operation failed")} · {snapshot.error}</div>}
     {snapshot?.status === "canceled" && !hasResults && <small>{L("已取消扫描", "Scan canceled")}</small>}
     {scanning && snapshot && !hasResults && <div className="storage-line" role="status">
@@ -528,7 +520,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
   const [dismissedError, setDismissedError] = useState("");
   const [picking, setPicking] = useState(false);
   const { snapshot: latest, progress, refresh, store } = useStorageSnapshot(setError);
-  const { toast, operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean } =
+  const { operation, targets, setTargets, receipt, dialog, pending, successes, failures, dismiss, run, scan, clean } =
     useStorageActions(L, latest, refresh, setError, store);
   const snapshot = pending ?? latest;
   const cleaning = useSyncExternalStore(store.subscribe, store.busy);
@@ -590,7 +582,7 @@ export function StorageSettingsTab({ hasProjects, agents, onRegisterProject, onC
     <div className="settings-body storage-body">
       <CleanupBar receipt={receipt} busy={busy || scanning} onLocate={locate} />
       <StorageStatusFeedback
-        toast={toast} snapshot={snapshot} hasResults={hasSummary} scanning={scanning} busy={busy} progress={progress} L={L}
+        snapshot={snapshot} hasResults={hasSummary} scanning={scanning} busy={busy} progress={progress} L={L}
         onCancelScan={cancelScan}
       />
       {!hasResults ? scanning ? null : <div className="storage-empty">

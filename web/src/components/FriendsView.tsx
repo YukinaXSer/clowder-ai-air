@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Agent, type FriendCard, type FriendsSnapshot, type FriendView } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { toast } from "../lib/toast";
 import { AddFriendModal } from "./friends/AddFriendModal";
 import { FriendCardModal } from "./friends/FriendCardModal";
 import { FriendDetailPane } from "./friends/FriendDetailPane";
@@ -202,15 +203,12 @@ function useFriendsActions({
 export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTopic }: FriendsViewProps) {
   const { L } = useI18n();
   const [selectedId, setSelectedId] = useState<string>(ME_SELECTION);
-  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
 
-  const flashNotice = useCallback((text: string, isError = false) => setNotice({ text, isError }), []);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), notice.isError ? 5000 : 3200);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
+  const flashNotice = useCallback((text: string, isError = false) => {
+    if (isError) toast.error(text);
+    else toast.success(text);
+  }, []);
 
   const actions = useFriendsActions({
     snapshot,
@@ -266,7 +264,6 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
       />
       <section className="friends-detail-pane">
         <div className="friends-detail-inner">
-          {notice && <div className={`friends-notice${notice.isError ? " is-error" : ""}`}><span>{notice.text}</span></div>}
           {selectedId === ME_SELECTION || !selectedFriend ? (
             <MyProfilePane
               agents={agents}

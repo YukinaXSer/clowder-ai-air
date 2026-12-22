@@ -9,7 +9,6 @@ export interface AccountManageDrawerProps {
   cap: AdapterAccountCapability;
   sourceText: string;
   canFold: boolean;
-  errMsg: string;
   onClose: () => void;
   onCommitAlias: (acc: AccountView, nextAlias: string) => Promise<boolean>;
   onToggleInPool: (acc: AccountView) => Promise<void>;
@@ -144,7 +143,7 @@ function AccountDrawerFields({
 }
 
 export function AccountManageDrawer({
-  acc, cap, sourceText, canFold, errMsg, onClose, onCommitAlias, onToggleInPool, onDelete,
+  acc, cap, sourceText, canFold, onClose, onCommitAlias, onToggleInPool, onDelete,
 }: AccountManageDrawerProps) {
   const { L } = useI18n();
   const drawerRef = useRef<HTMLDialogElement>(null);
@@ -205,7 +204,6 @@ export function AccountManageDrawer({
             <X size={16} />
           </button>
         </div>
-        {errMsg && <div role="alert" className="acct-quota-hint is-err">{errMsg}</div>}
         <AccountDrawerFields
           acc={acc}
           cap={cap}

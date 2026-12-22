@@ -19,6 +19,7 @@ import {
   type HostOSKind,
 } from "../lib/fileRef";
 import { tr, useI18n } from "../lib/i18n";
+import { toast as globalToast } from "../lib/toast";
 import { openExternalLink, openTarget } from "../lib/openRouter";
 import { FileContextMenuView, LinkContextMenuView } from "./FileContextMenuViews";
 import "./FileContextMenu.css";
@@ -264,25 +265,12 @@ function useFileActionHandlers({
 }
 
 function useFileActionToast() {
-  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-
   const showToast = useCallback((text: string, isError = false) => {
-    setToast({ text, isError });
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, isError ? 3200 : 1800);
+    if (isError) globalToast.error(text);
+    else globalToast.success(text);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
-  return { toast, showToast };
+  return { showToast };
 }
 
 function FileContextMenuPortal({
@@ -358,7 +346,7 @@ export function FileActionProvider({
   const { isEn, resolvedLocale } = useI18n();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const { toast, showToast } = useFileActionToast();
+  const { showToast } = useFileActionToast();
 
   const hostOS = useMemo(
     () => (hostOSProp ? normalizeHostOS(hostOSProp) : detectFallbackHostOS()),
@@ -434,13 +422,6 @@ export function FileActionProvider({
           showToast={showToast}
         />
       )}
-      {toast &&
-        createPortal(
-          <div className={`file-ctx-toast${toast.isError ? " is-error" : ""}`} role="status">
-            {toast.text}
-          </div>,
-          document.body,
-        )}
     </FileActionsContext.Provider>
   );
 }

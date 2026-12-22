@@ -10,7 +10,7 @@ import {
 } from "react";
 import { AppWorkspaceShell } from "./components/app/AppWorkspaceShell";
 import { DesktopTitlebar } from "./components/DesktopTitlebar";
-import { ExternalLinkToast } from "./components/ExternalLinkToast";
+import { GlobalToast } from "./ui/GlobalToast";
 import { GlobalTooltip } from "./ui/GlobalTooltip";
 import { usePluginSlots } from "./ui/PluginViewFrame";
 import { TopicLinkProvider } from "./ui/TopicLinkContext";
@@ -576,7 +576,7 @@ export function App() {
             shellContent
           )}
           <GlobalTooltip />
-          <ExternalLinkToast />
+          <GlobalToast hasDesktopTitlebar={customDesktopTitlebar} />
         </TopicLinkProvider>
       </UIStyleContext.Provider>
     </I18nContext.Provider>

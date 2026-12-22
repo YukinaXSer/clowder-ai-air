@@ -119,16 +119,6 @@
   background: var(--hover);
 }
 
-.devices-alert.is-err {
-  background: var(--danger-tint);
-  color: var(--danger);
-}
-
-.devices-alert.is-ok {
-  background: var(--green-tint);
-  color: var(--green);
-}
-
 .devices-alert.is-warn {
   background: var(--amber-tint);
   color: var(--amber);
