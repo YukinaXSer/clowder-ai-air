@@ -591,10 +591,21 @@ func (s *Server) handleSetTopicEndlessGoal(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {
-		UpToSeq int64 `json:"upToSeq"`
+		UpToSeq *int64 `json:"upToSeq"`
 	}
-	_ = decodeJSON(r, &body)
-	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, body.UpToSeq)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var upToSeq int64
+	if body.UpToSeq != nil {
+		if *body.UpToSeq <= 0 {
+			writeErr(w, http.StatusBadRequest, errors.New("upToSeq must be a positive integer"))
+			return
+		}
+		upToSeq = *body.UpToSeq
+	}
+	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, upToSeq)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -661,7 +672,10 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		AgentID   string `json:"agentId"`
 		KeepQueue bool   `json:"keepQueue"`
 	}
-	_ = decodeJSON(r, &body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if body.KeepQueue {
 		s.engine.CancelRunningKeepQueue(topicID, body.AgentID)
 	} else {

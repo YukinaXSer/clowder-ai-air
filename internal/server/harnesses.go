@@ -357,8 +357,9 @@ func (s *Server) handleStartHarnessLogin(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Method string `json:"method"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	snap, err := s.loginMgr.Start(id, body.Method)
 	if err != nil {

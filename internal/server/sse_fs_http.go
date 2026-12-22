@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -260,8 +261,9 @@ func (s *Server) handleLocalHandover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req HandoverRequest
-	if r.Body != nil {
-		_ = decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	res, err := fn(r.Context(), req)
 	if err != nil {
@@ -285,8 +287,9 @@ func (s *Server) handleLocalDeferRestart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req DeferRestartRequest
-	if r.Body != nil {
-		_ = decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	res, err := fn(r.Context(), req)
 	if err != nil {
@@ -303,8 +306,9 @@ func (s *Server) handleLocalPlannedRestart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req PlannedRestartRequest
-	if r.Body != nil {
-		_ = decodeJSON(r, &req)
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	s.handoverMu.RLock()
 	fn := s.plannedRestartFn
@@ -493,9 +497,36 @@ func staticAssetPath(urlPath string) string {
 // --- Helpers ---
 
 func decodeJSON(r *http.Request, dst any) error {
+	if r == nil || r.Body == nil {
+		return io.EOF
+	}
 	defer r.Body.Close()
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
-	return dec.Decode(dst)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("unexpected trailing JSON data")
+		}
+		return err
+	}
+	return nil
+}
+
+// decodeOptionalJSON decodes an optional JSON request body into dst.
+// An absent or empty/whitespace-only body returns nil; malformed JSON,
+// field type mismatches, and trailing tokens return an error.
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r == nil || r.Body == nil {
+		return nil
+	}
+	err := decodeJSON(r, dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

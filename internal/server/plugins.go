@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -216,7 +215,7 @@ func (s *Server) handleCheckPluginUpdates(w http.ResponseWriter, r *http.Request
 	var body struct {
 		ID string `json:"id"`
 	}
-	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -254,7 +253,7 @@ func (s *Server) handleUpdateAllPlugins(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		IDs []string `json:"ids"`
 	}
-	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -341,7 +340,7 @@ func (s *Server) handleTestPluginSettings(w http.ResponseWriter, r *http.Request
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	var req plugins.SaveSettingsRequest
-	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeOptionalJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

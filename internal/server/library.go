@@ -106,7 +106,10 @@ func (s *Server) handleImportMagpieLibrary(w http.ResponseWriter, r *http.Reques
 		DryRun    bool   `json:"dryRun"`
 		Takeover  bool   `json:"takeover"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	res, err := s.libMgr().ImportFromMagpie(body.SourceDir, body.DryRun, body.Takeover)
 	if err != nil {
 		writeLibError(w, http.StatusBadRequest, err.Error())
@@ -576,7 +579,10 @@ func (s *Server) handleDeleteLibraryProject(w http.ResponseWriter, r *http.Reque
 		var body struct {
 			Dir string `json:"dir"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := decodeOptionalJSON(r, &body); err != nil {
+			writeLibError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		dir = strings.TrimSpace(body.Dir)
 	}
 	if dir == "" {

@@ -69,7 +69,10 @@ func (s *Server) handleWebSearchTest(w http.ResponseWriter, r *http.Request) {
 		Count    int    `json:"count"`
 		SourceID string `json:"sourceId"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	q := strings.TrimSpace(body.Query)
 	if q == "" {
 		q = "Clowder AI"
@@ -122,7 +125,10 @@ func (s *Server) handleWebSearchUninstall(w http.ResponseWriter, r *http.Request
 	var body struct {
 		ResetConfig bool `json:"resetConfig"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	mgr := s.libMgr()
 	var syncRes library.SyncResult

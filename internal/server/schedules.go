@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -357,11 +356,9 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SkipCheck bool `json:"skipCheck"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	outcome, err := s.scheduler.RunNowWithOptions(context.Background(), id, body.SkipCheck)
 	if err != nil {
@@ -404,11 +401,9 @@ func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request)
 		ProjectPaths    *[]string `json:"projectPaths"`
 		Name            *string   `json:"name"`
 	}
-	if r.Body != nil {
-		if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
 	}
 	if body.CheckCmd != nil {
 		target.CheckCmd = strings.TrimSpace(*body.CheckCmd)
