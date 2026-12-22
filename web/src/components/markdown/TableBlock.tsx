@@ -81,6 +81,24 @@ function TableExpandedModal({
   );
 }
 
+const tableShadowListeners = new WeakMap<Element, () => void>();
+let sharedTableObserver: ResizeObserver | null = null;
+
+function getSharedTableObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  if (!sharedTableObserver) {
+    sharedTableObserver = new ResizeObserver((entries) => {
+      const seen = new Set<() => void>();
+      for (const entry of entries) {
+        const fn = tableShadowListeners.get(entry.target);
+        if (fn) seen.add(fn);
+      }
+      for (const fn of seen) fn();
+    });
+  }
+  return sharedTableObserver;
+}
+
 function useTableScrollShadows(
   wrapRef: React.RefObject<HTMLDivElement | null>,
   tableRef: React.RefObject<HTMLTableElement | null>,
@@ -105,11 +123,25 @@ function useTableScrollShadows(
     const wrap = wrapRef.current;
     const tbl = tableRef.current;
     if (!wrap) return;
-    updateScrollState();
-    const ro = new ResizeObserver(updateScrollState);
+    const ro = getSharedTableObserver();
+    if (!ro) {
+      updateScrollState();
+      return;
+    }
+    tableShadowListeners.set(wrap, updateScrollState);
     ro.observe(wrap);
-    if (tbl) ro.observe(tbl);
-    return () => ro.disconnect();
+    if (tbl) {
+      tableShadowListeners.set(tbl, updateScrollState);
+      ro.observe(tbl);
+    }
+    return () => {
+      ro.unobserve(wrap);
+      tableShadowListeners.delete(wrap);
+      if (tbl) {
+        ro.unobserve(tbl);
+        tableShadowListeners.delete(tbl);
+      }
+    };
   }, [wrapRef, tableRef, updateScrollState, children]);
 
   return { scrollState, updateScrollState };

@@ -352,6 +352,7 @@ func TestListMessagesStepsSummaryAndDetailContract(t *testing.T) {
 	bigInput := `{"CommandLine":"` + strings.Repeat("echo hello; ", 800) + `"}`
 	bigOutput := strings.Repeat("stdout line\n", 1200)
 	bigThinking := strings.Repeat("deep reasoning thought ", 80)
+	bigToolName := "set -e\n" + strings.Repeat("echo script_line\n", 120)
 	exitZero := 0
 	ts := time.Now().UTC().Truncate(time.Second)
 
@@ -377,6 +378,7 @@ func TestListMessagesStepsSummaryAndDetailContract(t *testing.T) {
 				Images:     []store.ToolImage{{URL: "/api/v1/topics/" + tp.ID + "/attachments/timg_abc", Name: "shot.png"}},
 				Timestamp:  ts.Add(time.Second),
 			},
+			{ID: "t-2", Type: "tool_use", ToolName: bigToolName, Status: "ok", Timestamp: ts.Add(1500 * time.Millisecond)},
 			{ID: "st-1", Type: "steer", ToolName: "steer", Input: "用户", Output: "改下方案", RefMessageID: "ref-1", TextOffset: 5, Timestamp: ts.Add(2 * time.Second)},
 		},
 	})
@@ -427,8 +429,8 @@ func TestListMessagesStepsSummaryAndDetailContract(t *testing.T) {
 	if !gotDone.ToolEventsSlimmed {
 		t.Fatalf("expected done message to set toolEventsSlimmed=true")
 	}
-	if len(gotDone.ToolEvents) != 4 {
-		t.Fatalf("expected 4 tool events preserved, got %d", len(gotDone.ToolEvents))
+	if len(gotDone.ToolEvents) != 5 {
+		t.Fatalf("expected 5 tool events preserved, got %d", len(gotDone.ToolEvents))
 	}
 	if gotDone.ToolEvents[0].Output != "…" || gotDone.ToolEvents[0].DurationMS != 420 {
 		t.Fatalf("expected thinking event slimmed to ellipsis with duration preserved, got %+v", gotDone.ToolEvents[0])
@@ -439,8 +441,11 @@ func TestListMessagesStepsSummaryAndDetailContract(t *testing.T) {
 	if gotDone.ToolEvents[2].Output != "" || len(gotDone.ToolEvents[2].Images) != 1 || gotDone.ToolEvents[2].DurationMS != 1250 {
 		t.Fatalf("expected tool_result output stripped while keeping images & duration, got %+v", gotDone.ToolEvents[2])
 	}
-	if gotDone.ToolEvents[3].Type != "steer" || gotDone.ToolEvents[3].Input != "用户" || gotDone.ToolEvents[3].Output != "改下方案" || gotDone.ToolEvents[3].RefMessageID != "ref-1" {
-		t.Fatalf("expected steer event kept intact, got %+v", gotDone.ToolEvents[3])
+	if len(gotDone.ToolEvents[3].ToolName) > 80 {
+		t.Fatalf("expected oversized toolName truncated in summary, got len=%d", len(gotDone.ToolEvents[3].ToolName))
+	}
+	if gotDone.ToolEvents[4].Type != "steer" || gotDone.ToolEvents[4].Input != "用户" || gotDone.ToolEvents[4].Output != "改下方案" || gotDone.ToolEvents[4].RefMessageID != "ref-1" {
+		t.Fatalf("expected steer event kept intact, got %+v", gotDone.ToolEvents[4])
 	}
 
 	gotLive := sumResp.Messages[1]
@@ -468,8 +473,8 @@ func TestListMessagesStepsSummaryAndDetailContract(t *testing.T) {
 	if detailResp.MessageID != doneMsg.ID || detailResp.Thinking != bigThinking {
 		t.Fatalf("unexpected detail header/thinking: id=%s thinkingLen=%d", detailResp.MessageID, len(detailResp.Thinking))
 	}
-	if len(detailResp.ToolEvents) != 4 || detailResp.ToolEvents[1].Input != bigInput || detailResp.ToolEvents[2].Output != bigOutput {
-		t.Fatalf("expected full toolEvents payload from detail endpoint, got lens %d/%d", len(detailResp.ToolEvents[1].Input), len(detailResp.ToolEvents[2].Output))
+	if len(detailResp.ToolEvents) != 5 || detailResp.ToolEvents[1].Input != bigInput || detailResp.ToolEvents[2].Output != bigOutput || detailResp.ToolEvents[3].ToolName != bigToolName {
+		t.Fatalf("expected full toolEvents payload from detail endpoint, got lens %d/%d/%d", len(detailResp.ToolEvents[1].Input), len(detailResp.ToolEvents[2].Output), len(detailResp.ToolEvents[3].ToolName))
 	}
 
 	// Cross-topic and unknown message IDs must return 404.

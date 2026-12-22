@@ -323,18 +323,33 @@ function createTopicStreamController(params: {
           ? prev
           : { topicId, agents: msgRes.activeAgents, states: nextStates },
       );
-      if (msgRes.queue) setTopicQueue(msgRes.queue);
+      if (msgRes.queue) {
+        const nextQueue = msgRes.queue;
+        setTopicQueue((prev) =>
+          prev &&
+          prev.topicId === nextQueue.topicId &&
+          prev.revision === nextQueue.revision &&
+          prev.paused === nextQueue.paused &&
+          (prev.pauseReason ?? "") === (nextQueue.pauseReason ?? "") &&
+          prev.items.length === nextQueue.items.length
+            ? prev
+            : nextQueue,
+        );
+      }
       if (latestHasMore || latestItems.some((m) => Boolean(m.approvalId))) {
         void api
           .listApprovals({ topicId })
           .then((res) => {
             if (!isCancelled() && activeTopicIdRef.current === topicId) {
-              setTopicApprovals(res.approvals ?? []);
+              const nextApprovals = res.approvals ?? [];
+              setTopicApprovals((prev) =>
+                prev.length === 0 && nextApprovals.length === 0 ? prev : nextApprovals,
+              );
             }
           })
           .catch(() => {});
       } else {
-        setTopicApprovals([]);
+        setTopicApprovals((prev) => (prev.length === 0 ? prev : []));
       }
       return true;
     } catch {

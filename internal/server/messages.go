@@ -83,6 +83,10 @@ func slimToolEventsRaw(raw json.RawMessage) (json.RawMessage, bool) {
 			if hasNonEmptyJSONString(ev.Input) || hasNonEmptyJSONString(ev.Output) {
 				slimmed = true
 			}
+			if len(ev.ToolName) > 64 {
+				ev.ToolName = truncateRunes(ev.ToolName, 64)
+				slimmed = true
+			}
 			ev.Input = nil
 			ev.Output = nil
 		}
@@ -121,6 +125,10 @@ func slimToolEventsSlice(events []store.ToolEvent) ([]store.ToolEvent, bool) {
 			out[i] = ev
 		default:
 			if ev.Input != "" || ev.Output != "" {
+				slimmed = true
+			}
+			if len(ev.ToolName) > 64 {
+				ev.ToolName = truncateRunes(ev.ToolName, 64)
 				slimmed = true
 			}
 			ev.Input = ""
