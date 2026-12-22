@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { shouldShowDataNav } from "../src/lib/navRail.ts";
+import {
+  buildFriendsNavTitle,
+  shouldShowDataNav,
+  shouldShowFriendsNavDot,
+} from "../src/lib/navRail.ts";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
@@ -80,4 +84,69 @@ test("NavRail gates Shared DB entry with shouldShowDataNav and App forces fresh 
     /onCommonsChanged:\s*\(\)\s*=>\s*\{[\s\S]*?deleteCachedByPrefix\(VIEW_CACHE_KEYS\.commonsRowsPrefix\);[\s\S]*?refreshCommonsCount\(true\);/,
     "App.tsx must bypass in-flight overview cache and clear stale rows cache on commons_changed",
   );
+});
+
+test("Issue #249: Cat Friends nav dot only shows for pending requests, not persistent online presence", () => {
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 0, friendsPendingCount: 0 }), false);
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 1, friendsPendingCount: 0 }), false);
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 5 }), false);
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 2, friendsPendingCount: -1 }), false);
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 2, friendsPendingCount: Number.NaN }), false);
+
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 0, friendsPendingCount: 1 }), true);
+  assert.equal(shouldShowFriendsNavDot({ friendsOnlineCount: 3, friendsPendingCount: 2 }), true);
+
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 3, friendsOnlineCount: 1, friendsPendingCount: 0 }, false),
+    "猫猫好友 · 1/3 在线",
+  );
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 3, friendsOnlineCount: 1, friendsPendingCount: 0 }, true),
+    "Cat Friends · 1/3 online",
+  );
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 3, friendsOnlineCount: 1, friendsPendingCount: 2 }, false),
+    "猫猫好友 · 2 条待同意申请",
+  );
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 3, friendsOnlineCount: 1, friendsPendingCount: 1 }, true),
+    "Cat Friends · 1 pending request",
+  );
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 3, friendsOnlineCount: 1, friendsPendingCount: 2 }, true),
+    "Cat Friends · 2 pending requests",
+  );
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 2, friendsOnlineCount: 0, friendsPendingCount: 0 }, false),
+    "猫猫好友 · 2",
+  );
+  assert.equal(
+    buildFriendsNavTitle({ friendsCount: 0, friendsOnlineCount: 0, friendsPendingCount: 0 }, true),
+    "Cat Friends",
+  );
+
+  const railTsx = fs.readFileSync(path.join(SRC_DIR, "components/NavRail.tsx"), "utf8");
+  const friendsBtnMatch = railTsx.match(
+    /\{props\.onOpenFriends && \(\s*<button[\s\S]*?<\/button>\s*\)\}/,
+  );
+  assert.ok(friendsBtnMatch, "NavRail.tsx must render the Cat Friends button");
+  assert.match(
+    friendsBtnMatch[0],
+    /shouldShowFriendsNavDot\(props\)\s*&&\s*\(\s*<span className="nav-rail-dot is-blue"/,
+    "Cat Friends button must show the blue notification dot only via shouldShowFriendsNavDot",
+  );
+  assert.doesNotMatch(
+    friendsBtnMatch[0],
+    /nav-rail-dot is-green|friendsOnlineCount/,
+    "Cat Friends button must not render a persistent green dot for online friends",
+  );
+
+  // Keep .nav-rail-dot.is-green intact for transient Shared DB dataLivePulse indicator.
+  assert.match(
+    railTsx,
+    /props\.dataLivePulse && <span className="nav-rail-dot is-green"/,
+    "NavRail.tsx must keep the transient green pulse dot for Shared DB writes",
+  );
+  const railCss = fs.readFileSync(path.join(SRC_DIR, "components/NavRail.css"), "utf8");
+  assert.match(railCss, /\.nav-rail-dot\.is-green\s*\{/, "NavRail.css must keep .nav-rail-dot.is-green");
 });
