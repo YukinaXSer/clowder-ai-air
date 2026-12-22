@@ -270,10 +270,25 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 
 	leadID := ""
 	if body.LeadAgentID != nil {
-		leadID = strings.TrimSpace(*body.LeadAgentID)
+		var err error
+		leadID, err = s.validateTopicLeadAgentID(r.Context(), *body.LeadAgentID, "")
+		if err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
 	}
 	if body.EndlessMode && leadID == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("开启无穷模式必须先指定统筹成员"))
+		return
+	}
+	preferredAgentIDs, err := s.validateTopicPreferredAgentIDs(r.Context(), body.PreferredAgentIDs, nil)
+	if err != nil {
+		writeTopicValidationErr(w, err)
+		return
+	}
+	sourceTopicID, sourceMessageID, err := s.validateTopicSourceRefs(r.Context(), body.SourceTopicID, body.SourceMessageID)
+	if err != nil {
+		writeTopicValidationErr(w, err)
 		return
 	}
 	if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, nil); err != nil {
@@ -299,7 +314,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	pinned := false
 	if body.Pinned != nil {
 		pinned = *body.Pinned
-	} else if strings.TrimSpace(body.SourceTopicID) == "" {
+	} else if sourceTopicID == "" {
 		value, err := s.store.GetSetting(r.Context(), settingTopicAutoPin)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -317,9 +332,9 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessGoal:       endlessGoal,
 		EndlessGoalSource: endlessGoalSource,
 		Pinned:            pinned,
-		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
-		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
-		PreferredAgentIDs: body.PreferredAgentIDs,
+		SourceTopicID:     sourceTopicID,
+		SourceMessageID:   sourceMessageID,
+		PreferredAgentIDs: preferredAgentIDs,
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
 	if err != nil {
@@ -380,6 +395,22 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if body.LeadAgentID != nil {
+		leadID, err := s.validateTopicLeadAgentID(r.Context(), *body.LeadAgentID, existing.LeadAgentID)
+		if err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+		body.LeadAgentID = &leadID
+	}
+	if body.PreferredAgentIDs != nil {
+		preferredIDs, err := s.validateTopicPreferredAgentIDs(r.Context(), body.PreferredAgentIDs, existing.PreferredAgentIDs)
+		if err != nil {
+			writeTopicValidationErr(w, err)
+			return
+		}
+		body.PreferredAgentIDs = preferredIDs
 	}
 	if body.AgentEfforts != nil {
 		if err := s.validateTopicAgentEfforts(r.Context(), body.AgentEfforts, existing.AgentEfforts); err != nil {

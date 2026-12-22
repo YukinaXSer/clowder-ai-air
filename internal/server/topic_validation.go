@@ -40,6 +40,87 @@ func validateTopicPatchStatus(raw store.TopicStatus) (store.TopicStatus, error) 
 	return status, nil
 }
 
+func (s *Server) validateTopicLeadAgentID(ctx context.Context, rawLeadID, existingLeadID string) (string, error) {
+	leadID := strings.TrimSpace(rawLeadID)
+	if leadID == "" {
+		return "", nil
+	}
+	if existingLeadID != "" && leadID == strings.TrimSpace(existingLeadID) {
+		// Preserve unchanged pre-existing lead on PATCH (consistent with validateTopicAgentEfforts).
+		return leadID, nil
+	}
+	if _, err := s.store.GetAgent(ctx, leadID); errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("%w: unknown leadAgentId %q", errInvalidTopicInput, leadID)
+	} else if err != nil {
+		return "", err
+	}
+	return leadID, nil
+}
+
+func (s *Server) validateTopicPreferredAgentIDs(ctx context.Context, rawIDs, existingIDs []string) ([]string, error) {
+	if len(rawIDs) == 0 {
+		return []string{}, nil
+	}
+	var existingSet map[string]struct{}
+	if len(existingIDs) > 0 {
+		existingSet = make(map[string]struct{}, len(existingIDs))
+		for _, id := range existingIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				existingSet[trimmed] = struct{}{}
+			}
+		}
+	}
+	out := make([]string, 0, len(rawIDs))
+	seen := make(map[string]struct{}, len(rawIDs))
+	for _, rawID := range rawIDs {
+		agentID := strings.TrimSpace(rawID)
+		if agentID == "" {
+			return nil, fmt.Errorf("%w: preferredAgentIds must not contain empty agent ID", errInvalidTopicInput)
+		}
+		if _, dup := seen[agentID]; dup {
+			continue
+		}
+		seen[agentID] = struct{}{}
+		if _, kept := existingSet[agentID]; !kept {
+			if _, err := s.store.GetAgent(ctx, agentID); errors.Is(err, store.ErrNotFound) {
+				return nil, fmt.Errorf("%w: unknown agent %q in preferredAgentIds", errInvalidTopicInput, agentID)
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, agentID)
+	}
+	return out, nil
+}
+
+func (s *Server) validateTopicSourceRefs(ctx context.Context, rawSourceTopicID, rawSourceMessageID string) (string, string, error) {
+	sourceTopicID := strings.TrimSpace(rawSourceTopicID)
+	sourceMessageID := strings.TrimSpace(rawSourceMessageID)
+	if sourceTopicID != "" {
+		if _, err := s.store.GetTopic(ctx, sourceTopicID); errors.Is(err, store.ErrNotFound) {
+			return "", "", fmt.Errorf("%w: unknown sourceTopicId %q", errInvalidTopicInput, sourceTopicID)
+		} else if err != nil {
+			return "", "", err
+		}
+	}
+	if sourceMessageID != "" {
+		msg, err := s.store.GetMessage(ctx, sourceMessageID)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", "", fmt.Errorf("%w: unknown sourceMessageId %q", errInvalidTopicInput, sourceMessageID)
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if sourceTopicID != "" && msg.TopicID != sourceTopicID {
+			return "", "", fmt.Errorf(
+				"%w: sourceMessageId %q does not belong to sourceTopicId %q",
+				errInvalidTopicInput, sourceMessageID, sourceTopicID,
+			)
+		}
+	}
+	return sourceTopicID, sourceMessageID, nil
+}
+
 func (s *Server) validateTopicAgentEfforts(ctx context.Context, efforts map[string]string, existing map[string]string) error {
 	if len(efforts) == 0 {
 		return nil
