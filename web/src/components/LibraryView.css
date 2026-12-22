@@ -121,6 +121,15 @@
   color: var(--ink);
 }
 
+.lib-banner > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.lib-banner > button {
+  flex-shrink: 0;
+}
+
 .lib-banner.is-stack,
 .lib-banner.is-stack .lib-mono {
   min-width: 0;
@@ -1125,6 +1134,14 @@
 
 .lib-import-card {
   overflow: visible;
+}
+
+.lib-import-hint {
+  margin: 0;
+  padding: 0 12px 10px;
+  font-size: 0.82143rem;
+  line-height: 1.5;
+  color: var(--ink-3);
 }
 
 .lib-import-confirm {

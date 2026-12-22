@@ -1,33 +1,26 @@
 package library
 
 import (
-	"archive/tar"
-	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
-	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
 	skillCopyMarker      = ".clowder-library"
 	legacyMagpieCopyMark = ".magpie-library"
+	skillNameRuleHint    = "must start with an ASCII letter or digit and contain only ASCII letters, digits, '.', '-', or '_' (1-64 chars)"
 )
 
 var (
@@ -38,7 +31,7 @@ var (
 func validateSkillName(name string) error {
 	name = strings.TrimSpace(name)
 	if !skillNameRe.MatchString(name) {
-		return fmt.Errorf("invalid skill name %q", name)
+		return fmt.Errorf("invalid skill name %q: skill names %s", name, skillNameRuleHint)
 	}
 	return nil
 }
@@ -515,286 +508,4 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 		return err
 	}
 	return out.Close()
-}
-
-type stagedSkillCandidate struct {
-	Name        string
-	Description string
-	Source      string
-	Subpath     string
-	SrcDir      string
-}
-
-// prepareSkillImport fetches/scans the source outside m.mu and returns discovered skills.
-func (m *Manager) prepareSkillImport(ctx context.Context, source string) ([]stagedSkillCandidate, func(), error) {
-	source = strings.TrimSpace(source)
-	if source == "" {
-		return nil, nil, errors.New("skill source is required")
-	}
-
-	scanRoot, resolvedSource, cleanup, err := m.resolveSkillImportRoot(ctx, source)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	foundDirs := discoverSkillDirs(scanRoot)
-	if len(foundDirs) == 0 {
-		if cleanup != nil {
-			cleanup()
-		}
-		return nil, nil, fmt.Errorf("no SKILL.md found in %s", source)
-	}
-	sort.Strings(foundDirs)
-
-	var candidates []stagedSkillCandidate
-	for _, dir := range foundDirs {
-		metaName, desc, _ := readSkillMeta(dir)
-		skillName := filepath.Base(dir)
-		if dir == scanRoot && metaName != "" {
-			skillName = metaName
-		}
-		skillName = sanitizeSkillName(skillName)
-		if err := validateSkillName(skillName); err != nil {
-			continue
-		}
-		rel, _ := filepath.Rel(scanRoot, dir)
-		if rel == "." {
-			rel = ""
-		}
-		candidates = append(candidates, stagedSkillCandidate{
-			Name:        skillName,
-			Description: desc,
-			Source:      resolvedSource,
-			Subpath:     rel,
-			SrcDir:      dir,
-		})
-	}
-	if len(candidates) == 0 {
-		if cleanup != nil {
-			cleanup()
-		}
-		return nil, nil, fmt.Errorf("no valid skills could be imported from %s", source)
-	}
-	return candidates, cleanup, nil
-}
-
-func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (scanRoot, resolvedSource string, cleanup func(), err error) {
-	expanded := expandHome(source, m.homeDir)
-	if fi, err := os.Stat(expanded); err == nil && fi.IsDir() {
-		return expanded, expanded, nil, nil
-	}
-	gitURL := normalizeGitSource(source)
-	if gitURL == "" {
-		return "", "", nil, fmt.Errorf("source %q not found locally and not a valid git/GitHub repo", source)
-	}
-	tmpDir, err := os.MkdirTemp("", "clowder-skill-import-*")
-	if err != nil {
-		return "", "", nil, err
-	}
-	if err := fetchSkillRepo(ctx, gitURL, tmpDir); err != nil {
-		_ = procutil.RemoveAll(tmpDir)
-		return "", "", nil, err
-	}
-	return tmpDir, gitURL, func() { _ = procutil.RemoveAll(tmpDir) }, nil
-}
-
-func discoverSkillDirs(scanRoot string) []string {
-	if _, err := os.Stat(filepath.Join(scanRoot, "SKILL.md")); err == nil {
-		return []string{scanRoot}
-	}
-	var foundDirs []string
-	_ = filepath.WalkDir(scanRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "node_modules" || strings.HasPrefix(base, ".") && p != scanRoot {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() == "SKILL.md" {
-			foundDirs = append(foundDirs, filepath.Dir(p))
-		}
-		return nil
-	})
-	return foundDirs
-}
-
-var skillGitHubCodeloadBase = "https://codeload.github.com"
-
-func parseGitHubRepoURL(raw string) (owner, repo string, ok bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u == nil || u.User != nil {
-		return "", "", false
-	}
-	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
-		return "", "", false
-	}
-	if !strings.EqualFold(u.Host, "github.com") {
-		return "", "", false
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) != 2 {
-		return "", "", false
-	}
-	owner = strings.TrimSpace(parts[0])
-	repo = strings.TrimSuffix(strings.TrimSpace(parts[1]), ".git")
-	if owner == "" || repo == "" || strings.Contains(owner, "..") || strings.Contains(repo, "..") {
-		return "", "", false
-	}
-	return owner, repo, true
-}
-
-func fetchSkillRepo(ctx context.Context, gitURL, destDir string) error {
-	if owner, repo, ok := parseGitHubRepoURL(gitURL); ok {
-		httpErr := downloadGitHubTarballForSkill(ctx, owner, repo, destDir)
-		if httpErr == nil {
-			return nil
-		}
-		_ = procutil.RemoveAll(destDir)
-		_ = os.MkdirAll(destDir, 0o755)
-		if _, lookErr := exec.LookPath("git"); lookErr != nil {
-			return fmt.Errorf("download %s: %w (git not installed for fallback)", gitURL, httpErr)
-		}
-		if gitErr := gitCloneSkillRepo(ctx, gitURL, destDir); gitErr != nil {
-			return fmt.Errorf("download %s failed (http: %v; git fallback: %v)", gitURL, httpErr, gitErr)
-		}
-		return nil
-	}
-	return gitCloneSkillRepo(ctx, gitURL, destDir)
-}
-
-func newSkillGitCloneCmd(ctx context.Context, gitURL, destDir string) *exec.Cmd {
-	cmd := procutil.CommandContextTree(ctx, "git", procutil.NonInteractiveGitArgs("clone", "--depth", "1", gitURL, destDir)...)
-	env := os.Environ()
-	if strings.HasPrefix(strings.ToLower(gitURL), "http://") || strings.HasPrefix(strings.ToLower(gitURL), "https://") {
-		env = netproxy.ApplyProxyEnv(env, gitURL)
-	}
-	cmd.Env = procutil.WithNonInteractiveGitEnv(env)
-	return cmd
-}
-
-func gitCloneSkillRepo(ctx context.Context, gitURL, destDir string) error {
-	cloneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := newSkillGitCloneCmd(cloneCtx, gitURL, destDir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git clone %s: %v (%s)", gitURL, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func downloadGitHubTarballForSkill(ctx context.Context, owner, repo, destDir string) error {
-	tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	tarURL := strings.TrimRight(skillGitHubCodeloadBase, "/") + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/tar.gz/HEAD"
-	client := netproxy.NewHTTPClient(60 * time.Second)
-	req, err := http.NewRequestWithContext(tctx, http.MethodGet, tarURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	gr, err := gzip.NewReader(io.LimitReader(resp.Body, 64*1024*1024))
-	if err != nil {
-		return err
-	}
-	defer gr.Close()
-	absDest, err := filepath.Abs(destDir)
-	if err != nil {
-		return err
-	}
-	tr := tar.NewReader(gr)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(absDest, filepath.FromSlash(hdr.Name))
-		if !procutil.HasPathPrefix(target, absDest) {
-			return fmt.Errorf("tar path escapes destination: %s", hdr.Name)
-		}
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o755|0o644)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.Copy(out, io.LimitReader(tr, 32*1024*1024))
-			closeErr := out.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-		}
-	}
-	entries, err := os.ReadDir(absDest)
-	if err == nil && len(entries) == 1 && entries[0].IsDir() {
-		inner := filepath.Join(absDest, entries[0].Name())
-		tmpInner := filepath.Join(absDest, fmt.Sprintf(".clowder-unwrap-%d", time.Now().UnixNano()))
-		if procutil.RenameWithRetry(inner, tmpInner) == nil {
-			inner = tmpInner
-		}
-		subEntries, _ := os.ReadDir(inner)
-		for _, se := range subEntries {
-			_ = procutil.RenameWithRetry(filepath.Join(inner, se.Name()), filepath.Join(absDest, se.Name()))
-		}
-		_ = procutil.RemoveAll(inner)
-	}
-	return nil
-}
-
-func normalizeGitSource(s string) string {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "git@") || strings.HasPrefix(s, "ssh://") {
-		return s
-	}
-	if strings.HasPrefix(s, "github:") {
-		s = strings.TrimPrefix(s, "github:")
-	}
-	// owner/repo shorthand
-	if regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(s) {
-		return "https://github.com/" + s + ".git"
-	}
-	return ""
-}
-
-func sanitizeSkillName(s string) string {
-	s = strings.TrimSpace(strings.ToLower(s))
-	s = regexp.MustCompile(`[^a-z0-9._-]+`).ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-.")
-	if len(s) > 64 {
-		s = s[:64]
-	}
-	return s
-}
-
-func expandHome(p, homeDir string) string {
-	if p == "~" {
-		return homeDir
-	}
-	if strings.HasPrefix(p, "~/") {
-		return filepath.Join(homeDir, p[2:])
-	}
-	return p
 }

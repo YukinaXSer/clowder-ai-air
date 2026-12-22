@@ -77,6 +77,13 @@ export function SkillImportPanel({
         )}
       </div>
 
+      <p className="lib-import-hint">
+        {L(
+          "技能名称须以英文字母或数字开头，仅允许 ASCII 字母、数字、.、-、_（1–64 字符）。",
+          "Skill names must start with an ASCII letter or digit and use only ASCII letters, digits, ., -, or _ (1–64 chars).",
+        )}
+      </p>
+
       {pendingReplace && (
         <div className="lib-banner is-warn is-stack lib-import-confirm">
           <b>

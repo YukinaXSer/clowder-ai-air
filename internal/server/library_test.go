@@ -382,3 +382,126 @@ func TestLibraryMCPValidationHTTP(t *testing.T) {
 		t.Fatalf("expected valid sse MCP to succeed, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestLibrarySkillImportInvalidNameHTTP(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	postImport := func(source string) (int, string) {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(map[string]any{
+			"source":    source,
+			"agents":    []string{},
+			"allAgents": false,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/library/skills/import", &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		var payload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &payload)
+		return rec.Code, payload.Error
+	}
+
+	// 1. Single skill with Chinese SKILL.md name -> 400 with field, original name, and allowed charset.
+	chineseSrc := filepath.Join(t.TempDir(), "ascii-folder")
+	if err := os.MkdirAll(chineseSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(chineseSrc, "SKILL.md"), []byte("---\nname: 中文技能名\ndescription: ascii desc\n---\n# Body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, errMsg := postImport(chineseSrc)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for Chinese SKILL.md name, got %d (%q)", code, errMsg)
+	}
+	for _, want := range []string{`SKILL.md "name"`, `"中文技能名"`, "ASCII letter or digit", "1-64 chars"} {
+		if !strings.Contains(errMsg, want) {
+			t.Errorf("400 error %q missing %q", errMsg, want)
+		}
+	}
+	if strings.Contains(errMsg, "no valid skills could be imported") {
+		t.Errorf("400 error %q should not be generic no valid skills message", errMsg)
+	}
+
+	// 2. Single skill with emoji SKILL.md name -> 400 with field and raw emoji name.
+	emojiSrc := filepath.Join(t.TempDir(), "emoji-folder")
+	if err := os.MkdirAll(emojiSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emojiSrc, "SKILL.md"), []byte("---\nname: 🚀🔥\ndescription: emoji desc\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, errMsg = postImport(emojiSrc)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for emoji SKILL.md name, got %d (%q)", code, errMsg)
+	}
+	for _, want := range []string{`SKILL.md "name"`, `"🚀🔥"`, "ASCII letter or digit"} {
+		if !strings.Contains(errMsg, want) {
+			t.Errorf("400 error %q missing %q", errMsg, want)
+		}
+	}
+
+	// 3. Single skill with symbol-only directory name and no frontmatter name -> 400 mentioning directory name.
+	symSrc := filepath.Join(t.TempDir(), "---")
+	if err := os.MkdirAll(symSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symSrc, "SKILL.md"), []byte("# No frontmatter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, errMsg = postImport(symSrc)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for symbol-only dir name, got %d (%q)", code, errMsg)
+	}
+	for _, want := range []string{"directory name", `"---"`, "ASCII letter or digit"} {
+		if !strings.Contains(errMsg, want) {
+			t.Errorf("400 error %q missing %q", errMsg, want)
+		}
+	}
+
+	// 4. Multi-skill directory where all subdirs are invalid -> 400 listing rejected names and rules.
+	batchSrc := filepath.Join(t.TempDir(), "batch-invalid")
+	for _, sub := range []string{"中文技能", "🎯"} {
+		dir := filepath.Join(batchSrc, sub)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# Body\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, errMsg = postImport(batchSrc)
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for all-invalid multi-skill dir, got %d (%q)", code, errMsg)
+	}
+	for _, want := range []string{"directory name", `"中文技能"`, `"🎯"`, "ASCII letter or digit", "1-64 chars"} {
+		if !strings.Contains(errMsg, want) {
+			t.Errorf("400 error %q missing %q", errMsg, want)
+		}
+	}
+
+	// 5. Control: changing only SKILL.md name to valid ASCII imports cleanly (201).
+	if err := os.WriteFile(filepath.Join(chineseSrc, "SKILL.md"), []byte("---\nname: ascii-name\ndescription: 中文描述 🚀\n---\n# Body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, errMsg = postImport(chineseSrc)
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid ASCII name, got %d (%q)", code, errMsg)
+	}
+}
