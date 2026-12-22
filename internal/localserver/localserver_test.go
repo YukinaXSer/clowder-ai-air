@@ -1,16 +1,20 @@
 package localserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -291,5 +295,75 @@ func TestPlannedRestartEndpointAndStartupQueueResumeVsCrashPause(t *testing.T) {
 	}
 	if !qs3.Paused || len(qs3.Items) != 1 {
 		t.Fatalf("expected leftover queue to be paused with 1 item after unplanned restart, got %+v", qs3)
+	}
+}
+
+func TestLocalServerRejectsFriendsLANPortMatchingMainHTTPPort(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+	// Pre-seed lanPort=0 so this test never contends on default port 18991.
+	seedFriends, err := json.Marshal(friends.FileState{
+		Profile: friends.ProfileConfig{
+			DisplayName: "TestLocalServer",
+			LANEnabled:  true,
+			LANPort:     0,
+		},
+		Friends: []friends.Friend{},
+	})
+	if err != nil {
+		t.Fatalf("marshal seed friends: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "friends.json"), seedFriends, 0o600); err != nil {
+		t.Fatalf("write seed friends: %v", err)
+	}
+
+	inst, err := Start(ctx, Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.50",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = inst.Close(ctx) }()
+
+	_, portStr, err := net.SplitHostPort(inst.Addr())
+	if err != nil {
+		t.Fatalf("split addr %q: %v", inst.Addr(), err)
+	}
+	mainPort, err := strconv.Atoi(portStr)
+	if err != nil || mainPort <= 0 {
+		t.Fatalf("parse main port %q: %v", portStr, err)
+	}
+
+	payload, _ := json.Marshal(map[string]any{"lanPort": mainPort})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, inst.URL()+"/api/v1/friends/profile", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PATCH friends/profile: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when setting friends lanPort=%d (main HTTP port), got %d", mainPort, resp.StatusCode)
+	}
+
+	getResp, err := http.Get(inst.URL() + "/api/v1/friends")
+	if err != nil {
+		t.Fatalf("GET friends: %v", err)
+	}
+	defer getResp.Body.Close()
+	var snap friends.SnapshotView
+	if err := json.NewDecoder(getResp.Body).Decode(&snap); err != nil {
+		t.Fatalf("decode friends snapshot: %v", err)
+	}
+	if snap.Profile.LANPort == mainPort || snap.EffectivePort == mainPort {
+		t.Fatalf("friends LAN listener must not adopt main HTTP port %d: %+v", mainPort, snap)
 	}
 }

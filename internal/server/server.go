@@ -40,34 +40,36 @@ import (
 var embeddedWeb embed.FS
 
 type Server struct {
-	storage       *storage.Manager
-	store         *store.Store
-	engine        *engine.Engine
-	runners       *runtime.Registry
-	library       *library.Manager
-	mcpRouterMu   sync.Mutex
-	mcpRouter     *mcprouter.Service
-	companion     *companion.Manager
-	accounts      *accounts.Manager
-	plugins       *plugins.Manager
-	browser       *browser.Relay
-	webSearch     *websearch.Service
-	terms         *term.Manager
-	memoryMu      sync.RWMutex
-	memoryPaused  bool
-	memory        *memory.Service
-	memoryDir     string
-	relay         *relay.Manager
-	friends       *friends.Manager
-	browserURL    string
-	browserBin    string
-	quotas        *usage.QuotaService
-	scheduler     *scheduler.Scheduler
-	autoArchiver  *autoArchiveLoop
-	cliUpdateLoop *cliUpdateLoop
-	mux           *http.ServeMux
-	fsWatcher     *fsWatcher
-	version       string
+	storage         *storage.Manager
+	store           *store.Store
+	engine          *engine.Engine
+	runners         *runtime.Registry
+	library         *library.Manager
+	mcpRouterMu     sync.Mutex
+	mcpRouter       *mcprouter.Service
+	companion       *companion.Manager
+	accounts        *accounts.Manager
+	plugins         *plugins.Manager
+	browser         *browser.Relay
+	webSearch       *websearch.Service
+	terms           *term.Manager
+	memoryMu        sync.RWMutex
+	memoryPaused    bool
+	memory          *memory.Service
+	memoryDir       string
+	relay           *relay.Manager
+	friends         *friends.Manager
+	reservedPortsMu sync.RWMutex
+	reservedPorts   []int
+	browserURL      string
+	browserBin      string
+	quotas          *usage.QuotaService
+	scheduler       *scheduler.Scheduler
+	autoArchiver    *autoArchiveLoop
+	cliUpdateLoop   *cliUpdateLoop
+	mux             *http.ServeMux
+	fsWatcher       *fsWatcher
+	version         string
 
 	commonsMu           sync.Mutex
 	suggestMu           sync.Mutex
@@ -259,6 +261,31 @@ func (s *Server) SetVersion(v string) {
 	s.version = strings.TrimSpace(v)
 	if s.updateMgr != nil {
 		s.updateMgr.setVersion(s.version)
+	}
+}
+
+// SetReservedPorts records local TCP ports owned by this server instance
+// (e.g., the main HTTP listener port) and propagates them to subsystems such
+// as the Cat Friends LAN thin listener so they cannot bind conflicting ports.
+func (s *Server) SetReservedPorts(ports ...int) {
+	seen := make(map[int]struct{}, len(ports))
+	clean := make([]int, 0, len(ports))
+	for _, p := range ports {
+		if p <= 0 || p > 65535 {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		clean = append(clean, p)
+	}
+	s.reservedPortsMu.Lock()
+	s.reservedPorts = clean
+	fm := s.friends
+	s.reservedPortsMu.Unlock()
+	if fm != nil {
+		fm.SetReservedPorts(clean...)
 	}
 }
 

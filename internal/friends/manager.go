@@ -3,6 +3,7 @@ package friends
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -20,14 +21,15 @@ type Manager struct {
 	agentsFn  AgentProvider
 	onMessage IncomingHandler
 
-	mu          sync.RWMutex
-	lanSrv      *lanServer
-	lanPort     int
-	lanErr      string
-	lanGen      uint64
-	live        map[string]LivePeerState
-	onUpdatedFn func(SnapshotView)
-	closed      bool
+	mu            sync.RWMutex
+	lanSrv        *lanServer
+	lanPort       int
+	lanErr        string
+	lanGen        uint64
+	reservedPorts map[int]struct{}
+	live          map[string]LivePeerState
+	onUpdatedFn   func(SnapshotView)
+	closed        bool
 
 	dedupMu       sync.Mutex
 	recentReplies map[string]dedupEntry
@@ -66,6 +68,39 @@ func (m *Manager) SetUpdatedObserver(fn func(SnapshotView)) {
 	m.mu.Lock()
 	m.onUpdatedFn = fn
 	m.mu.Unlock()
+}
+
+// SetReservedPorts registers local TCP ports owned by this Clowder instance
+// (such as the main HTTP service port) that the LAN direct listener must never bind.
+func (m *Manager) SetReservedPorts(ports ...int) {
+	m.mu.Lock()
+	next := make(map[int]struct{}, len(ports))
+	for _, p := range ports {
+		if p > 0 && p <= 65535 {
+			next[p] = struct{}{}
+		}
+	}
+	m.reservedPorts = next
+	conflictActive := !m.closed && m.lanSrv != nil && m.isReservedPortLocked(m.lanPort)
+	m.mu.Unlock()
+	if conflictActive {
+		m.reconcileLANListener()
+	}
+}
+
+func (m *Manager) isReservedPortLocked(port int) bool {
+	if port <= 0 || len(m.reservedPorts) == 0 {
+		return false
+	}
+	_, ok := m.reservedPorts[port]
+	return ok
+}
+
+func (m *Manager) isReservedPort(port int) bool {
+	m.mu.RLock()
+	reserved := m.isReservedPortLocked(port)
+	m.mu.RUnlock()
+	return reserved
 }
 
 // Start brings up the isolated LAN packet listener (if enabled) and subscribes peer status on the relay.
@@ -125,9 +160,21 @@ func (m *Manager) reconcileLANListener() {
 	if wantPort < 0 || wantPort > 65535 {
 		wantPort = DefaultLANPort
 	}
-	if wantEnabled && curSrv != nil && (wantPort == 0 || curPort == wantPort) {
-		m.mu.Unlock()
-		return
+	reservedConflict := wantPort > 0 && m.isReservedPortLocked(wantPort)
+	curReserved := curSrv != nil && m.isReservedPortLocked(curPort)
+	if wantEnabled && curSrv != nil && !curReserved {
+		if wantPort == 0 || curPort == wantPort {
+			m.lanErr = ""
+			m.mu.Unlock()
+			return
+		}
+		if reservedConflict {
+			if m.lanErr == "" {
+				m.lanErr = fmt.Sprintf("直连端口 %d 与当前主服务端口冲突，已自动改用端口 %d，请更换端口或设为 0", wantPort, curPort)
+			}
+			m.mu.Unlock()
+			return
+		}
 	}
 	m.lanGen++
 	gen := m.lanGen
@@ -140,6 +187,17 @@ func (m *Manager) reconcileLANListener() {
 		curSrv.Close()
 	}
 	if !wantEnabled {
+		return
+	}
+
+	if reservedConflict {
+		srv, err := startLANServer(0, m.handleLANPacket)
+		if err != nil {
+			m.installLANServer(gen, nil, fmt.Sprintf("直连端口 %d 与当前主服务端口冲突，且自动分配端口失败: %v", wantPort, err))
+			return
+		}
+		warn := fmt.Sprintf("直连端口 %d 与当前主服务端口冲突，已自动改用端口 %d，请更换端口或设为 0", wantPort, srv.port)
+		m.installLANServer(gen, srv, warn)
 		return
 	}
 
@@ -169,9 +227,13 @@ func (m *Manager) retryFixedLANPort(gen uint64, wantPort int) {
 		time.Sleep(lanRebindInterval)
 		m.mu.RLock()
 		stale := m.closed || m.lanGen != gen
+		reserved := m.isReservedPortLocked(wantPort)
 		m.mu.RUnlock()
 		if stale {
 			return
+		}
+		if reserved {
+			break
 		}
 		srv, err := startLANServer(wantPort, m.handleLANPacket)
 		if err == nil {
@@ -184,6 +246,7 @@ func (m *Manager) retryFixedLANPort(gen uint64, wantPort int) {
 
 	m.mu.RLock()
 	stale := m.closed || m.lanGen != gen
+	reserved := m.isReservedPortLocked(wantPort)
 	m.mu.RUnlock()
 	if stale {
 		return
@@ -196,7 +259,13 @@ func (m *Manager) retryFixedLANPort(gen uint64, wantPort int) {
 		}
 		m.installLANServer(gen, nil, errText)
 	} else {
-		m.installLANServer(gen, srv, "")
+		var warn string
+		if reserved {
+			warn = fmt.Sprintf("直连端口 %d 与当前主服务端口冲突，已自动改用端口 %d，请更换端口或设为 0", wantPort, srv.port)
+		} else {
+			warn = fmt.Sprintf("直连端口 %d 已被占用，已自动改用端口 %d", wantPort, srv.port)
+		}
+		m.installLANServer(gen, srv, warn)
 	}
 	m.notifyUpdated()
 }
@@ -213,12 +282,16 @@ func (m *Manager) installLANServer(gen uint64, srv *lanServer, errText string) {
 	if srv != nil {
 		m.lanSrv = srv
 		m.lanPort = srv.port
-		m.lanErr = ""
+		m.lanErr = errText
 		host := srv.host
 		if host == "" {
 			host = "0.0.0.0"
 		}
-		log.Printf("friends: LAN direct thin listener ready on %s:%d", host, srv.port)
+		if errText != "" {
+			log.Printf("friends: LAN direct thin listener ready on %s:%d (%s)", host, srv.port, errText)
+		} else {
+			log.Printf("friends: LAN direct thin listener ready on %s:%d", host, srv.port)
+		}
 	} else {
 		m.lanErr = errText
 		log.Printf("friends: failed to start LAN listener: %s", errText)
@@ -462,6 +535,36 @@ func (m *Manager) BindFriendTopic(deviceID, topicID string) error {
 
 // UpdateProfile updates the local host card, exposed cats, and LAN direct settings.
 func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaultCatID *string, exposedCatIDs *[]string, lanEnabled *bool, lanPort *int, extraLANAddrs *[]string) (SnapshotView, error) {
+	if lanPort != nil {
+		if *lanPort < 0 || *lanPort > 65535 {
+			return SnapshotView{}, errors.New("端口必须在 0–65535 之间")
+		}
+		if *lanPort > 0 && m.isReservedPort(*lanPort) {
+			return SnapshotView{}, fmt.Errorf("直连端口 %d 与当前主服务端口冲突，请更换其他端口（或设为 0 自动分配）", *lanPort)
+		}
+	}
+
+	curProfile := m.store.snapshot().Profile
+	targetEnabled := curProfile.LANEnabled
+	if lanEnabled != nil {
+		targetEnabled = *lanEnabled
+	}
+
+	var preboundSrv *lanServer
+	if lanPort != nil && *lanPort > 0 && targetEnabled {
+		m.mu.RLock()
+		alreadyListening := !m.closed && m.lanSrv != nil && m.lanPort == *lanPort
+		closed := m.closed
+		m.mu.RUnlock()
+		if !closed && !alreadyListening {
+			srv, err := startLANServer(*lanPort, m.handleLANPacket)
+			if err != nil {
+				return SnapshotView{}, fmt.Errorf("直连端口 %d 已被占用，请更换其他端口（或设为 0 自动分配）", *lanPort)
+			}
+			preboundSrv = srv
+		}
+	}
+
 	m.store.mu.Lock()
 	p := m.store.state.Profile
 	if displayName != nil {
@@ -501,10 +604,6 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 		p.LANEnabled = *lanEnabled
 	}
 	if lanPort != nil {
-		if *lanPort < 0 || *lanPort > 65535 {
-			m.store.mu.Unlock()
-			return SnapshotView{}, errors.New("端口必须在 0–65535 之间")
-		}
 		p.LANPort = *lanPort
 	}
 	if extraLANAddrs != nil {
@@ -514,9 +613,43 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 	err := m.store.saveLocked()
 	m.store.mu.Unlock()
 	if err != nil {
+		if preboundSrv != nil {
+			preboundSrv.Close()
+		}
 		return SnapshotView{}, err
 	}
-	m.reconcileLANListener()
+
+	if preboundSrv != nil {
+		latest := m.store.snapshot().Profile
+		if !latest.LANEnabled || latest.LANPort != preboundSrv.port {
+			preboundSrv.Close()
+			m.reconcileLANListener()
+		} else {
+			m.mu.Lock()
+			if m.closed {
+				m.mu.Unlock()
+				preboundSrv.Close()
+			} else {
+				oldSrv := m.lanSrv
+				m.lanGen++
+				m.lanSrv = preboundSrv
+				m.lanPort = preboundSrv.port
+				m.lanErr = ""
+				host := preboundSrv.host
+				if host == "" {
+					host = "0.0.0.0"
+				}
+				log.Printf("friends: LAN direct thin listener ready on %s:%d", host, preboundSrv.port)
+				m.mu.Unlock()
+				if oldSrv != nil {
+					oldSrv.Close()
+				}
+			}
+		}
+	} else {
+		m.reconcileLANListener()
+	}
+
 	snap := m.Snapshot(ctx)
 	m.notifyUpdated()
 	return snap, nil

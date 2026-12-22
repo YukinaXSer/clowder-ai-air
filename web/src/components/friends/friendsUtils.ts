@@ -31,6 +31,22 @@ export function shellQuote(raw: string): string {
   return "'" + raw.replace(/'/g, "'\\''") + "'";
 }
 
+export function parseLanPortDraft(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 65535) return null;
+  return parsed;
+}
+
+export function resolveLanPortRollback(
+  currentDraft: string,
+  attemptedPort: number,
+  fallbackPort: number,
+): string {
+  return parseLanPortDraft(currentDraft) === attemptedPort ? String(fallbackPort) : currentDraft;
+}
+
 export function friendCatToAgent(cat: FriendCat): Agent {
   return {
     id: cat.id || cat.name,

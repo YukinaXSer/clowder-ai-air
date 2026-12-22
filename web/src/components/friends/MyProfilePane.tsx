@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent, api, FriendsSnapshot } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { parseLanPortDraft, resolveLanPortRollback } from "./friendsUtils";
 
 export interface MyProfilePaneProps {
   agents: Agent[];
@@ -13,7 +14,7 @@ export interface MyProfilePaneProps {
   creatingInvite: boolean;
   onOpenInvite: () => void;
   onRefresh: () => void;
-  onSaveProfile: (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string) => Promise<void>;
+  onSaveProfile: (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string) => Promise<boolean>;
   onFlashNotice: (text: string, isError?: boolean) => void;
 }
 
@@ -225,22 +226,31 @@ export function MyProfilePane({
     void onSaveProfile({ exposedCatIds: next }, exists ? L(`已对好友隐藏「${cat?.displayName || agentId}」`, `Hidden ${cat?.displayName || agentId} from friends`) : L(`已开放「${cat?.displayName || agentId}」给好友点名`, `Exposed ${cat?.displayName || agentId} to friends`));
   }, [snapshot, defaultLocalAgent, agents, onSaveProfile, onFlashNotice, L]);
 
-  const handleCommitDisplayName = useCallback(() => {
+  const handleCommitDisplayName = useCallback(async () => {
     const trimmed = displayNameDraft.trim();
     if (trimmed && trimmed !== snapshot?.profile.displayName) {
-      void onSaveProfile({ displayName: trimmed }, L("已更新对外显示名", "Display name updated"));
+      const ok = await onSaveProfile({ displayName: trimmed }, L("已更新对外显示名", "Display name updated"));
+      if (!ok) {
+        const fallbackName = syncedDisplayNameRef.current ?? snapshot?.profile.displayName ?? "";
+        setDisplayNameDraft((cur) => (cur.trim() === trimmed ? fallbackName : cur));
+      }
     }
   }, [displayNameDraft, snapshot, onSaveProfile, L]);
 
-  const handleCommitLanPort = useCallback(() => {
-    const parsed = Number.parseInt(lanPortDraft.trim(), 10);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 65535) {
-      setLanPortDraft(String(snapshot?.profile.lanPort ?? 18991));
+  const handleCommitLanPort = useCallback(async () => {
+    const serverPort = syncedLanPortRef.current ?? snapshot?.profile.lanPort ?? 18991;
+    const parsed = parseLanPortDraft(lanPortDraft);
+    if (parsed === null) {
+      setLanPortDraft(String(serverPort));
       onFlashNotice(L("端口范围需在 0–65535 之间", "Port must be between 0 and 65535"), true);
       return;
     }
     if (parsed !== snapshot?.profile.lanPort) {
-      void onSaveProfile({ lanPort: parsed }, L(`直连端口已更新为 ${parsed}`, `LAN port updated to ${parsed}`));
+      const ok = await onSaveProfile({ lanPort: parsed }, L(`直连端口已更新为 ${parsed}`, `LAN port updated to ${parsed}`));
+      if (!ok) {
+        const rollbackPort = syncedLanPortRef.current ?? snapshot?.profile.lanPort ?? 18991;
+        setLanPortDraft((cur) => resolveLanPortRollback(cur, parsed, rollbackPort));
+      }
     }
   }, [lanPortDraft, snapshot, onSaveProfile, onFlashNotice, L]);
 
@@ -260,7 +270,7 @@ export function MyProfilePane({
       <MyProfileCardSection
         agents={agents} snapshot={snapshot} localExposedAgents={localExposedAgents} defaultLocalAgent={defaultLocalAgent}
         displayNameDraft={displayNameDraft} onDisplayNameDraftChange={setDisplayNameDraft}
-        onCommitDisplayName={handleCommitDisplayName} onSetDefaultCat={handleSetDefaultCat} onToggleExposeCat={handleToggleExposeCat}
+        onCommitDisplayName={() => void handleCommitDisplayName()} onSetDefaultCat={handleSetDefaultCat} onToggleExposeCat={handleToggleExposeCat}
       />
 
       <div className="friends-sec-label">
@@ -269,7 +279,7 @@ export function MyProfilePane({
       </div>
       <MyTransportCardSection
         snapshot={snapshot} lanPortDraft={lanPortDraft} onLanPortDraftChange={setLanPortDraft}
-        onCommitLanPort={handleCommitLanPort} onSaveProfile={onSaveProfile} onRefresh={onRefresh}
+        onCommitLanPort={() => void handleCommitLanPort()} onSaveProfile={onSaveProfile} onRefresh={onRefresh}
       />
     </>
   );

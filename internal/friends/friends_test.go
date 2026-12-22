@@ -2,11 +2,14 @@ package friends
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -465,5 +468,134 @@ func TestStartLANServerUsesLoopbackUnderGoTest(t *testing.T) {
 	tcpAddr, ok := srv.ln.Addr().(*net.TCPAddr)
 	if !ok || !tcpAddr.IP.IsLoopback() {
 		t.Fatalf("expected loopback listener under go test, got %v", srv.ln.Addr())
+	}
+}
+
+func TestFriendsLANPortConflictGuards(t *testing.T) {
+	ctx := context.Background()
+
+	// Helper to reserve an ephemeral loopback port held by another listener.
+	occupyLoopback := func(t *testing.T) (net.Listener, int) {
+		t.Helper()
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen loopback: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln, ln.Addr().(*net.TCPAddr).Port
+	}
+
+	// 1) listenLAN("0.0.0.0", port) must reject a port already bound on 127.0.0.1
+	//    before attempting wildcard bind (prevents Windows/macOS dual-bind overlap).
+	_, occupiedLoopbackPort := occupyLoopback(t)
+	if ln, err := listenLAN("0.0.0.0", occupiedLoopbackPort); err == nil {
+		_ = ln.Close()
+		t.Fatalf("expected listenLAN(0.0.0.0, %d) to fail while 127.0.0.1:%d is occupied", occupiedLoopbackPort, occupiedLoopbackPort)
+	}
+
+	// 2) UpdateProfile rejects reserved main service port and other occupied fixed ports
+	//    without persisting to friends.json or disrupting the existing LAN listener.
+	cfgPath := filepath.Join(t.TempDir(), "friends.json")
+	fm, err := NewManager(cfgPath, nil, nil)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer fm.Close()
+
+	_, mainPort := occupyLoopback(t)
+	fm.SetReservedPorts(mainPort)
+
+	lanOn := true
+	portZero := 0
+	snapInit, err := fm.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil)
+	if err != nil || !snapInit.LANListening || snapInit.EffectivePort <= 0 {
+		t.Fatalf("init LAN on port 0 failed: snap=%+v err=%v", snapInit, err)
+	}
+	initialPort := snapInit.EffectivePort
+
+	// Attempting to set lanPort == mainPort must fail cleanly.
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &mainPort, nil); err == nil || !strings.Contains(err.Error(), "主服务端口冲突") {
+		t.Fatalf("expected reserved main port conflict error, got %v", err)
+	}
+	snapAfterMain := fm.Snapshot(ctx)
+	if snapAfterMain.Profile.LANPort != 0 || !snapAfterMain.LANListening || snapAfterMain.EffectivePort != initialPort {
+		t.Fatalf("expected existing listener and config untouched after reserved port rejection: %+v", snapAfterMain)
+	}
+
+	// Attempting to set lanPort to another occupied loopback port must also fail cleanly.
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &occupiedLoopbackPort, nil); err == nil || !strings.Contains(err.Error(), "已被占用") {
+		t.Fatalf("expected occupied port error, got %v", err)
+	}
+	snapAfterOcc := fm.Snapshot(ctx)
+	if snapAfterOcc.Profile.LANPort != 0 || !snapAfterOcc.LANListening || snapAfterOcc.EffectivePort != initialPort {
+		t.Fatalf("expected existing listener and config untouched after occupied port rejection: %+v", snapAfterOcc)
+	}
+
+	// Out-of-range ports remain rejected.
+	negPort := -1
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &negPort, nil); err == nil {
+		t.Fatalf("expected negative port error")
+	}
+	overPort := 65536
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &overPort, nil); err == nil {
+		t.Fatalf("expected port > 65535 error")
+	}
+
+	// Setting a valid free fixed port succeeds and switches the active listener.
+	freeProbe, freePort := occupyLoopback(t)
+	_ = freeProbe.Close()
+	snapFixed, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &freePort, nil)
+	if err != nil || !snapFixed.LANListening || snapFixed.Profile.LANPort != freePort || snapFixed.EffectivePort != freePort || snapFixed.LANError != "" {
+		t.Fatalf("expected valid fixed port %d to bind cleanly: snap=%+v err=%v", freePort, snapFixed, err)
+	}
+
+	// 3) Pre-existing friends.json whose lanPort collides with the reserved main port:
+	//    reconcileLANListener must never bind mainPort, must fall back to an ephemeral port,
+	//    and must report a clear LANError warning.
+	conflictCfg := filepath.Join(t.TempDir(), "friends.json")
+	rawState, err := json.Marshal(FileState{
+		Profile: ProfileConfig{
+			DisplayName: "ConflictHost",
+			LANEnabled:  true,
+			LANPort:     mainPort,
+		},
+		Friends: []Friend{},
+	})
+	if err != nil {
+		t.Fatalf("marshal conflict state: %v", err)
+	}
+	if err := os.WriteFile(conflictCfg, rawState, 0o600); err != nil {
+		t.Fatalf("write conflict state: %v", err)
+	}
+	fmConflict, err := NewManager(conflictCfg, nil, nil)
+	if err != nil {
+		t.Fatalf("new conflict manager: %v", err)
+	}
+	defer fmConflict.Close()
+	fmConflict.SetReservedPorts(mainPort)
+	fmConflict.Start()
+
+	snapConflict := fmConflict.Snapshot(ctx)
+	if !snapConflict.LANListening || snapConflict.EffectivePort <= 0 || snapConflict.EffectivePort == mainPort {
+		t.Fatalf("expected safe ephemeral fallback port != %d, got %+v", mainPort, snapConflict)
+	}
+	if !strings.Contains(snapConflict.LANError, "主服务端口冲突") {
+		t.Fatalf("expected LANError warning mentioning main port conflict, got %q", snapConflict.LANError)
+	}
+
+	// Unrelated profile edit keeps the safe fallback port without flapping or clearing warning.
+	newName := "RenamedHost"
+	snapRenamed, err := fmConflict.UpdateProfile(ctx, &newName, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("rename host: %v", err)
+	}
+	if snapRenamed.EffectivePort != snapConflict.EffectivePort || snapRenamed.LANError == "" {
+		t.Fatalf("expected fallback listener and warning preserved on rename: %+v", snapRenamed)
+	}
+
+	// Explicitly setting lanPort=0 resolves the conflict and clears LANError.
+	snapResolved, err := fmConflict.UpdateProfile(ctx, nil, nil, nil, nil, &portZero, nil)
+	if err != nil || !snapResolved.LANListening || snapResolved.Profile.LANPort != 0 || snapResolved.LANError != "" {
+		t.Fatalf("expected setting lanPort=0 to clear conflict warning: snap=%+v err=%v", snapResolved, err)
 	}
 }

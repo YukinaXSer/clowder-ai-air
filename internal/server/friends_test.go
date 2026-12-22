@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -227,5 +228,90 @@ func TestFriendsWorkReplyWakesOriginatingCat(t *testing.T) {
 	}
 	if msgs[0].RecipientAgentID != origin.ID || msgs[0].Channel != store.ChannelDM {
 		t.Fatalf("expected reply delivered to origin cat %q on dm channel, got recipient=%q channel=%s", origin.ID, msgs[0].RecipientAgentID, msgs[0].Channel)
+	}
+}
+
+func TestFriendsPatchProfileRejectsReservedAndOccupiedLANPorts(t *testing.T) {
+	t.Parallel()
+	srv, _, _, fm := setupFriendsTestServer(t, "", "政东")
+
+	// Simulate reserved main HTTP port and an unrelated occupied port.
+	mainLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen main: %v", err)
+	}
+	defer mainLn.Close()
+	mainPort := mainLn.Addr().(*net.TCPAddr).Port
+
+	otherLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen other: %v", err)
+	}
+	defer otherLn.Close()
+	otherPort := otherLn.Addr().(*net.TCPAddr).Port
+
+	srv.SetReservedPorts(mainPort)
+
+	patchProfile := func(payload map[string]any) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/profile", bytes.NewReader(body)))
+		return rec
+	}
+
+	// Enable LAN on auto port 0 first.
+	recInit := patchProfile(map[string]any{"lanEnabled": true, "lanPort": 0})
+	if recInit.Code != http.StatusOK {
+		t.Fatalf("init lan profile failed: %d %s", recInit.Code, recInit.Body.String())
+	}
+	var snapInit friends.SnapshotView
+	if err := json.Unmarshal(recInit.Body.Bytes(), &snapInit); err != nil || !snapInit.LANListening || snapInit.EffectivePort <= 0 {
+		t.Fatalf("unexpected init snapshot: %+v err=%v", snapInit, err)
+	}
+
+	// 1) Setting lanPort to reserved main port returns 400 and leaves active listener intact.
+	recMain := patchProfile(map[string]any{"lanPort": mainPort})
+	if recMain.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for reserved main port %d, got %d %s", mainPort, recMain.Code, recMain.Body.String())
+	}
+	if !strings.Contains(recMain.Body.String(), "主服务端口冲突") {
+		t.Fatalf("expected clear conflict message, got %s", recMain.Body.String())
+	}
+	snapAfterMain := fm.Snapshot(context.Background())
+	if snapAfterMain.Profile.LANPort != 0 || !snapAfterMain.LANListening || snapAfterMain.EffectivePort != snapInit.EffectivePort {
+		t.Fatalf("expected state unchanged after main port conflict: %+v", snapAfterMain)
+	}
+
+	// 2) Setting lanPort to another occupied port returns 400 and keeps previous listener running.
+	recOther := patchProfile(map[string]any{"lanPort": otherPort})
+	if recOther.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for occupied port %d, got %d %s", otherPort, recOther.Code, recOther.Body.String())
+	}
+	snapAfterOther := fm.Snapshot(context.Background())
+	if snapAfterOther.Profile.LANPort != 0 || !snapAfterOther.LANListening || snapAfterOther.EffectivePort != snapInit.EffectivePort {
+		t.Fatalf("expected state unchanged after occupied port rejection: %+v", snapAfterOther)
+	}
+
+	// 3) Setting lanPort to a valid free port returns 200 and binds that port.
+	freeLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe free port: %v", err)
+	}
+	freePort := freeLn.Addr().(*net.TCPAddr).Port
+	_ = freeLn.Close()
+
+	recFree := patchProfile(map[string]any{"lanPort": freePort})
+	if recFree.Code != http.StatusOK {
+		t.Fatalf("expected 200 for free port %d, got %d %s", freePort, recFree.Code, recFree.Body.String())
+	}
+	var snapFree friends.SnapshotView
+	if err := json.Unmarshal(recFree.Body.Bytes(), &snapFree); err != nil || snapFree.Profile.LANPort != freePort || snapFree.EffectivePort != freePort || !snapFree.LANListening {
+		t.Fatalf("unexpected snapshot after setting free port %d: %+v err=%v", freePort, snapFree, err)
+	}
+
+	// 4) Switching back to 0 (auto-assign) succeeds cleanly.
+	recZero := patchProfile(map[string]any{"lanPort": 0})
+	if recZero.Code != http.StatusOK {
+		t.Fatalf("expected 200 for auto port 0, got %d %s", recZero.Code, recZero.Body.String())
 	}
 }

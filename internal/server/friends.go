@@ -15,9 +15,15 @@ import (
 
 // SetFriendsManager wires the Cat Friends cross-machine manager onto the HTTP server and engine.
 func (s *Server) SetFriendsManager(mgr *friends.Manager) {
+	s.reservedPortsMu.Lock()
 	s.friends = mgr
+	reserved := append([]int(nil), s.reservedPorts...)
+	s.reservedPortsMu.Unlock()
 	if mgr == nil {
 		return
+	}
+	if len(reserved) > 0 {
+		mgr.SetReservedPorts(reserved...)
 	}
 	if s.engine != nil {
 		mgr.SetIncomingHandler(func(ctx context.Context, msg friends.IncomingMessage) (friends.IncomingResult, error) {

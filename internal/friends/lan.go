@@ -115,10 +115,23 @@ func lanListenHostFor(inTest bool) string {
 	return "0.0.0.0"
 }
 
+// listenLAN binds the isolated LAN thin listener. When binding wildcard 0.0.0.0
+// on a fixed port, it first probes 127.0.0.1:<port> so Windows/macOS cannot
+// coexist a 0.0.0.0:<port> listener alongside an already-occupied loopback port.
+func listenLAN(host string, port int) (net.Listener, error) {
+	if host == "0.0.0.0" && port > 0 {
+		probe, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return nil, fmt.Errorf("loopback port %d already in use: %w", port, err)
+		}
+		_ = probe.Close()
+	}
+	return net.Listen("tcp4", fmt.Sprintf("%s:%d", host, port))
+}
+
 func startLANServer(port int, onPacket func(ctx context.Context, raw []byte) ([]byte, int, error)) (*lanServer, error) {
 	host := lanListenHostFor(testing.Testing())
-	addr := fmt.Sprintf("%s:%d", host, port)
-	ln, err := net.Listen("tcp4", addr)
+	ln, err := listenLAN(host, port)
 	if err != nil {
 		return nil, err
 	}

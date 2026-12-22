@@ -320,7 +320,8 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	cliBin := resolveStartCLIBin(opts.CLIBinPath)
 
 	eng, bridgeCancel := initStartEngine(ctx, st, reg, baseURL, cliBin, absData, taken, plannedManifest)
-	srv, startedAt := wireStartServer(ctx, st, eng, reg, pluginMgr, absData, baseURL, cliBin, ver)
+	mainPort := listenPortFrom(ln, actualAddr)
+	srv, startedAt := wireStartServer(ctx, st, eng, reg, pluginMgr, absData, baseURL, cliBin, ver, mainPort)
 
 	pid := os.Getpid()
 	if err := WriteState(absData, State{
@@ -499,6 +500,20 @@ func initStartEngine(
 	return eng, bridgeCancel
 }
 
+func listenPortFrom(ln net.Listener, actualAddr string) int {
+	if ln != nil {
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			return tcpAddr.Port
+		}
+	}
+	if _, portStr, err := net.SplitHostPort(strings.TrimSpace(actualAddr)); err == nil {
+		if p, err := strconv.Atoi(portStr); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 0
+}
+
 func wireStartServer(
 	ctx context.Context,
 	st *store.Store,
@@ -506,9 +521,13 @@ func wireStartServer(
 	reg *runtime.Registry,
 	pluginMgr *plugins.Manager,
 	absData, baseURL, cliBin, ver string,
+	mainPort int,
 ) (*server.Server, time.Time) {
 	srv := server.New(st, eng, reg)
 	srv.SetPluginsManager(pluginMgr)
+	if mainPort > 0 {
+		srv.SetReservedPorts(mainPort)
+	}
 	startedAt := time.Now().UTC().Truncate(time.Second)
 	srv.AttachDefaultServices(ctx, absData, ver, startedAt)
 	srv.SetBrowserEnv(baseURL, cliBin)

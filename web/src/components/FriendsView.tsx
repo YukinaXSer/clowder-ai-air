@@ -101,12 +101,14 @@ function useFriendsActions({
   useEffect(() => { void refresh(); }, [refresh]);
 
   const saveProfile = useCallback(
-    async (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string) => {
+    async (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string): Promise<boolean> => {
       try {
         onSnapshotChange(await api.updateFriendsProfile(patch));
         if (successText) flashNotice(successText);
+        return true;
       } catch (err) {
         flashNotice(err instanceof Error ? err.message : L("保存失败", "Save failed"), true);
+        return false;
       }
     },
     [onSnapshotChange, flashNotice, L],
@@ -152,7 +154,7 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
   const flashNotice = useCallback((text: string, isError = false) => setNotice({ text, isError }), []);
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 3200);
+    const timer = window.setTimeout(() => setNotice(null), notice.isError ? 5000 : 3200);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
