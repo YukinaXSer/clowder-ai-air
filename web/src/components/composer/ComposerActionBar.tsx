@@ -1,6 +1,7 @@
-import { ArrowUp, ListPlus, Paperclip, Puzzle, Square, X } from "lucide-react";
+import { ArrowUp, ListPlus, Paperclip, Puzzle, Send, Square, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Agent, DeliveryMode, DetectedHarness, RoutingDecision } from "../../lib/api";
+import type { FriendDirectTarget } from "../../lib/friendDirect";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { MemberMentionPicker } from "./MemberMentionPicker";
@@ -15,6 +16,8 @@ interface ComposerActionBarProps {
   topicId?: string;
   leftSlot?: ReactNode;
   availAgents: Agent[];
+  friendTargets?: readonly FriendDirectTarget[];
+  activeDirectTarget?: FriendDirectTarget | null;
   harnesses: DetectedHarness[];
   agentEfforts?: Record<string, string>;
   onChangeAgentEfforts?: (next: Record<string, string>) => void | Promise<void>;
@@ -334,6 +337,7 @@ function ComposerSendControls({
   activeAgentItems,
   endlessMode,
   queueAwareBusy,
+  activeDirectTarget,
   canSend,
   sending,
   hasUploading,
@@ -345,6 +349,7 @@ function ComposerSendControls({
   | "activeAgentItems"
   | "endlessMode"
   | "queueAwareBusy"
+  | "activeDirectTarget"
   | "canSend"
   | "sending"
   | "hasUploading"
@@ -363,6 +368,7 @@ function ComposerSendControls({
       />
     );
   }
+  const isDirectSend = Boolean(activeDirectTarget);
   return (
     <>
       {hasRunning && (
@@ -373,7 +379,7 @@ function ComposerSendControls({
           onCancel={onCancel}
         />
       )}
-      {queueAwareBusy && canSend && (
+      {queueAwareBusy && canSend && !isDirectSend && (
         <button
           type="button"
           className="composer-queue-icon-btn"
@@ -389,20 +395,27 @@ function ComposerSendControls({
       )}
       <button
         type="button"
-        className="btn primary btn-icon"
+        className={`btn primary btn-icon${isDirectSend ? " is-friend-direct-send" : ""}`}
         disabled={!canSend}
         onClick={() => onSubmit()}
         title={
           hasUploading
             ? L("附件上传中…", "Uploading attachments…")
-            : queueAwareBusy
-              ? L("立刻插入 (↵)", "Steer now (↵)")
-              : sendLabel
+            : isDirectSend
+              ? L(
+                  `直传给 ${activeDirectTarget!.displayLabel} (↵)`,
+                  `Direct-send to ${activeDirectTarget!.displayLabel} (↵)`,
+                )
+              : queueAwareBusy
+                ? L("立刻插入 (↵)", "Steer now (↵)")
+                : sendLabel
         }
         aria-label={hasUploading ? L("附件上传中…", "Uploading attachments…") : sendLabel}
       >
         {sending || hasUploading ? (
           <WorkingIndicator tone="inherit" size={14} />
+        ) : isDirectSend ? (
+          <Send size={14} strokeWidth={2} />
         ) : (
           <ArrowUp size={15} strokeWidth={2.2} />
         )}
@@ -428,6 +441,8 @@ export function ComposerActionBar(props: ComposerActionBarProps) {
         {props.leftSlot}
         <MemberMentionPicker
           agents={props.availAgents}
+          friendTargets={props.friendTargets}
+          activeDirectTarget={props.activeDirectTarget}
           harnesses={props.harnesses}
           agentEfforts={props.agentEfforts}
           draft={props.draftText}
@@ -436,28 +451,43 @@ export function ComposerActionBar(props: ComposerActionBarProps) {
           placement="up"
           routingPreview={props.effectiveRoutingPreview}
         />
-        {props.onChangeAgentEfforts && (
-          <TopicEffortPicker
-            agents={props.availAgents}
-            harnesses={props.harnesses}
-            agentEfforts={props.agentEfforts ?? {}}
-            onChangeAgentEfforts={props.onChangeAgentEfforts}
-            routingPreview={props.effectiveRoutingPreview}
-            onFocusInput={props.onFocusInput}
-          />
+        {props.activeDirectTarget ? (
+          <span
+            className={`composer-friend-direct-hint${props.activeDirectTarget.status === "offline" ? " is-offline" : ""}`}
+          >
+            {props.activeDirectTarget.status === "offline"
+              ? L(
+                  "对方离线 · 删掉胶囊可改由本机猫代转",
+                  "Offline · remove chip to relay via local cat",
+                )
+              : L("纯文本直传 · 发完自动切回本机", "Direct text · returns to local cat after send")}
+          </span>
+        ) : (
+          <>
+            {props.onChangeAgentEfforts && (
+              <TopicEffortPicker
+                agents={props.availAgents}
+                harnesses={props.harnesses}
+                agentEfforts={props.agentEfforts ?? {}}
+                onChangeAgentEfforts={props.onChangeAgentEfforts}
+                routingPreview={props.effectiveRoutingPreview}
+                onFocusInput={props.onFocusInput}
+              />
+            )}
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title={L(
+                "引用本地文件或添加图片（支持直接粘贴文件路径、截图或拖拽）",
+                "Reference local files or attach images (paste paths, screenshots, or drag & drop)",
+              )}
+              aria-label={L("引用本地文件或添加图片", "Reference local files or attach images")}
+              onClick={props.onPickFilesClick}
+            >
+              <Paperclip size={14} />
+            </button>
+          </>
         )}
-        <button
-          type="button"
-          className="composer-tool-btn"
-          title={L(
-            "引用本地文件或添加图片（支持直接粘贴文件路径、截图或拖拽）",
-            "Reference local files or attach images (paste paths, screenshots, or drag & drop)",
-          )}
-          aria-label={L("引用本地文件或添加图片", "Reference local files or attach images")}
-          onClick={props.onPickFilesClick}
-        >
-          <Paperclip size={14} />
-        </button>
       </div>
 
       <div className="composer-right-tools">
@@ -474,6 +504,7 @@ export function ComposerActionBar(props: ComposerActionBarProps) {
           activeAgentItems={props.activeAgentItems}
           endlessMode={props.endlessMode}
           queueAwareBusy={props.queueAwareBusy}
+          activeDirectTarget={props.activeDirectTarget}
           canSend={props.canSend}
           sending={props.sending}
           hasUploading={props.hasUploading}

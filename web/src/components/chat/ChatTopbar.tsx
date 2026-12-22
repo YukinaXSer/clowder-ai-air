@@ -17,6 +17,7 @@ import {
   type TopicRelation,
 } from "../../lib/api";
 import { buildCompanionTopbarTooltip } from "../../lib/companionDisplay";
+import type { FriendDirectTarget } from "../../lib/friendDirect";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import { getTopicDisplayTitle } from "../../lib/topicTitle";
@@ -27,6 +28,7 @@ import { TopicContextToast } from "../../ui/TopicContextMenu";
 import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { WorktreePopover, type BrowsingWorktree, type RemoveWorktrees } from "../../ui/WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
+import { TopbarFriendDirectGroup } from "./ChatTopbarFriendDirect";
 
 interface ChatTopbarProps {
   topic: Topic;
@@ -70,6 +72,9 @@ interface ChatTopbarProps {
   onQuoteFile: (refText: string) => void;
   onRemoveWorktrees: RemoveWorktrees;
   onJumpStreaming?: () => void;
+  friendTargets?: readonly FriendDirectTarget[];
+  activeDirectTarget?: FriendDirectTarget | null;
+  onToggleFriendTarget?: (target: FriendDirectTarget) => void;
 }
 
 type LocalizeFn = (zh: string, en: string) => string;
@@ -458,6 +463,9 @@ function NormalTopbarRight({
   onQuoteFile,
   onRemoveWorktrees,
   onJumpStreaming,
+  friendTargets,
+  activeDirectTarget,
+  onToggleFriendTarget,
   L,
 }: {
   topic: Topic;
@@ -483,6 +491,9 @@ function NormalTopbarRight({
   onQuoteFile: (refText: string) => void;
   onRemoveWorktrees: RemoveWorktrees;
   onJumpStreaming?: () => void;
+  friendTargets?: readonly FriendDirectTarget[];
+  activeDirectTarget?: FriendDirectTarget | null;
+  onToggleFriendTarget?: (target: FriendDirectTarget) => void;
   L: LocalizeFn;
 }) {
   const st = STATUS_META[topic.status] ?? STATUS_META.idle;
@@ -502,6 +513,14 @@ function NormalTopbarRight({
 
   return (
     <>
+      {friendTargets && friendTargets.length > 0 && (
+        <TopbarFriendDirectGroup
+          friendTargets={friendTargets}
+          activeDirectTarget={activeDirectTarget}
+          onToggleFriendTarget={onToggleFriendTarget}
+          L={L}
+        />
+      )}
       <LeadRoster
         topicId={topic.id}
         agents={agents}
@@ -647,6 +666,9 @@ export function ChatTopbar({
   onQuoteFile,
   onRemoveWorktrees,
   onJumpStreaming,
+  friendTargets,
+  activeDirectTarget,
+  onToggleFriendTarget,
 }: ChatTopbarProps) {
   const { isEn, L } = useI18n();
   const companionToggleLabel = sceneOpen
@@ -727,6 +749,9 @@ export function ChatTopbar({
             onQuoteFile={onQuoteFile}
             onRemoveWorktrees={onRemoveWorktrees}
             onJumpStreaming={onJumpStreaming}
+            friendTargets={friendTargets}
+            activeDirectTarget={activeDirectTarget}
+            onToggleFriendTarget={onToggleFriendTarget}
             L={L}
           />
         )}

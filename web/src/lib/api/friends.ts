@@ -234,9 +234,11 @@ export const friendsApi = {
     friend: string;
     cat?: string;
     text: string;
+    displayContent?: string;
     threadId?: string;
     topicId?: string;
     agentId?: string;
+    directHuman?: boolean;
   }) =>
     req<FriendSendResult>("/api/v1/friends/send", {
       method: "POST",

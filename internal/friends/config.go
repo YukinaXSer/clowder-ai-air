@@ -83,7 +83,8 @@ type ThreadRoute struct {
 	LocalTopicID   string `json:"localTopicId"`
 	LocalAgentID   string `json:"localAgentId"`
 	FriendCatName  string `json:"friendCatName,omitempty"`
-	Origin         bool   `json:"origin,omitempty"` // true if this host started the thread from a work topic
+	Origin         bool   `json:"origin,omitempty"`      // true if this host started the thread from a work topic
+	DirectHuman    bool   `json:"directHuman,omitempty"` // true if latest outbound turn in a friend topic was sent directly by human
 	LastHop        int    `json:"lastHop,omitempty"`
 	UpdatedAt      string `json:"updatedAt"`
 }

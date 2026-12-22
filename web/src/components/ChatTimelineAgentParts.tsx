@@ -18,6 +18,7 @@ import type {
   WorkCardRef,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { parseFriendEventTopicKey } from "../lib/friendDm";
 import { humanizeCron } from "../lib/scheduleCron";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import type { MessageTimelineBlock } from "../lib/messageTimeline";
@@ -456,9 +457,16 @@ export function EventMessageRow({
   const { L } = useI18n();
   const fileActions = useFileActions();
   const isFriendMsg = m.eventMeta?.eventType === "friend_message";
+  const friendKey = isFriendMsg ? parseFriendEventTopicKey(m.eventMeta?.topicKey) : null;
+  const isFriendHumanDirect = Boolean(friendKey && friendKey.src === "human");
+  const isFriendDirectReply = Boolean(friendKey && friendKey.reply === "direct");
   const srcLabel =
     m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || L("外部事件", "External Event");
-  const evType = isFriendMsg ? L("外部好友猫", "Cat Friend") : m.eventMeta?.eventType;
+  const evType = isFriendMsg
+    ? isFriendHumanDirect
+      ? L("好友本人直传", "Direct from Friend")
+      : L("外部好友猫", "Cat Friend")
+    : m.eventMeta?.eventType;
   const evUrl = m.eventMeta?.url;
 
   return (
@@ -472,7 +480,11 @@ export function EventMessageRow({
           {isFriendMsg ? <Users size={12} /> : <Webhook size={12} />}
           <span>{srcLabel}</span>
         </span>
-        {evType && <span className="msg-event-type">{evType}</span>}
+        {evType && (
+          <span className={`msg-event-type${isFriendHumanDirect ? " is-human-direct" : ""}`}>
+            {evType}
+          </span>
+        )}
         {m.eventMeta?.local && <span className="msg-event-tag">{L("本机", "Local")}</span>}
         {evUrl && (
           <a
@@ -509,6 +521,11 @@ export function EventMessageRow({
         </div>
       )}
       {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
+      {isFriendDirectReply && (
+        <div className="msg-event-note">
+          {L("直传回信 · 本机猫未自动介入", "Direct reply · local cat stayed quiet")}
+        </div>
+      )}
     </article>
   );
 }

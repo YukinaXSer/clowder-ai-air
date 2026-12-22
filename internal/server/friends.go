@@ -34,18 +34,20 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				matchedOrigin = msg.MatchedRoute.Origin
 			}
 			out, err := s.engine.DeliverFriendIncoming(ctx, engine.FriendIncomingDelivery{
-				FriendDeviceID: msg.Friend.DeviceID,
-				FriendName:     msg.Friend.Name,
-				FromCatName:    msg.FromCatName,
-				TargetAgentID:  msg.TargetCatID,
-				TargetCatName:  msg.TargetCatName,
-				Via:            string(msg.Via),
-				ThreadID:       msg.ThreadID,
-				Hop:            msg.Hop,
-				Text:           msg.Text,
-				MatchedTopicID: matchedTopicID,
-				MatchedAgentID: matchedAgentID,
-				MatchedOrigin:  matchedOrigin,
+				FriendDeviceID:     msg.Friend.DeviceID,
+				FriendName:         msg.Friend.Name,
+				FromCatName:        msg.FromCatName,
+				FromHuman:          msg.FromHuman,
+				TargetAgentID:      msg.TargetCatID,
+				TargetCatName:      msg.TargetCatName,
+				Via:                string(msg.Via),
+				ThreadID:           msg.ThreadID,
+				Hop:                msg.Hop,
+				Text:               msg.Text,
+				MatchedTopicID:     matchedTopicID,
+				MatchedAgentID:     matchedAgentID,
+				MatchedOrigin:      matchedOrigin,
+				MatchedDirectHuman: msg.MatchedDirectHuman,
 			})
 			if err != nil {
 				return friends.IncomingResult{}, err
@@ -378,12 +380,14 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		Friend   string `json:"friend"`
-		Cat      string `json:"cat,omitempty"`
-		Text     string `json:"text"`
-		ThreadID string `json:"threadId,omitempty"`
-		TopicID  string `json:"topicId,omitempty"`
-		AgentID  string `json:"agentId,omitempty"`
+		Friend         string `json:"friend"`
+		Cat            string `json:"cat,omitempty"`
+		Text           string `json:"text"`
+		DisplayContent string `json:"displayContent,omitempty"`
+		ThreadID       string `json:"threadId,omitempty"`
+		TopicID        string `json:"topicId,omitempty"`
+		AgentID        string `json:"agentId,omitempty"`
+		DirectHuman    bool   `json:"directHuman,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
@@ -391,7 +395,7 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 	}
 
 	var fromCatName string
-	if body.AgentID != "" && s.store != nil {
+	if !body.DirectHuman && body.AgentID != "" && s.store != nil {
 		if agents, err := s.store.ListAgents(r.Context()); err == nil {
 			for _, a := range agents {
 				if a.ID == body.AgentID {
@@ -406,9 +410,26 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 	}
 
 	isFriendTopic := false
+	topicFriendDeviceID := ""
 	if strings.TrimSpace(body.TopicID) != "" && s.store != nil {
 		if tp, terr := s.store.GetTopic(r.Context(), body.TopicID); terr == nil {
 			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
+			if isFriendTopic {
+				topicFriendDeviceID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tp.ExternalKey), store.FriendTopicExternalKeyPrefix))
+			}
+		}
+	}
+	if body.DirectHuman {
+		if !isFriendTopic || topicFriendDeviceID == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("直传对方猫仅支持在对应好友独立话题中使用"))
+			return
+		}
+		body.AgentID = ""
+		if strings.TrimSpace(body.Friend) == "" {
+			body.Friend = topicFriendDeviceID
+		} else if f, ok := s.remoteState.friends.GetFriend(body.Friend); ok && f.DeviceID != topicFriendDeviceID {
+			writeErr(w, http.StatusBadRequest, errors.New("目标好友与当前好友话题不匹配"))
+			return
 		}
 	}
 
@@ -421,6 +442,7 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		LocalAgentID:  body.AgentID,
 		LocalCatName:  fromCatName,
 		IsFriendTopic: isFriendTopic,
+		DirectHuman:   body.DirectHuman,
 	})
 	if s.engine != nil && strings.TrimSpace(body.TopicID) != "" && (err == nil || errors.Is(err, friends.ErrFriendOffline)) {
 		_, _ = s.engine.RecordFriendOutbound(r.Context(), engine.FriendOutboundRecord{
@@ -434,6 +456,8 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 			LatencyMS:      res.LatencyMS,
 			ThreadID:       res.ThreadID,
 			Text:           body.Text,
+			DisplayContent: body.DisplayContent,
+			DirectHuman:    body.DirectHuman,
 			Offline:        res.Offline,
 			ErrorText:      res.Error,
 		})

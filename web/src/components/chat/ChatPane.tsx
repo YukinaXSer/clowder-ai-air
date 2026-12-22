@@ -18,6 +18,7 @@ import {
   type CompanionSnapshot,
   type DeliveryMode,
   type DetectedHarness,
+  type FriendsSnapshot,
   type Message,
   type Project,
   type ProjectWorktrees,
@@ -26,6 +27,7 @@ import {
   type Work,
 } from "../../lib/api";
 import { supportsDesktopFileDrop } from "../../lib/desktopBridge";
+import type { FriendDirectTarget } from "../../lib/friendDirect";
 import { useI18n } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import {
@@ -40,7 +42,8 @@ import {
 } from "../../lib/topicImages";
 import { computeTopicRelations } from "../../lib/topicTree";
 import { ChatArchivedBanner } from "./ChatArchivedBanner";
-import { ChatFriendBanner } from "./ChatFriendBanner";
+import { useChatFriendDirect } from "./useChatFriendDirect";
+import { useChatStableCallbacks, useSceneOverlayInset } from "./useChatPaneHelpers";
 import {
   buildAgentRuntimeMetaMap,
   buildRoutingRefreshKey,
@@ -122,129 +125,10 @@ interface ChatPaneProps {
   onSpawnSubtopic?: (opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string }) => Promise<void>;
   onDetachTopic?: () => Promise<void>;
   companionSnapshot?: CompanionSnapshot | null;
+  friendsSnapshot?: FriendsSnapshot | null;
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
   onMigrationStarted?: (topic: Topic) => void;
   onOpenMemberSettings?: (tab?: "members" | "cli") => void;
-}
-
-function useSceneOverlayInset(
-  chatColRef: RefObject<HTMLElement | null>,
-  sceneOpen: boolean,
-  topicId: string,
-): number {
-  const [sceneOverlayInset, setSceneOverlayInset] = useState(0);
-
-  // Measure narrow-layout overlay overlap from DOM geometry so the topbar stays reachable.
-  useEffect(() => {
-    const col = chatColRef.current;
-    const parent = col?.parentElement;
-    if (!col || !parent) return;
-    const sceneEl = parent.querySelector<HTMLElement>(":scope > .scene-col");
-    let raf = 0;
-    const measure = () => {
-      raf = 0;
-      const colRect = col.getBoundingClientRect();
-      let inset = 0;
-      if (sceneEl && !sceneEl.classList.contains("is-expanded")) {
-        const sceneRect = sceneEl.getBoundingClientRect();
-        const overlap = Math.round(colRect.right - sceneRect.left);
-        if (sceneRect.width > 0 && overlap > 0) {
-          inset = Math.min(overlap, Math.max(0, Math.round(colRect.width) - 240));
-        }
-      }
-      setSceneOverlayInset((prev) => (prev === inset ? prev : inset));
-    };
-    const schedule = () => {
-      if (raf) return;
-      raf = window.requestAnimationFrame(measure);
-    };
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
-    ro?.observe(col);
-    ro?.observe(parent);
-    if (sceneEl) ro?.observe(sceneEl);
-    window.addEventListener("resize", schedule);
-    measure();
-    return () => {
-      window.removeEventListener("resize", schedule);
-      if (raf) window.cancelAnimationFrame(raf);
-      ro?.disconnect();
-    };
-  }, [chatColRef, sceneOpen, topicId]);
-
-  return sceneOpen ? sceneOverlayInset : 0;
-}
-
-function useChatStableCallbacks(
-  props: ChatPaneProps,
-  pinBottomForSend: () => void,
-) {
-  const callbacksRef = useRef({
-    onOpenFileTab: props.onOpenFileTab,
-    onSend: props.onSend,
-    onResolveApproval: props.onResolveApproval,
-    onOpenWork: props.onOpenWork,
-    onSelectTopic: props.onSelectTopic,
-    onRequestHarnessLogin: props.onRequestHarnessLogin,
-  });
-  callbacksRef.current = {
-    onOpenFileTab: props.onOpenFileTab,
-    onSend: props.onSend,
-    onResolveApproval: props.onResolveApproval,
-    onOpenWork: props.onOpenWork,
-    onSelectTopic: props.onSelectTopic,
-    onRequestHarnessLogin: props.onRequestHarnessLogin,
-  };
-
-  const handleOpenFile = useCallback((ref: string) => {
-    callbacksRef.current.onOpenFileTab(ref);
-  }, []);
-
-  const handleSendWithScroll = useCallback(
-    async (content: string, attachmentIds: string[], delivery?: DeliveryMode) => {
-      pinBottomForSend();
-      await callbacksRef.current.onSend(content, attachmentIds, delivery);
-    },
-    [pinBottomForSend],
-  );
-
-  const handleSendFromVisual = useCallback(
-    (text: string) => {
-      void handleSendWithScroll(text, []);
-    },
-    [handleSendWithScroll],
-  );
-
-  const handleResolveApprovalStable = useCallback(
-    (
-      approvalId: string,
-      body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
-    ) => {
-      return callbacksRef.current.onResolveApproval?.(approvalId, body) ?? Promise.resolve();
-    },
-    [],
-  );
-
-  const handleOpenWorkStable = useCallback<OpenWork>((...args) => {
-    callbacksRef.current.onOpenWork(...args);
-  }, []);
-
-  const handleSelectTopicStable = useCallback((tid: string) => {
-    callbacksRef.current.onSelectTopic?.(tid);
-  }, []);
-
-  const handleRequestHarnessLoginStable = useCallback((req: HarnessLoginRequest) => {
-    callbacksRef.current.onRequestHarnessLogin?.(req);
-  }, []);
-
-  return {
-    handleOpenFile,
-    handleSendWithScroll,
-    handleSendFromVisual,
-    handleResolveApprovalStable,
-    handleOpenWorkStable,
-    handleSelectTopicStable,
-    handleRequestHarnessLoginStable,
-  };
 }
 
 function buildSpawnedByMessageMap(allTopics: Topic[], topicId: string): Map<string, Topic[]> {
@@ -379,10 +263,12 @@ function ChatComposerAndOverlays({
   chatRightInset,
   harnesses,
   works,
+  friendTargets,
   dragCopy,
   lightboxImg,
   resolvedLightbox,
   onSendWithScroll,
+  onDirectSend,
   onOpenFile,
   onCloseLightbox,
 }: {
@@ -392,10 +278,12 @@ function ChatComposerAndOverlays({
   chatRightInset: number;
   harnesses: DetectedHarness[];
   works: Work[];
+  friendTargets: readonly FriendDirectTarget[];
   dragCopy: ReturnType<typeof useChatDragAndCopy>;
   lightboxImg: LightboxOpenRequest | null;
   resolvedLightbox: ReturnType<typeof resolveLightboxGallery> | null;
   onSendWithScroll: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
+  onDirectSend: (target: FriendDirectTarget, text: string) => Promise<void>;
   onOpenFile: (ref: string) => void;
   onCloseLightbox: () => void;
 }) {
@@ -422,6 +310,7 @@ function ChatComposerAndOverlays({
           routingRefreshKey={buildRoutingRefreshKey(topic, activeAgents, messages, agents)}
           hasProjects={topic.projects.length > 0}
           agents={agents}
+          friendTargets={friendTargets}
           works={works}
           harnesses={harnesses}
           agentEfforts={topic.agentEfforts ?? {}}
@@ -431,6 +320,7 @@ function ChatComposerAndOverlays({
           queue={props.queue ?? null}
           onQueueChange={props.onQueueChange}
           onSend={onSendWithScroll}
+          onDirectSend={friendTargets.length > 0 ? onDirectSend : undefined}
           onCancel={props.onCancel}
           notice={dragCopy.dropNotice}
           onClearNotice={() => dragCopy.setDropNotice("")}
@@ -491,10 +381,17 @@ function ChatPaneTopbarSlot({
   chatRightInset,
   attentionCount,
   onJumpAttention,
+  friendTargets,
+  activeDirectTarget,
+  onToggleFriendTarget,
 }: Pick<
   ChatPaneSectionProps,
   "props" | "derived" | "scroll" | "dragCopy" | "harnesses" | "chatRightInset" | "attentionCount" | "onJumpAttention"
->) {
+> & {
+  friendTargets: readonly FriendDirectTarget[];
+  activeDirectTarget: FriendDirectTarget | null;
+  onToggleFriendTarget: (target: FriendDirectTarget) => void;
+}) {
   const { topic, projects, agents, sceneOpen } = props;
   return (
     <>
@@ -544,16 +441,15 @@ function ChatPaneTopbarSlot({
             ? () => scroll.handleJumpToMessage(derived.lastStreamingPublicMsg!.id)
             : undefined
         }
+        friendTargets={friendTargets}
+        activeDirectTarget={activeDirectTarget}
+        onToggleFriendTarget={friendTargets.length > 0 ? onToggleFriendTarget : undefined}
       />
       <ChatArchivedBanner
         topicId={topic.id}
         archived={Boolean(topic.archived)}
         onUnarchiveTopic={props.onUnarchiveTopic}
         onDeleteTopicPermanently={props.onDeleteTopicPermanently}
-      />
-      <ChatFriendBanner
-        isFriendTopic={derived.isFriendTopicView}
-        hostCatName={derived.friendHostCat?.displayName || derived.friendHostCat?.name}
       />
     </>
   );
@@ -571,7 +467,12 @@ function ChatPaneTimelineSlot({
   humanIndex,
   searchId,
   onOpenLightbox,
-}: Omit<ChatPaneSectionProps, "chatRightInset" | "attentionCount" | "onJumpAttention">) {
+  friendTargets,
+  onContinueDirect,
+}: Omit<ChatPaneSectionProps, "chatRightInset" | "attentionCount" | "onJumpAttention"> & {
+  friendTargets: readonly FriendDirectTarget[];
+  onContinueDirect?: (target: FriendDirectTarget) => void;
+}) {
   const { topic, messages, messagesLoaded, agents } = props;
   return (
     <ChatTimelineView
@@ -591,6 +492,10 @@ function ChatPaneTimelineSlot({
       isCompanionTopic={derived.isCompanionTopic}
       isFriendTopic={derived.isFriendTopicView}
       friendHostCatName={derived.friendHostCat?.displayName || derived.friendHostCat?.name}
+      friendTargets={friendTargets}
+      orderedMessages={scroll.orderedMessages}
+      onContinueDirect={onContinueDirect}
+      onRelayViaLocalCat={derived.isFriendTopicView ? cbs.handleSendFromVisual : undefined}
       replyFoldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
       searchId={searchId}
       humanIndex={humanIndex}
@@ -657,7 +562,7 @@ function useTopicEntryReadState(topic: Topic) {
 export function ChatPane(props: ChatPaneProps) {
   const {
     topic, messages, messagesLoaded, agents, harnesses = [], activeAgents,
-    sceneOpen, works = [], allTopics = [], companionSnapshot = null,
+    sceneOpen, works = [], allTopics = [], companionSnapshot = null, friendsSnapshot = null,
   } = props;
   const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
   const chatColRef = useRef<HTMLElement>(null);
@@ -701,6 +606,14 @@ export function ChatPane(props: ChatPaneProps) {
     topic, messages, orderedMessages: scroll.orderedMessages, agents, harnesses,
     activeAgents, works, allTopics, companionSnapshot, onSpawnSubtopic: props.onSpawnSubtopic,
   });
+  const friendDirect = useChatFriendDirect({
+    topic,
+    isFriendTopicView: derived.isFriendTopicView,
+    friendsSnapshot,
+    agents,
+    composerRef,
+    pinBottomForSend: scroll.pinBottomForSend,
+  });
   const resolvedLightbox = useMemo(
     () => (lightboxImg ? resolveLightboxGallery(lightboxImg, derived.topicImages) : null),
     [lightboxImg, derived.topicImages],
@@ -732,6 +645,9 @@ export function ChatPane(props: ChatPaneProps) {
         chatRightInset={chatRightInset}
         attentionCount={attentionTargets.length}
         onJumpAttention={attentionTargets.length > 0 ? handleJumpAttention : undefined}
+        friendTargets={friendDirect.friendTargets}
+        activeDirectTarget={friendDirect.activeDirectTarget}
+        onToggleFriendTarget={friendDirect.handleToggleFriendTarget}
       />
       <ChatPaneTimelineSlot
         props={props}
@@ -745,6 +661,10 @@ export function ChatPane(props: ChatPaneProps) {
         humanIndex={humanIndex}
         searchId={searchId}
         onOpenLightbox={setLightboxImg}
+        friendTargets={friendDirect.friendTargets}
+        onContinueDirect={
+          friendDirect.friendTargets.length > 0 ? friendDirect.handleContinueDirect : undefined
+        }
       />
       <ChatComposerAndOverlays
         props={props}
@@ -753,10 +673,12 @@ export function ChatPane(props: ChatPaneProps) {
         chatRightInset={chatRightInset}
         harnesses={harnesses}
         works={works}
+        friendTargets={friendDirect.friendTargets}
         dragCopy={dragCopy}
         lightboxImg={lightboxImg}
         resolvedLightbox={resolvedLightbox}
         onSendWithScroll={cbs.handleSendWithScroll}
+        onDirectSend={friendDirect.handleDirectSend}
         onOpenFile={cbs.handleOpenFile}
         onCloseLightbox={() => setLightboxImg(null)}
       />

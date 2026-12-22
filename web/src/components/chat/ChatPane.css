@@ -552,6 +552,13 @@ button.dm-peer-topic:hover {
   color: var(--ink-2);
 }
 
+.msg-event-type.is-human-direct {
+  font-family: var(--font-body);
+  font-weight: 500;
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
 .msg-event-tag {
   font-size: 0.78571rem;
   color: var(--ink-3);

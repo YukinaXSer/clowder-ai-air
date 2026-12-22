@@ -219,6 +219,7 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       }
       onDetachTopic={async () => actions.handleDetachTopic(activeTopic)}
       companionSnapshot={isCompanionActiveTopic ? extras.companion : null}
+      friendsSnapshot={extras.friendsSnapshot}
       onSwitchCompanionMainCat={h.onSwitchCompanionMainCat}
     />
   );
