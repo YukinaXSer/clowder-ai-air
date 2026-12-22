@@ -4,6 +4,8 @@ import { api, type BrowserStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { NumberField } from "../../ui/NumberField";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
+import { DetectedAgentBadges } from "./DiscoveredMcpSection";
+import type { BuiltinResidualProps } from "./mcpDedupHelpers";
 import {
   defaultBrowserUninstallState,
   getBrowserIdleMinPresets,
@@ -166,6 +168,8 @@ interface BuiltinBrowserActionsProps {
   onOpenGuide: () => void;
   onUninstall: () => void;
   onAdd: () => void;
+  hasResidual?: boolean;
+  onCleanupResidual?: () => void;
 }
 
 function BuiltinBrowserActions({
@@ -177,6 +181,8 @@ function BuiltinBrowserActions({
   onOpenGuide,
   onUninstall,
   onAdd,
+  hasResidual,
+  onCleanupResidual,
 }: BuiltinBrowserActionsProps) {
   const { L } = useI18n();
   return (
@@ -199,10 +205,17 @@ function BuiltinBrowserActions({
           </button>
         </>
       ) : (
-        <button type="button" className="btn primary btn-sm" disabled={busy} onClick={onAdd}>
-          <Plus size={13} />
-          <span>{L("添加", "Add")}</span>
-        </button>
+        <>
+          {hasResidual && onCleanupResidual && (
+            <button type="button" className="btn danger-ghost btn-sm" disabled={busy} onClick={onCleanupResidual}>
+              {L("清理", "Clean up")}
+            </button>
+          )}
+          <button type="button" className="btn primary btn-sm" disabled={busy} onClick={onAdd}>
+            <Plus size={13} />
+            <span>{L("添加", "Add")}</span>
+          </button>
+        </>
       )}
     </div>
   );
@@ -213,11 +226,13 @@ function BuiltinBrowserSummary({
   connected,
   managedCount,
   browserStatus,
+  residual,
 }: {
   hasBrowserMCP: boolean;
   connected: boolean;
   managedCount: number;
   browserStatus: BrowserStatus | null;
+  residual?: BuiltinResidualProps["residual"];
 }) {
   const { L } = useI18n();
   const idleMins = Math.round((browserStatus?.config?.idleTimeoutSec ?? 180) / 60);
@@ -233,12 +248,19 @@ function BuiltinBrowserSummary({
     <div className="lib-who">
       <div className="lib-name-line">
         <span className="lib-name">Clowder Browser</span>
+        <ChevronRight size={13} className="lib-browser-chev" aria-hidden="true" />
         {hasBrowserMCP ? (
           <span className={`lib-tag${connected ? " is-green" : " is-warn"}`}>{connectedLabel}</span>
         ) : connected ? (
           <span className="lib-tag is-green">{L("扩展已连接", "Extension connected")}</span>
         ) : (
           <span className="lib-tag">{L("内置", "Built-in")}</span>
+        )}
+        {!hasBrowserMCP && residual && (
+          <span className="lib-tag is-blue">{L("检测到已有配置", "Existing config detected")}</span>
+        )}
+        {!hasBrowserMCP && residual?.stalePath && (
+          <span className="lib-tag is-warn">{L("原安装路径已失效", "Previous path missing")}</span>
         )}
         {managedCount > 0 && (
           <span className="lib-tag">{L(`托管 ${managedCount} 页`, `${managedCount} managed tab(s)`)}</span>
@@ -255,7 +277,7 @@ function BuiltinBrowserSummary({
   );
 }
 
-export interface BuiltinBrowserRowProps {
+export interface BuiltinBrowserRowProps extends BuiltinResidualProps {
   hasBrowserMCP: boolean;
   busy: boolean;
   setBusy: (busy: boolean) => void;
@@ -289,6 +311,10 @@ export function BuiltinBrowserRow({
   setBrowserUninstallModal,
   handleAddBuiltInBrowser,
   handleOpenBrowserGuide,
+  residual,
+  targetById,
+  failedAgents,
+  onCleanupResidual,
 }: BuiltinBrowserRowProps) {
   const { L } = useI18n();
   const connected = Boolean(browserStatus?.connected);
@@ -326,6 +352,7 @@ export function BuiltinBrowserRow({
           connected={connected}
           managedCount={managedCount}
           browserStatus={browserStatus}
+          residual={residual}
         />
         <BuiltinBrowserActions
           hasBrowserMCP={hasBrowserMCP}
@@ -336,9 +363,19 @@ export function BuiltinBrowserRow({
           onOpenGuide={() => void handleOpenBrowserGuide()}
           onUninstall={() => setBrowserUninstallModal(defaultBrowserUninstallState(connected))}
           onAdd={() => void handleAddBuiltInBrowser()}
+          hasResidual={Boolean(residual)}
+          onCleanupResidual={onCleanupResidual}
         />
-        <span className="lib-chev"><ChevronRight size={13} /></span>
       </div>
+      {!hasBrowserMCP && residual && targetById && (
+        <div className="lib-residual-foot">
+          <DetectedAgentBadges
+            agentIds={residual.agents}
+            targetById={targetById}
+            failedAgents={failedAgents}
+          />
+        </div>
+      )}
 
       {browserOpen && browserStatus && (
         <BuiltinBrowserDetail
