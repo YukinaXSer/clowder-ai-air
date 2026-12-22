@@ -8,6 +8,15 @@ export interface LibraryNotice {
   text: string;
 }
 
+export interface BrowserUninstallState {
+  removeFolder: boolean;
+  openChrome: boolean;
+}
+
+export function defaultBrowserUninstallState(connected: boolean): BrowserUninstallState {
+  return { removeFolder: false, openChrome: connected };
+}
+
 export interface BrowserUninstallNoticeInput {
   closedTabs: number;
   folderRemoved: boolean;

@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatBrowserUninstallNotice } from "../src/components/library/helpers.ts";
+import {
+  defaultBrowserUninstallState,
+  formatBrowserUninstallNotice,
+} from "../src/components/library/helpers.ts";
 
 const zh = <T>(z: T, _e: T) => z;
 const en = <T>(_z: T, e: T) => e;
+
+test("defaultBrowserUninstallState keeps local folder by default", () => {
+  assert.deepEqual(defaultBrowserUninstallState(false), {
+    removeFolder: false,
+    openChrome: false,
+  });
+  assert.deepEqual(defaultBrowserUninstallState(true), {
+    removeFolder: false,
+    openChrome: true,
+  });
+});
 
 test("formatBrowserUninstallNotice returns ok notice when folder is deleted", () => {
   const nZh = formatBrowserUninstallNotice(

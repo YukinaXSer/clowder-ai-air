@@ -226,10 +226,11 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 
 // handleBrowserUninstall performs end-to-end teardown: closes managed Chrome tabs,
 // withdraws `clowder-browser` from every Agent via the Library, optionally deletes
-// the extracted extension folder, and optionally opens Chrome's extension page.
+// the extracted extension folder when removeFolder is explicitly true (defaults to
+// false), and optionally opens Chrome's extension page.
 func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		RemoveFolder *bool  `json:"removeFolder"`
+		RemoveFolder bool   `json:"removeFolder"`
 		OpenChrome   bool   `json:"openChrome"`
 		Dir          string `json:"dir"`
 		BrowserID    string `json:"browserId"`
@@ -237,10 +238,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
-	wantRemoveFolder := true
-	if body.RemoveFolder != nil {
-		wantRemoveFolder = *body.RemoveFolder
-	}
+	wantRemoveFolder := body.RemoveFolder
 
 	closedTabs := s.browser.CleanAll(r.Context())
 

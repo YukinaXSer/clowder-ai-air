@@ -2,12 +2,15 @@ import { Check, Copy, ExternalLink, FolderOpen, X } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { api, type BrowserOpenResult, type BrowserStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { detectClientBrowserHint, isMacPlatform, tildePath, type LibraryNotice } from "./helpers";
+import {
+  detectClientBrowserHint,
+  isMacPlatform,
+  tildePath,
+  type BrowserUninstallState,
+  type LibraryNotice,
+} from "./helpers";
 
-export interface BrowserUninstallState {
-  removeFolder: boolean;
-  openChrome: boolean;
-}
+export type { BrowserUninstallState };
 
 interface BrowserMcpModalsProps {
   browserGuideOpen: boolean;

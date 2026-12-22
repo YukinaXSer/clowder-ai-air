@@ -30,7 +30,11 @@ import { BuiltinMcpSection } from "./BuiltinMcpSection";
 import { McpFormModal, type McpFormTarget } from "./McpFormModal";
 import { DiscoveredMcpSection, McpRouterCard } from "./McpRouterCard";
 import { McpRouterSubpage } from "./McpRouterSubpage";
-import type { LibraryNotice, RunLibraryMutation } from "./helpers";
+import {
+  defaultBrowserUninstallState,
+  type LibraryNotice,
+  type RunLibraryMutation,
+} from "./helpers";
 import {
   useArtifactsMcpState,
   useBrowserMcpState,
@@ -269,7 +273,7 @@ function McpServerRow({
 
   const handleDelete = () => {
     if (isBuiltInBrowser) {
-      onUninstallBrowser({ removeFolder: true, openChrome: Boolean(browserStatus?.connected) });
+      onUninstallBrowser(defaultBrowserUninstallState(Boolean(browserStatus?.connected)));
       return;
     }
     if (isArtifacts) { void onToggleArtifacts(false); return; }

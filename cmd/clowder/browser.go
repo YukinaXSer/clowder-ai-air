@@ -133,12 +133,12 @@ func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(out, cliT(`用法:
   clowder browser install   [--dir ~/Clowder Browser Extension] [--open]  释放扩展文件夹（可自动弹出 Chrome）
-  clowder browser uninstall [--keep-folder] [--open]                      一键卸载 MCP、清空标签并删除扩展目录
+  clowder browser uninstall [--remove-folder] [--open]                    卸载 MCP 并清空标签（默认保留扩展目录）
   clowder browser status    [--json]                                      查看扩展连接与托管标签数
   clowder browser clean                                                   一键关闭全部 Agent 托管标签页
 `, `Usage:
   clowder browser install   [--dir ~/Clowder Browser Extension] [--open]  Extract extension folder (optionally open Chrome)
-  clowder browser uninstall [--keep-folder] [--open]                      Uninstall MCP, close tabs, and delete extension folder
+  clowder browser uninstall [--remove-folder] [--open]                    Uninstall MCP and close tabs (keeps extension folder by default)
   clowder browser status    [--json]                                      Show extension connection and managed tab count
   clowder browser clean                                                   Close all agent-managed browser tabs
 `))
@@ -156,7 +156,7 @@ func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 	case "clean":
 		return runBrowserCleanCLI(rest, defaultDB, out)
 	default:
-		return fmt.Errorf("unknown browser subcommand %q (supported: install, status, clean)", sub)
+		return fmt.Errorf("unknown browser subcommand %q (supported: install, uninstall, status, clean)", sub)
 	}
 }
 
@@ -189,18 +189,23 @@ func runBrowserInstallCLI(rest []string, defaultDB string, out io.Writer) error 
 
 func runBrowserUninstallCLI(rest []string, defaultDB string, out io.Writer) error {
 	fs := flag.NewFlagSet("browser uninstall", flag.ContinueOnError)
-	keepFolder := fs.Bool("keep-folder", false, "Keep ~/Clowder Browser Extension folder on disk")
+	removeFolder := fs.Bool("remove-folder", false, "Also delete ~/Clowder Browser Extension folder on disk")
+	keepFolder := fs.Bool("keep-folder", false, "Keep ~/Clowder Browser Extension folder on disk (default, kept for compatibility)")
 	openChrome := fs.Bool("open", false, "Open Chrome extension details page to remove it from Chrome")
 	apiURL := fs.String("api", "", "Clowder server base URL")
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
+	if *removeFolder && *keepFolder {
+		return fmt.Errorf("不能同时指定 --remove-folder 和 --keep-folder")
+	}
+	wantRemoveFolder := *removeFolder
 	base := resolveBrowserAPIURL(*apiURL, *dataPath)
-	payload := fmt.Sprintf(`{"removeFolder":%v,"openChrome":%v}`, !*keepFolder, *openChrome)
+	payload := fmt.Sprintf(`{"removeFolder":%v,"openChrome":%v}`, wantRemoveFolder, *openChrome)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(base+"/api/v1/browser/uninstall", "application/json", strings.NewReader(payload))
 	if err != nil {
-		if !*keepFolder {
+		if wantRemoveFolder {
 			if rerr := browser.Remove(browser.DefaultDir()); rerr != nil {
 				return rerr
 			}
@@ -229,7 +234,7 @@ func runBrowserUninstallCLI(rest []string, defaultDB string, out io.Writer) erro
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("解析卸载响应失败: %w", err)
 	}
-	if !*keepFolder && (!res.FolderRemoved || strings.TrimSpace(res.FolderRemoveError) != "") {
+	if wantRemoveFolder && (!res.FolderRemoved || strings.TrimSpace(res.FolderRemoveError) != "") {
 		dir := strings.TrimSpace(res.Status.ExtensionDir)
 		if dir == "" {
 			dir = browser.DefaultDir()
@@ -240,11 +245,9 @@ func runBrowserUninstallCLI(rest []string, defaultDB string, out io.Writer) erro
 		}
 		return fmt.Errorf("已关闭 %d 个托管标签页并从各 Agent 撤回 clowder-browser，但本地扩展目录（%s）未能删除，请手动清理", res.ClosedTabs, dir)
 	}
-	suffix := ""
+	suffix := "，已保留本地扩展目录"
 	if res.FolderRemoved {
 		suffix = "，并删除了扩展目录"
-	} else if *keepFolder {
-		suffix = "，已保留本地扩展目录"
 	}
 	fmt.Fprintf(out, "已完成卸载：关闭 %d 个托管标签页，已从各 Agent 撤回 clowder-browser%s。\n", res.ClosedTabs, suffix)
 	return nil

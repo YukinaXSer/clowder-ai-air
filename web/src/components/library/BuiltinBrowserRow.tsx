@@ -5,6 +5,7 @@ import { useI18n } from "../../lib/i18n";
 import { NumberField } from "../../ui/NumberField";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import {
+  defaultBrowserUninstallState,
   getBrowserIdleMinPresets,
   getBrowserMaxTabsPresets,
   tildePath,
@@ -333,7 +334,7 @@ export function BuiltinBrowserRow({
           busy={busy}
           onCleanTabs={() => void handleCleanTabs()}
           onOpenGuide={() => void handleOpenBrowserGuide()}
-          onUninstall={() => setBrowserUninstallModal({ removeFolder: true, openChrome: connected })}
+          onUninstall={() => setBrowserUninstallModal(defaultBrowserUninstallState(connected))}
           onAdd={() => void handleAddBuiltInBrowser()}
         />
         <span className="lib-chev"><ChevronRight size={13} /></span>
