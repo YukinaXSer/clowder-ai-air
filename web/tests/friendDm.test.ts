@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   extractFriendOutboundBody,
   isFriendOutboundAlreadyResent,
+  isHumanDirectAlreadyResent,
   parseFriendEventTopicKey,
   resolveFriendOutboundResendInfo,
+  resolveHumanDirectOutboundInfo,
 } from "../src/lib/friendDm.ts";
 import { isFriendTopic, type Message } from "../src/lib/api/topicsTypes.ts";
 
@@ -33,21 +35,27 @@ function makeFriendDM(overrides: Partial<Message> = {}): Message {
   };
 }
 
-test("parseFriendEventTopicKey extracts threadId, via, and catName", () => {
+test("parseFriendEventTopicKey extracts threadId, via, catName, src, and reply", () => {
   assert.deepEqual(parseFriendEventTopicKey("ft_123|via=offline|cat=砚砚"), {
     threadId: "ft_123",
     via: "offline",
     catName: "砚砚",
+    src: "",
+    reply: "",
   });
-  assert.deepEqual(parseFriendEventTopicKey("ft_456|via=RELAY|cat="), {
+  assert.deepEqual(parseFriendEventTopicKey("ft_456|via=RELAY|cat=|src=human|reply=direct"), {
     threadId: "ft_456",
     via: "relay",
     catName: "",
+    src: "human",
+    reply: "direct",
   });
   assert.deepEqual(parseFriendEventTopicKey(undefined), {
     threadId: "",
     via: "",
     catName: "",
+    src: "",
+    reply: "",
   });
 });
 
@@ -139,4 +147,65 @@ test("isFriendTopic identifies dedicated friend topics cleanly", () => {
   assert.equal(isFriendTopic({ externalKey: "clowder:companion:daily" }), false);
   assert.equal(isFriendTopic({ externalKey: "" }), false);
   assert.equal(isFriendTopic(null), false);
+});
+
+test("resolveHumanDirectOutboundInfo and isHumanDirectAlreadyResent handle human direct bubbles", () => {
+  const failedDirect: Message = {
+    id: "u1",
+    topicId: "t1",
+    seq: 1,
+    channel: "public",
+    senderType: "user",
+    peerTopicId: "friend:dev-peer-1",
+    peerTopicTitle: "阿哲 · 小橘 (当前离线)",
+    peerDirection: "out",
+    content: "帮我看下 8080 端口",
+    errorText: "阿哲 当前离线，消息未送达",
+    status: "complete",
+    eventMeta: {
+      sourceId: "friend:dev-peer-1",
+      sourceName: "阿哲",
+      eventType: "friend_message",
+      topicKey: "ft_direct_1|via=offline|cat=小橘|src=human",
+    },
+    createdAt: "2026-12-22T12:00:00Z",
+  };
+  const info = resolveHumanDirectOutboundInfo(failedDirect);
+  assert.deepEqual(info, {
+    friendDeviceId: "dev-peer-1",
+    friendName: "阿哲",
+    targetCat: "小橘",
+    via: "offline",
+    threadId: "ft_direct_1",
+    offline: true,
+    text: "帮我看下 8080 端口",
+    peerTitle: "阿哲 · 小橘 (当前离线)",
+  });
+
+  // Regular human message without friend outbound metadata returns null.
+  assert.equal(
+    resolveHumanDirectOutboundInfo({
+      ...failedDirect,
+      peerDirection: "",
+      peerTopicId: undefined,
+      eventMeta: undefined,
+    }),
+    null,
+  );
+
+  const deliveredRetry: Message = {
+    ...failedDirect,
+    id: "u2",
+    seq: 2,
+    errorText: undefined,
+    peerTopicTitle: "阿哲 · 小橘 (内网直连 · 18ms)",
+    eventMeta: {
+      sourceId: "friend:dev-peer-1",
+      sourceName: "阿哲",
+      eventType: "friend_message",
+      topicKey: "ft_direct_1|via=lan|cat=小橘|src=human",
+    },
+  };
+  assert.equal(isHumanDirectAlreadyResent([failedDirect], "u1", info!), false);
+  assert.equal(isHumanDirectAlreadyResent([failedDirect, deliveredRetry], "u1", info!), true);
 });

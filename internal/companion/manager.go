@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ const (
 var (
 	ErrMemoryNotFound = errors.New("memory not found")
 	ErrMemoryLocked   = errors.New("memory is locked for manual editing only")
+	ErrMemoryTooLong  = errors.New("memory content exceeds character limit")
 	ErrLoopNotFound   = errors.New("open loop not found")
 )
 
@@ -200,9 +202,14 @@ func (m *Manager) loadLocked() error {
 	}
 	if !hasMemoriesFile {
 		m.memories = defaultPresetMemories(m.cfg.MainAgentID)
+		m.cfg.SeededPresetIDs = dedupeStrings(append(m.cfg.SeededPresetIDs, backfillPresetIDs...))
 	}
 	for i := range m.memories {
 		normalizeMemory(&m.memories[i], i+1)
+	}
+	if hasMemoriesFile && m.backfillNewPresetsLocked() {
+		_ = m.saveMemoriesLocked()
+		_ = m.saveConfigLocked()
 	}
 
 	m.loops = []OpenLoop{}
@@ -234,6 +241,57 @@ func (m *Manager) normalizeConfigLocked() {
 	if m.cfg.RecentlyUpdatedIDs == nil {
 		m.cfg.RecentlyUpdatedIDs = []string{}
 	}
+	m.cfg.SeededPresetIDs = dedupeStrings(m.cfg.SeededPresetIDs)
+}
+
+func (m *Manager) backfillNewPresetsLocked() bool {
+	changed := false
+	for _, pid := range backfillPresetIDs {
+		if slices.Contains(m.cfg.SeededPresetIDs, pid) {
+			continue
+		}
+		if !slices.ContainsFunc(m.memories, func(item Memory) bool { return item.ID == pid }) {
+			if preset, ok := presetMemoryByID(pid, m.cfg.MainAgentID); ok {
+				m.insertBackfillPresetLocked(preset)
+			}
+		}
+		m.cfg.SeededPresetIDs = dedupeStrings(append(m.cfg.SeededPresetIDs, pid))
+		changed = true
+	}
+	return changed
+}
+
+func (m *Manager) insertBackfillPresetLocked(preset Memory) {
+	anchorIdx := -1
+	if preset.ID == "decisions" {
+		for _, anchorID := range []string{"projects", "persona"} {
+			if idx := slices.IndexFunc(m.memories, func(item Memory) bool { return item.ID == anchorID }); idx >= 0 {
+				anchorIdx = idx
+				break
+			}
+		}
+	}
+	if anchorIdx >= 0 {
+		anchorOrder := m.memories[anchorIdx].SortOrder
+		for i := range m.memories {
+			if m.memories[i].SortOrder > anchorOrder {
+				m.memories[i].SortOrder++
+			}
+		}
+		preset.SortOrder = anchorOrder + 1
+		normalizeMemory(&preset, preset.SortOrder)
+		m.memories = slices.Insert(m.memories, anchorIdx+1, preset)
+		return
+	}
+	maxOrder := 0
+	for _, existing := range m.memories {
+		if existing.SortOrder > maxOrder {
+			maxOrder = existing.SortOrder
+		}
+	}
+	preset.SortOrder = maxOrder + 1
+	normalizeMemory(&preset, preset.SortOrder)
+	m.memories = append(m.memories, preset)
 }
 
 func normalizeMemory(mem *Memory, fallbackOrder int) {

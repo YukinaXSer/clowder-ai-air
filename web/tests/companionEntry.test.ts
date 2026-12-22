@@ -244,8 +244,40 @@ test("companion daily conversation blocks web subtopic spawning across chat, lin
   assert.doesNotMatch(lineageSrc, /onSpawn\(parentRel\?\.topic\)/);
   assert.match(lineageSrc, /!isCompanionDailyTopic\(topic\)/);
 
-  // Sidebar row actions, context menu, and central spawn action all guard against companion daily topic.
-  assert.match(rowSrc, /!t\.archived && !isCompanionDailyTopic\(t\) && ctx\.onSpawnSubtopic/);
+  // Sidebar row keeps subtopic spawning folded into the context menu; context menu and central spawn action guard against companion daily topic.
+  assert.doesNotMatch(rowSrc, /onSpawnSubtopic/);
   assert.match(ctxMenuSrc, /!topic\.archived && !isCompanionDailyTopic\(topic\) && onSpawnSubtopic/);
   assert.match(actionsSrc, /if \(isCompanionDailyTopic\(parent\)\) return;/);
+});
+
+test("companion memory editor prevents silent over-limit loss and avoids slot wording", () => {
+  const editorSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/companion/CompanionMemoryEditor.tsx"),
+    "utf8",
+  );
+  const listSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/companion/CompanionMemoriesList.tsx"),
+    "utf8",
+  );
+  const compCss = fs.readFileSync(path.join(SRC_DIR, "components/CompanionPanel.css"), "utf8");
+  const builtinMcpSrc = fs.readFileSync(
+    path.join(SRC_DIR, "components/library/BuiltinMcpSection.tsx"),
+    "utf8",
+  );
+
+  // Over-limit guard: inline alert, danger styling, no silent truncation, and seamless save when raising maxChars.
+  assert.match(editorSrc, /const isOverLimit = overBy > 0;/);
+  assert.match(editorSrc, /aria-invalid=\{isOverLimit \|\| undefined\}/);
+  assert.match(editorSrc, /if \(isOverLimit\) return;/);
+  assert.match(editorSrc, /className="comp-field-error" role="alert"/);
+  assert.match(editorSrc, /maxChars: next, content: draftContent/);
+  assert.match(listSrc, /const isOver = len > mem\.maxChars;/);
+  assert.match(compCss, /\.comp-char-stat\.is-over/);
+  assert.match(compCss, /\.comp-prog-fill\.is-over/);
+  assert.match(compCss, /\.comp-field-error/);
+
+  // No "memory slots" or "槽位" wording in companion/memory copy.
+  for (const src of [editorSrc, listSrc, builtinMcpSrc]) {
+    assert.doesNotMatch(src, /槽位|memory slots/i);
+  }
 });

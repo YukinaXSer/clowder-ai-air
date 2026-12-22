@@ -304,6 +304,33 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS cat_groups (
+	id TEXT PRIMARY KEY,
+	topic_id TEXT NOT NULL DEFAULT '',
+	hub_url TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	room_key_b64 TEXT NOT NULL DEFAULT '',
+	epoch INTEGER NOT NULL DEFAULT 1,
+	last_synced_seq INTEGER NOT NULL DEFAULT 0,
+	my_cat_ids_json TEXT NOT NULL DEFAULT '[]',
+	wake_policy TEXT NOT NULL DEFAULT 'all',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cat_groups_topic ON cat_groups(topic_id);
+
+CREATE TABLE IF NOT EXISTS cat_group_members (
+	group_id TEXT NOT NULL REFERENCES cat_groups(id) ON DELETE CASCADE,
+	device_id TEXT NOT NULL,
+	sign_pub TEXT NOT NULL DEFAULT '',
+	display_name TEXT NOT NULL DEFAULT '',
+	cats_json TEXT NOT NULL DEFAULT '[]',
+	online INTEGER NOT NULL DEFAULT 0,
+	joined_at TEXT NOT NULL,
+	PRIMARY KEY (group_id, device_id)
+);
 `
 
 // sortableTimestampColumns lists every TEXT timestamp column across all business tables
@@ -329,4 +356,6 @@ var sortableTimestampColumns = []struct {
 	{"schedules", []string{"last_run_at", "last_check_at", "next_run_at", "created_at", "updated_at"}},
 	{"queue_entries", []string{"created_at"}},
 	{"approvals", []string{"decided_at", "created_at", "updated_at"}},
+	{"cat_groups", []string{"created_at", "updated_at"}},
+	{"cat_group_members", []string{"joined_at"}},
 }

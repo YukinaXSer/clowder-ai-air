@@ -394,6 +394,10 @@ func (tr *turnRunner) applyFinalStatus(
 		tr.e.notifyTurnSuccess(tr.agent)
 		if tr.channel != store.ChannelDM {
 			tr.e.notifyPublicCompleted(tr.task.topicID)
+			if store.IsGroupTopicExternalKey(tr.tp.ExternalKey) {
+				replyTo := strings.TrimSpace(tr.task.trigger.SenderName)
+				tr.e.notifyGroupReply(context.Background(), tr.task.topicID, tr.agent, replyTo, *msg)
+			}
 			tr.e.notifyTurnRecord(TurnRecord{
 				Kind:          "turn",
 				TopicID:       tr.task.topicID,

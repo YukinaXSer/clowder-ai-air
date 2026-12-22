@@ -84,6 +84,30 @@
     0 0 0 1px color-mix(in srgb, var(--blue) 48%, transparent);
 }
 
+.composer-box.is-friend-direct {
+  box-shadow:
+    0 1px 5px color-mix(in srgb, var(--blue) 9%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--blue) 36%, transparent);
+}
+
+.composer-box.is-friend-direct:focus-within {
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--blue) 14%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--blue) 52%, transparent);
+}
+
+.composer-box.is-friend-direct-offline {
+  box-shadow:
+    0 1px 5px color-mix(in srgb, var(--amber) 8%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--amber) 42%, transparent);
+}
+
+.composer-box.is-friend-direct-offline:focus-within {
+  box-shadow:
+    0 4px 16px color-mix(in srgb, var(--amber) 12%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--amber) 56%, transparent);
+}
+
 .rich-composer-field {
   position: relative;
   width: 100%;
@@ -204,6 +228,18 @@
   color: var(--blue);
   background: var(--blue-tint);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
+}
+
+.composer-pill.is-friend {
+  padding: 0 6px 0 4.5px;
+  color: var(--blue);
+  background: var(--blue-tint);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 24%, transparent);
+}
+
+:root[data-theme="dark"] .composer-pill.is-friend {
+  background: color-mix(in srgb, var(--blue) 22%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 36%, transparent);
 }
 
 .composer-pill.is-mode {
@@ -929,4 +965,35 @@
 
 .composer-stop-item.is-all:hover {
   background: var(--danger-tint);
+}
+
+.mention-friend-tag {
+  font-size: 0.71429rem;
+  font-weight: 500;
+  line-height: 15px;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  color: var(--blue);
+  background: var(--blue-tint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mention-friend-ico {
+  color: var(--blue);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.composer-friend-direct-hint {
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-friend-direct-hint.is-offline {
+  color: var(--amber);
 }

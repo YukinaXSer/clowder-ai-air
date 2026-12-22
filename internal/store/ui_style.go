@@ -516,3 +516,56 @@ func (s *Store) GetResolvedAgent(ctx context.Context, id string) (Agent, error) 
 	loc := s.GetResolvedLocale(ctx)
 	return ResolveAgentForStyleAndLocale(a, style, loc), nil
 }
+
+// ReconcileAgentNamesForStyleAndLocale ensures no default-following agent collides with
+// another member's resolved Name or DisplayName under (style, loc). Custom-named members
+// keep their names; any colliding default-following member is assigned a unique numbered
+// name under (style, loc) and locked with CustomName=true.
+func (s *Store) ReconcileAgentNamesForStyleAndLocale(ctx context.Context, style UIStyle, loc i18n.Locale) ([]Agent, error) {
+	agents, err := s.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(agents) < 2 {
+		return nil, nil
+	}
+	occupied := make([]Agent, 0, len(agents))
+	for _, a := range agents {
+		if a.CustomName {
+			occupied = append(occupied, a)
+		}
+	}
+	var conflicts []Agent
+	for _, a := range agents {
+		if a.CustomName {
+			continue
+		}
+		if _, dup := FindDuplicateAgentName(a, occupied, a.ID, style, loc); dup {
+			conflicts = append(conflicts, a)
+			continue
+		}
+		occupied = append(occupied, a)
+	}
+	if len(conflicts) == 0 {
+		return nil, nil
+	}
+	updated := make([]Agent, 0, len(conflicts))
+	for _, a := range conflicts {
+		resolved := ResolveAgentForStyleAndLocale(a, style, loc)
+		base := strings.TrimSpace(resolved.DisplayName)
+		if base == "" {
+			base = strings.TrimSpace(resolved.Name)
+		}
+		displayName, handle, _ := PickUniqueAgentName(base, occupied, style, loc)
+		a.DisplayName = displayName
+		a.Name = handle
+		a.CustomName = true
+		saved, err := s.UpdateAgent(ctx, a)
+		if err != nil {
+			return updated, err
+		}
+		occupied = append(occupied, saved)
+		updated = append(updated, saved)
+	}
+	return updated, nil
+}

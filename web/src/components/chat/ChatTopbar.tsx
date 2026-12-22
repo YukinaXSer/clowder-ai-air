@@ -9,6 +9,7 @@ import {
   STATUS_META,
   isAgentReady,
   type Agent,
+  type CatGroupView,
   type CompanionSnapshot,
   type DetectedHarness,
   type Project,
@@ -17,6 +18,7 @@ import {
   type TopicRelation,
 } from "../../lib/api";
 import { buildCompanionTopbarTooltip } from "../../lib/companionDisplay";
+import type { FriendDirectTarget } from "../../lib/friendDirect";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import { getTopicDisplayTitle } from "../../lib/topicTitle";
@@ -27,6 +29,14 @@ import { TopicContextToast } from "../../ui/TopicContextMenu";
 import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { WorktreePopover, type BrowsingWorktree, type RemoveWorktrees } from "../../ui/WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
+import { TopbarFriendDirectGroup } from "./ChatTopbarFriendDirect";
+import { GroupTopbarLeft, GroupTopbarRight } from "./ChatTopbarGroupHeader";
+
+export interface ChatGroupContext {
+  group: CatGroupView;
+  myDeviceId: string;
+  onOpenInvite: () => void;
+}
 
 interface ChatTopbarProps {
   topic: Topic;
@@ -70,6 +80,11 @@ interface ChatTopbarProps {
   onQuoteFile: (refText: string) => void;
   onRemoveWorktrees: RemoveWorktrees;
   onJumpStreaming?: () => void;
+  friendTargets?: readonly FriendDirectTarget[];
+  activeDirectTarget?: FriendDirectTarget | null;
+  onToggleFriendTarget?: (target: FriendDirectTarget) => void;
+  groupCtx?: ChatGroupContext | null;
+  onMentionGroupCat?: (mentionText: string) => void;
 }
 
 type LocalizeFn = (zh: string, en: string) => string;
@@ -458,6 +473,9 @@ function NormalTopbarRight({
   onQuoteFile,
   onRemoveWorktrees,
   onJumpStreaming,
+  friendTargets,
+  activeDirectTarget,
+  onToggleFriendTarget,
   L,
 }: {
   topic: Topic;
@@ -483,6 +501,9 @@ function NormalTopbarRight({
   onQuoteFile: (refText: string) => void;
   onRemoveWorktrees: RemoveWorktrees;
   onJumpStreaming?: () => void;
+  friendTargets?: readonly FriendDirectTarget[];
+  activeDirectTarget?: FriendDirectTarget | null;
+  onToggleFriendTarget?: (target: FriendDirectTarget) => void;
   L: LocalizeFn;
 }) {
   const st = STATUS_META[topic.status] ?? STATUS_META.idle;
@@ -502,6 +523,14 @@ function NormalTopbarRight({
 
   return (
     <>
+      {friendTargets && friendTargets.length > 0 && (
+        <TopbarFriendDirectGroup
+          friendTargets={friendTargets}
+          activeDirectTarget={activeDirectTarget}
+          onToggleFriendTarget={onToggleFriendTarget}
+          L={L}
+        />
+      )}
       <LeadRoster
         topicId={topic.id}
         agents={agents}
@@ -647,6 +676,11 @@ export function ChatTopbar({
   onQuoteFile,
   onRemoveWorktrees,
   onJumpStreaming,
+  friendTargets,
+  activeDirectTarget,
+  onToggleFriendTarget,
+  groupCtx,
+  onMentionGroupCat,
 }: ChatTopbarProps) {
   const { isEn, L } = useI18n();
   const companionToggleLabel = sceneOpen
@@ -669,6 +703,14 @@ export function ChatTopbar({
             onOpenMemberSettings={onOpenMemberSettings}
             isEn={isEn}
             L={L}
+          />
+        ) : groupCtx ? (
+          <GroupTopbarLeft
+            group={groupCtx.group}
+            pinned={Boolean(topic.pinned)}
+            onRenameGroup={onRenameTopic}
+            onTogglePin={onTogglePin}
+            onOpenInspector={onToggleScene}
           />
         ) : (
           <NormalTopbarCrumb
@@ -702,6 +744,15 @@ export function ChatTopbar({
           >
             <PanelRight size={15} strokeWidth={1.7} />
           </button>
+        ) : groupCtx ? (
+          <GroupTopbarRight
+            group={groupCtx.group}
+            myDeviceId={groupCtx.myDeviceId}
+            sceneOpen={sceneOpen}
+            onMentionCat={(text) => onMentionGroupCat?.(text)}
+            onOpenInvite={groupCtx.onOpenInvite}
+            onToggleScene={onToggleScene}
+          />
         ) : (
           <NormalTopbarRight
             topic={topic}
@@ -727,6 +778,9 @@ export function ChatTopbar({
             onQuoteFile={onQuoteFile}
             onRemoveWorktrees={onRemoveWorktrees}
             onJumpStreaming={onJumpStreaming}
+            friendTargets={friendTargets}
+            activeDirectTarget={activeDirectTarget}
+            onToggleFriendTarget={onToggleFriendTarget}
             L={L}
           />
         )}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,11 @@ func runRelayCLI(args []string, out io.Writer) error {
 	fs.SetOutput(out)
 	addr := fs.String("addr", "127.0.0.1:8787", "HTTP listen address (put behind Nginx/Caddy HTTPS)")
 	token := fs.String("token", "", "optional relay access token (or env CLOWDER_RELAY_TOKEN)")
+	defaultRoomsDir := ""
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		defaultRoomsDir = filepath.Join(home, ".clowder-relay", "rooms")
+	}
+	roomsDir := fs.String("rooms-dir", defaultRoomsDir, "directory for encrypted group room SQLite & blob store (empty to disable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -30,12 +36,21 @@ func runRelayCLI(args []string, out io.Writer) error {
 	if tok == "" {
 		tok = strings.TrimSpace(os.Getenv("CLOWDER_RELAY_TOKEN"))
 	}
+	rDir := strings.TrimSpace(*roomsDir)
+	if envDir := strings.TrimSpace(os.Getenv("CLOWDER_RELAY_ROOMS_DIR")); envDir != "" {
+		rDir = envDir
+	}
 
 	webFS, err := server.EmbeddedWebFS()
 	if err != nil {
 		return fmt.Errorf("load embedded web assets: %w", err)
 	}
 	hub := relay.NewHub(tok, webFS, formatVersionString())
+	if rDir != "" {
+		if err := hub.EnableRooms(rDir); err != nil {
+			return fmt.Errorf("enable relay rooms store (%s): %w", rDir, err)
+		}
+	}
 	defer hub.Close()
 	httpSrv := &http.Server{
 		Addr:              strings.TrimSpace(*addr),

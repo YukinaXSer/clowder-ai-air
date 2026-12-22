@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Project, Topic } from "../../lib/api";
+import { isGroupTopic, type Agent, type Project, type Topic } from "../../lib/api";
 import {
   buildSidebarProjectGroups,
   canDragProjectGroups,
@@ -378,9 +378,13 @@ function useSidebarDerivedViews({
   collapsedProjectIds: Record<string, boolean>;
   collapsedParentIds: Record<string, boolean>;
 }) {
+  const nonGroupTopics = useMemo(
+    () => topics.filter((t) => !isGroupTopic(t)),
+    [topics],
+  );
   const { pool, items: filteredItems } = useMemo(
-    () => filterTopics(topics, archivedTopics, query, filter, companionTopicId),
-    [topics, archivedTopics, query, filter, companionTopicId],
+    () => filterTopics(nonGroupTopics, archivedTopics, query, filter, companionTopicId),
+    [nonGroupTopics, archivedTopics, query, filter, companionTopicId],
   );
 
   const mainList = useMemo(

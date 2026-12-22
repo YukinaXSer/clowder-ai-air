@@ -130,6 +130,8 @@ func dispatchCollabCommand(sub string, args []string, defaultDB string) (error, 
 		return runPeerCLI(args, defaultDB, os.Stdin, os.Stdout), true
 	case "friend", "friends":
 		return runFriendCLI(args, defaultDB, os.Stdin, os.Stdout), true
+	case "group", "groups":
+		return runGroupCLI(args, defaultDB, os.Stdout), true
 	case "topic":
 		return runTopicCLI(args, defaultDB, os.Stdin, os.Stdout), true
 	case "project", "projects":

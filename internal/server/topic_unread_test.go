@@ -439,3 +439,181 @@ func TestTopicReadClampsFutureUpToSeq(t *testing.T) {
 			lastMsg.Seq, afterNew.LastReadSeq, afterNew.UnreadCount)
 	}
 }
+
+func TestTopicsReadBatchEndpoint(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "read-batch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx := context.Background()
+	tpA, err := st.CreateTopic(ctx, store.Topic{Title: "批量已读 A"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpB, err := st.CreateTopic(ctx, store.Topic{Title: "批量已读 B"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpUntouched, err := st.CreateTopic(ctx, store.Topic{Title: "不处理 C"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// tpA: 2 agent messages + needs_reply status (batch read must clear unread without changing status).
+	var lastMsgA store.Message
+	for i := 0; i < 2; i++ {
+		msg, err := st.CreateMessage(ctx, store.Message{
+			TopicID:    tpA.ID,
+			Channel:    store.ChannelPublic,
+			SenderType: store.SenderAgent,
+			AgentID:    "pi",
+			Content:    "回复 A",
+			Status:     store.StatusComplete,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastMsgA = msg
+	}
+	if _, err := st.UpdateTopicStatus(ctx, tpA.ID, store.TopicNeedsReply, "", "请确认"); err != nil {
+		t.Fatal(err)
+	}
+
+	// tpB: manually marked unread with no messages.
+	if _, err := st.MarkTopicUnread(ctx, tpB.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// tpUntouched: 1 unread agent message that must remain untouched.
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpUntouched.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "pi",
+		Content:    "回复 C",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeA, err := st.GetTopic(ctx, tpA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeB, err := st.GetTopic(ctx, tpB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeA.UnreadCount != 2 || beforeB.UnreadCount != 1 {
+		t.Fatalf("unexpected initial unread counts: A=%d B=%d", beforeA.UnreadCount, beforeB.UnreadCount)
+	}
+
+	// Malformed payload returns 400.
+	respBad, err := http.Post(ts.URL+"/api/v1/topics/read-batch", "application/json", strings.NewReader(`{"topicIds":"bad"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	respBad.Body.Close()
+	if respBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed body: expected 400, got %d", respBad.StatusCode)
+	}
+
+	// Empty list succeeds with empty topics slice.
+	respEmpty, err := http.Post(ts.URL+"/api/v1/topics/read-batch", "application/json", strings.NewReader(`{"topicIds":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var emptyOut struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(respEmpty.Body).Decode(&emptyOut); err != nil {
+		respEmpty.Body.Close()
+		t.Fatal(err)
+	}
+	respEmpty.Body.Close()
+	if respEmpty.StatusCode != http.StatusOK || len(emptyOut.Topics) != 0 {
+		t.Fatalf("empty batch: expected 200 and 0 topics, got status=%d len=%d", respEmpty.StatusCode, len(emptyOut.Topics))
+	}
+
+	// Batch read with duplicates, blank strings, and nonexistent ID marks A & B cleanly.
+	payload, _ := json.Marshal(map[string]any{
+		"topicIds": []string{tpA.ID, " ", tpB.ID, tpA.ID, "nonexistent-topic"},
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/topics/read-batch", "application/json", strings.NewReader(string(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch read: expected 200, got %d", resp.StatusCode)
+	}
+	if len(out.Topics) != 2 {
+		t.Fatalf("batch read: expected 2 updated topics, got %d", len(out.Topics))
+	}
+
+	byID := make(map[string]store.Topic, len(out.Topics))
+	for _, tp := range out.Topics {
+		byID[tp.ID] = tp
+	}
+	gotA := byID[tpA.ID]
+	gotB := byID[tpB.ID]
+	if gotA.UnreadCount != 0 || gotA.LastReadSeq != lastMsgA.Seq {
+		t.Fatalf("tpA after batch read: unread=%d lastReadSeq=%d (want 0, %d)", gotA.UnreadCount, gotA.LastReadSeq, lastMsgA.Seq)
+	}
+	if gotA.Status != store.TopicNeedsReply || gotA.NeedsReplyNote != "请确认" {
+		t.Fatalf("tpA status/note must be preserved: status=%s note=%q", gotA.Status, gotA.NeedsReplyNote)
+	}
+	if !gotA.UpdatedAt.Equal(beforeA.UpdatedAt) {
+		t.Fatalf("tpA updatedAt must not bump: before=%v after=%v", beforeA.UpdatedAt, gotA.UpdatedAt)
+	}
+	if gotB.UnreadCount != 0 || gotB.LastReadSeq != 0 {
+		t.Fatalf("tpB after batch read: unread=%d lastReadSeq=%d (want 0, 0)", gotB.UnreadCount, gotB.LastReadSeq)
+	}
+	if !gotB.UpdatedAt.Equal(beforeB.UpdatedAt) {
+		t.Fatalf("tpB updatedAt must not bump: before=%v after=%v", beforeB.UpdatedAt, gotB.UpdatedAt)
+	}
+
+	gotC, err := st.GetTopic(ctx, tpUntouched.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotC.UnreadCount != 1 {
+		t.Fatalf("untouched topic must keep unread=1, got %d", gotC.UnreadCount)
+	}
+
+	// New agent message after batch read increments unread back to 1.
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpA.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "pi",
+		Content:    "批量已读后的新回复",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterNewA, err := st.GetTopic(ctx, tpA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterNewA.UnreadCount != 1 {
+		t.Fatalf("expected tpA unread=1 after new message, got %d", afterNewA.UnreadCount)
+	}
+}

@@ -8,24 +8,43 @@ export interface FriendOutboundResendInfo {
   agentId?: string;
 }
 
-/** Parses backend encodeFriendEventTopicKey format: "<threadId>|via=<via>|cat=<catName>". */
+export interface HumanDirectOutboundInfo {
+  friendDeviceId: string;
+  friendName: string;
+  targetCat: string;
+  via: string;
+  threadId?: string;
+  offline: boolean;
+  text: string;
+  peerTitle: string;
+}
+
+/** Parses backend encodeFriendEventTopicKeyFull format: "<threadId>|via=<via>|cat=<catName>[|src=<src>][|reply=<reply>]". */
 export function parseFriendEventTopicKey(raw?: string): {
   threadId: string;
   via: string;
   catName: string;
+  src: string;
+  reply: string;
 } {
   const parts = (raw ?? "").split("|");
   const threadId = (parts[0] ?? "").trim();
   let via = "";
   let catName = "";
+  let src = "";
+  let reply = "";
   for (const part of parts.slice(1)) {
     if (part.startsWith("via=")) {
       via = part.slice(4).trim().toLowerCase();
     } else if (part.startsWith("cat=")) {
       catName = part.slice(4).trim();
+    } else if (part.startsWith("src=")) {
+      src = part.slice(4).trim().toLowerCase();
+    } else if (part.startsWith("reply=")) {
+      reply = part.slice(6).trim().toLowerCase();
     }
   }
-  return { threadId, via, catName };
+  return { threadId, via, catName, src, reply };
 }
 
 /** Extracts the original outbound text, stripping the leading "【...】\n" failure header when present. */
@@ -82,6 +101,52 @@ export function resolveFriendOutboundResendInfo(dm: Message): FriendOutboundRese
     text,
     agentId: dm.agentId?.trim() || undefined,
   };
+}
+
+/** Returns human direct-send metadata when m is an outgoing user-direct friend message, else null. */
+export function resolveHumanDirectOutboundInfo(m: Message): HumanDirectOutboundInfo | null {
+  if (m.senderType !== "user" || m.peerDirection !== "out") return null;
+  const isFriend =
+    Boolean(m.peerTopicId?.startsWith("friend:")) ||
+    m.eventMeta?.eventType === "friend_message";
+  if (!isFriend) return null;
+
+  const friendDeviceId = extractFriendDeviceId(m);
+  if (!friendDeviceId) return null;
+
+  const { threadId, via, catName } = parseFriendEventTopicKey(m.eventMeta?.topicKey);
+  const friendName = (m.eventMeta?.sourceName ?? "").trim();
+  const text = extractFriendOutboundBody(m.content);
+
+  return {
+    friendDeviceId,
+    friendName,
+    targetCat: catName,
+    via,
+    threadId: threadId || undefined,
+    offline: via === "offline",
+    text,
+    peerTitle: (m.peerTopicTitle ?? "").trim(),
+  };
+}
+
+/** True when a later user-direct message in the topic already delivered the same payload. */
+export function isHumanDirectAlreadyResent(
+  messages: readonly Message[],
+  messageId: string,
+  info: HumanDirectOutboundInfo,
+): boolean {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx < 0) return false;
+  for (let i = idx + 1; i < messages.length; i += 1) {
+    const later = messages[i];
+    const laterInfo = resolveHumanDirectOutboundInfo(later);
+    if (!laterInfo || laterInfo.offline) continue;
+    if (laterInfo.friendDeviceId !== info.friendDeviceId) continue;
+    if (info.threadId && laterInfo.threadId && laterInfo.threadId !== info.threadId) continue;
+    if (laterInfo.text.trim() === info.text.trim()) return true;
+  }
+  return false;
 }
 
 /** True when a later outgoing DM in the same group already delivered the same payload. */

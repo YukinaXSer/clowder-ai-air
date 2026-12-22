@@ -317,3 +317,94 @@ func TestFriendsPatchProfileRejectsReservedAndOccupiedLANPorts(t *testing.T) {
 		t.Fatalf("expected 200 for auto port 0, got %d %s", recZero.Code, recZero.Body.String())
 	}
 }
+
+func TestFriendsHTTPDirectHumanValidationAndDelivery(t *testing.T) {
+	t.Parallel()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, rmA, _ := setupFriendsTestServer(t, hubSrv.URL, "政东")
+	srvB, stB, rmB, _ := setupFriendsTestServer(t, hubSrv.URL, "泽丰")
+
+	recCard := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recCard, httptest.NewRequest(http.MethodGet, "/api/v1/friends/card", nil))
+	var card friends.FriendCard
+	if err := json.Unmarshal(recCard.Body.Bytes(), &card); err != nil {
+		t.Fatalf("decode card: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (!rmB.Status().Connected || !rmA.Status().Connected) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	addBody, _ := json.Marshal(map[string]string{"code": card.FriendID})
+	recAdd := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recAdd, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAdd.Code != http.StatusOK {
+		t.Fatalf("add failed: %d %s", recAdd.Code, recAdd.Body.String())
+	}
+	recAcc := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recAcc, httptest.NewRequest(http.MethodPost, "/api/v1/friends/requests/"+rmA.Identity().DeviceID()+"/accept", strings.NewReader("{}")))
+	if recAcc.Code != http.StatusOK {
+		t.Fatalf("accept failed: %d %s", recAcc.Code, recAcc.Body.String())
+	}
+
+	// 1) DirectHuman on a regular work topic must be rejected with 400.
+	workTopic, err := stA.CreateTopic(context.Background(), store.Topic{Title: "普通话题"}, nil)
+	if err != nil {
+		t.Fatalf("create work topic: %v", err)
+	}
+	badBody, _ := json.Marshal(map[string]any{
+		"friend":      rmB.Identity().DeviceID(),
+		"text":        "非法直传",
+		"topicId":     workTopic.ID,
+		"directHuman": true,
+	})
+	recBad := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/friends/send", bytes.NewReader(badBody)))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for directHuman on non-friend topic, got %d %s", recBad.Code, recBad.Body.String())
+	}
+
+	// 2) Ensure dedicated friend topic on A and send a direct-human message.
+	recEnsure := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recEnsure, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+rmB.Identity().DeviceID()+"/topic", strings.NewReader("{}")))
+	if recEnsure.Code != http.StatusOK {
+		t.Fatalf("ensure friend topic: %d %s", recEnsure.Code, recEnsure.Body.String())
+	}
+	var friendTopicA store.Topic
+	if err := json.Unmarshal(recEnsure.Body.Bytes(), &friendTopicA); err != nil {
+		t.Fatalf("decode friend topic: %v", err)
+	}
+
+	directBody, _ := json.Marshal(map[string]any{
+		"friend":      rmB.Identity().DeviceID(),
+		"text":        "直传给对方默认猫",
+		"topicId":     friendTopicA.ID,
+		"directHuman": true,
+	})
+	recDirect := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recDirect, httptest.NewRequest(http.MethodPost, "/api/v1/friends/send", bytes.NewReader(directBody)))
+	if recDirect.Code != http.StatusOK {
+		t.Fatalf("direct human send failed: %d %s", recDirect.Code, recDirect.Body.String())
+	}
+
+	// Verify A recorded a public user message (not a DM trace).
+	msgsA, err := stA.ListMessages(context.Background(), friendTopicA.ID, 0)
+	if err != nil || len(msgsA) != 1 || msgsA[0].Channel != store.ChannelPublic || msgsA[0].SenderType != store.SenderUser {
+		t.Fatalf("expected 1 public user direct bubble in A friend topic, got %+v err=%v", msgsA, err)
+	}
+
+	// Verify B received the incoming event marked with src=human and friend name (not local cat name).
+	friendTopicB, err := stB.GetTopicByExternalKey(context.Background(), store.FriendTopicExternalKey(rmA.Identity().DeviceID()))
+	if err != nil {
+		t.Fatalf("get friend topic B: %v", err)
+	}
+	msgsB, err := stB.ListMessages(context.Background(), friendTopicB.ID, 0)
+	if err != nil || len(msgsB) == 0 || msgsB[0].EventMeta == nil || !strings.Contains(msgsB[0].EventMeta.TopicKey, "src=human") {
+		t.Fatalf("expected src=human friend_message on B, got %+v err=%v", msgsB, err)
+	}
+	if strings.Contains(msgsB[0].SenderName, "斑斑") {
+		t.Fatalf("expected human direct sender label without local cat name, got %q", msgsB[0].SenderName)
+	}
+}

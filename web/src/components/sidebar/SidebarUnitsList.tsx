@@ -276,18 +276,7 @@ function SidebarTreeTopicRow({
           pendingCount={ctx.topicPendingCounts?.get(t.id) ?? 0}
           L={L}
         />
-        {showActions && (
-          <CompactTopicRowActions
-            topic={t}
-            ctx={ctx}
-            archiveTitle={
-              row.hasChildren
-                ? L("归档本话题及子话题", "Archive topic and subtopics")
-                : L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")
-            }
-            L={L}
-          />
-        )}
+        {showActions && <CompactTopicRowActions topic={t} ctx={ctx} L={L} />}
       </div>
     </div>
   );

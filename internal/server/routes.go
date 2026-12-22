@@ -114,6 +114,16 @@ func (s *Server) registerAccountAndCollaborationRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/friends/{id}", s.handleRemoveFriend)
 	s.mux.HandleFunc("POST /api/v1/friends/{id}/probe", s.handleProbeFriend)
 	s.mux.HandleFunc("POST /api/v1/friends/{id}/topic", s.handleEnsureFriendTopic)
+
+	// Cat Groups (Ownerless E2EE Multi-Host Cat Collaboration)
+	s.mux.HandleFunc("GET /api/v1/groups", s.handleGetGroups)
+	s.mux.HandleFunc("POST /api/v1/groups", s.handleCreateGroup)
+	s.mux.HandleFunc("PATCH /api/v1/groups/{id}", s.handleUpdateGroup)
+	s.mux.HandleFunc("POST /api/v1/groups/{id}/invite", s.handleInviteGroupMembers)
+	s.mux.HandleFunc("POST /api/v1/groups/{id}/leave", s.handleLeaveGroup)
+	s.mux.HandleFunc("POST /api/v1/groups/sync", s.handleSyncGroups)
+	s.mux.HandleFunc("POST /api/v1/groups/{id}/messages", s.handleSendGroupMessageCLI)
+	s.mux.HandleFunc("GET /api/v1/groups/{id}/files/{fileId}", s.handleGetGroupFile)
 }
 
 func (s *Server) registerWorkbenchEntityRoutes() {
@@ -153,6 +163,7 @@ func (s *Server) registerWorkbenchEntityRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/auto-archive/run", s.handleRunTopicAutoArchive)
 	s.mux.HandleFunc("PUT /api/v1/topics/reorder", s.handleReorderTopics)
 	s.mux.HandleFunc("POST /api/v1/topics/unarchive-batch", s.handleUnarchiveTopicsBatch)
+	s.mux.HandleFunc("POST /api/v1/topics/read-batch", s.handleMarkTopicsReadBatch)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}", s.handleGetTopic)
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)

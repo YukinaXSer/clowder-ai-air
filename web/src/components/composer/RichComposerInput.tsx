@@ -17,7 +17,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { Agent, CatCafePreset, Work } from "../../lib/api";
-import { composerUrlRanges, tokenizeComposerHighlights } from "../../lib/composerHighlight";
+import { composerUrlRanges, tokenizeComposerHighlights, type FriendChipTarget } from "../../lib/composerHighlight";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import {
@@ -59,6 +59,7 @@ interface RichEditorDomSyncArgs {
   works: readonly Work[];
   topicTitles?: ReadonlyMap<string, string>;
   loopTitles?: ReadonlyMap<string, string>;
+  friendTargets?: readonly FriendChipTarget[];
   caretTick: number;
   resolvedLocale: string;
   composingRef: MutableRefObject<boolean>;
@@ -71,7 +72,7 @@ interface RichEditorDomSyncArgs {
 
 function useRichEditorChipsSync(args: Omit<RichEditorDomSyncArgs, "urlHighlight">) {
   const {
-    editorRef, value, agents, presets, works, topicTitles, loopTitles,
+    editorRef, value, agents, presets, works, topicTitles, loopTitles, friendTargets,
     caretTick, resolvedLocale, composingRef, focusedRef, pendingSelectionRef,
     lastSelectionRef, setPillHosts, onSelectionChange,
   } = args;
@@ -89,7 +90,7 @@ function useRichEditorChipsSync(args: Omit<RichEditorDomSyncArgs, "urlHighlight"
     const activeCaret = liveSel && liveSel.start === liveSel.end ? liveSel.start : undefined;
 
     const segments = tokenizeComposerHighlights(
-      value, agents, presets, activeCaret, works, topicTitles, loopTitles,
+      value, agents, presets, activeCaret, works, topicTitles, loopTitles, friendTargets,
     );
     const chipSegments = segments.filter((s) => s.isChip);
     const expectedTokens = chipSegments.map((s) => s.text);
@@ -124,7 +125,7 @@ function useRichEditorChipsSync(args: Omit<RichEditorDomSyncArgs, "urlHighlight"
       onSelectionChange(lastSelectionRef.current);
     }
   }, [
-    value, agents, presets, works, topicTitles, loopTitles, caretTick,
+    value, agents, presets, works, topicTitles, loopTitles, friendTargets, caretTick,
     onSelectionChange, resolvedLocale, editorRef, composingRef, focusedRef,
     pendingSelectionRef, lastSelectionRef, setPillHosts,
   ]);
@@ -440,6 +441,7 @@ interface RichComposerInputProps {
   works?: readonly Work[];
   topicTitles?: ReadonlyMap<string, string>;
   loopTitles?: ReadonlyMap<string, string>;
+  friendTargets?: readonly FriendChipTarget[];
   onChange: (nextText: string) => void;
   onSelectionChange: (sel: { start: number; end: number }) => void;
   onFocusChange: (focused: boolean) => void;
@@ -479,7 +481,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
   function RichComposerInput(props, ref) {
     const {
       value, placeholder, placeholderContent, className, autoFocus = false,
-      agents, presets, works = [], topicTitles, loopTitles, onChange, onSelectionChange,
+      agents, presets, works = [], topicTitles, loopTitles, friendTargets, onChange, onSelectionChange,
       onFocusChange, onCompositionStateChange, onPasteFilesOrLongText, onKeyDown,
     } = props;
     const { resolvedLocale } = useI18n();
@@ -502,7 +504,7 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
 
     useRichEditorDomSync({
       editorRef: refs.editorRef, urlHighlight, value, agents, presets, works,
-      topicTitles, loopTitles, caretTick, resolvedLocale, composingRef: refs.composingRef,
+      topicTitles, loopTitles, friendTargets, caretTick, resolvedLocale, composingRef: refs.composingRef,
       focusedRef: refs.focusedRef, pendingSelectionRef: refs.pendingSelectionRef,
       lastSelectionRef: refs.lastSelectionRef, setPillHosts, onSelectionChange,
     });

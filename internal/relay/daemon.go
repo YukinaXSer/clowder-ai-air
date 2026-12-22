@@ -45,6 +45,9 @@ type PeerRecvHandler func(ctx context.Context, fromDeviceID string, payload json
 // PeerStatusHandler observes real-time online/offline updates for watched peer device IDs.
 type PeerStatusHandler func(deviceID string, online bool, deviceName string)
 
+// RoomEventHandler observes real-time encrypted room push events delivered over the relay WS.
+type RoomEventHandler func(op string, payload json.RawMessage)
+
 // Manager runs inside the local Clowder daemon, maintaining the outbound E2EE tunnel
 // to the official (or custom self-hosted) relay and handling pairing & remote dispatch.
 type Manager struct {
@@ -52,24 +55,28 @@ type Manager struct {
 	localHandler http.Handler
 	version      string
 
-	mu              sync.RWMutex
-	policy          Policy
-	running         bool
-	connected       bool
-	lastError       string
-	demandPeerRelay bool
-	loopCancel      context.CancelFunc
-	loopDone        chan struct{}
-	connCancel      context.CancelFunc
-	writeMu         sync.Mutex
-	activeConn      *websocket.Conn
-	sessions        map[string]*daemonSession
-	peerWaiters     map[string]chan peerReply
-	watchedPeers    []string
-	onPairedFn      func(client PairedClient)
-	onStatusFn      func(StatusView)
-	onPeerRecvFn    PeerRecvHandler
-	onPeerStatusFn  PeerStatusHandler
+	mu                 sync.RWMutex
+	policy             Policy
+	running            bool
+	connected          bool
+	lastError          string
+	demandPeerRelay    bool
+	loopCancel         context.CancelFunc
+	loopDone           chan struct{}
+	connCancel         context.CancelFunc
+	writeMu            sync.Mutex
+	activeConn         *websocket.Conn
+	sessions           map[string]*daemonSession
+	peerWaiters        map[string]chan peerReply
+	watchedPeers       []string
+	onPairedFn         func(client PairedClient)
+	onStatusFn         func(StatusView)
+	onPeerRecvFn       PeerRecvHandler
+	onPeerStatusFn     PeerStatusHandler
+	extraPeerStatusFns []PeerStatusHandler
+	onRoomEventFn      RoomEventHandler
+	onRoomConnFn       func()
+	peerWatchExtra     map[string][]string
 }
 
 type daemonSession struct {
@@ -220,6 +227,7 @@ func (m *Manager) WatchPeers(deviceIDs []string) {
 	}
 	m.mu.Lock()
 	m.watchedPeers = clean
+	merged := m.mergedWatchedPeersLocked()
 	conn := m.activeConn
 	m.mu.Unlock()
 
@@ -227,7 +235,7 @@ func (m *Manager) WatchPeers(deviceIDs []string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
 			Op:        "peer_watch",
-			DeviceIDs: clean,
+			DeviceIDs: merged,
 		})
 		cancel()
 	}
@@ -643,9 +651,13 @@ func (m *Manager) activateRelayConn(conn *websocket.Conn, cancel context.CancelF
 	m.connCancel = cancel
 	m.connected = true
 	m.lastError = ""
-	watched := append([]string(nil), m.watchedPeers...)
+	watched := m.mergedWatchedPeersLocked()
+	onRoomConn := m.onRoomConnFn
 	m.mu.Unlock()
 	m.notifyStatus()
+	if onRoomConn != nil {
+		go onRoomConn()
+	}
 	return watched
 }
 
@@ -661,7 +673,8 @@ func (m *Manager) deactivateRelayConn(conn *websocket.Conn) {
 	waiters := m.peerWaiters
 	m.peerWaiters = make(map[string]chan peerReply)
 	onStatus := m.onPeerStatusFn
-	watchedCopy := append([]string(nil), m.watchedPeers...)
+	extraStatus := append([]PeerStatusHandler(nil), m.extraPeerStatusFns...)
+	watchedCopy := m.mergedWatchedPeersLocked()
 	m.mu.Unlock()
 
 	for _, s := range sessions {
@@ -673,9 +686,12 @@ func (m *Manager) deactivateRelayConn(conn *websocket.Conn) {
 		default:
 		}
 	}
-	if onStatus != nil {
-		for _, pid := range watchedCopy {
+	for _, pid := range watchedCopy {
+		if onStatus != nil {
 			onStatus(pid, false, "")
+		}
+		for _, fn := range extraStatus {
+			fn(pid, false, "")
 		}
 	}
 	m.notifyStatus()
@@ -696,9 +712,15 @@ func (m *Manager) dispatchRelayEnvelope(ctx context.Context, conn *websocket.Con
 	case "peer_status":
 		m.mu.RLock()
 		fn := m.onPeerStatusFn
+		extra := append([]PeerStatusHandler(nil), m.extraPeerStatusFns...)
 		m.mu.RUnlock()
-		if fn != nil && env.DeviceID != "" && env.Online != nil {
-			fn(env.DeviceID, *env.Online, env.DeviceName)
+		if env.DeviceID != "" && env.Online != nil {
+			if fn != nil {
+				fn(env.DeviceID, *env.Online, env.DeviceName)
+			}
+			for _, efn := range extra {
+				efn(env.DeviceID, *env.Online, env.DeviceName)
+			}
 		}
 	case "peer_ack":
 		m.resolvePeerWaiter(env.SessionID, peerReply{payload: env.Payload})
@@ -710,56 +732,9 @@ func (m *Manager) dispatchRelayEnvelope(ctx context.Context, conn *websocket.Con
 		m.resolvePeerWaiter(env.SessionID, peerReply{errText: errTxt})
 	case "peer_recv":
 		go m.handlePeerRecv(ctx, conn, env)
+	case "room_msg", "room_invite", "room_member", "room_working":
+		m.dispatchRoomEvent(env.Op, env.Payload)
 	}
-}
-
-func (m *Manager) resolvePeerWaiter(reqID string, rep peerReply) {
-	if reqID == "" {
-		return
-	}
-	m.mu.Lock()
-	ch := m.peerWaiters[reqID]
-	delete(m.peerWaiters, reqID)
-	m.mu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- rep:
-		default:
-		}
-	}
-}
-
-func (m *Manager) handlePeerRecv(ctx context.Context, conn *websocket.Conn, env Envelope) {
-	m.mu.RLock()
-	fn := m.onPeerRecvFn
-	m.mu.RUnlock()
-	if fn == nil {
-		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
-			Op:        "peer_err",
-			DeviceID:  env.FromDeviceID,
-			SessionID: env.SessionID,
-			Error:     "friends_unavailable",
-		})
-		return
-	}
-	hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	ackPayload, err := fn(hctx, env.FromDeviceID, env.Payload)
-	if err != nil {
-		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
-			Op:        "peer_err",
-			DeviceID:  env.FromDeviceID,
-			SessionID: env.SessionID,
-			Error:     err.Error(),
-		})
-		return
-	}
-	_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{
-		Op:        "peer_ack",
-		DeviceID:  env.FromDeviceID,
-		SessionID: env.SessionID,
-		Payload:   ackPayload,
-	})
 }
 
 func (m *Manager) closeSession(sessionID string) {

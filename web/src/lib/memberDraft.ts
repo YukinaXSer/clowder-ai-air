@@ -89,6 +89,38 @@ export function parseMemberAliases(aliasesText: string): string[] {
     .filter(Boolean);
 }
 
+export function buildMemberSyncSignature(agent: Agent, uiStyle: string): string {
+  return [
+    agent.id,
+    agent.displayName,
+    agent.name,
+    agent.customName ? "1" : "0",
+    agent.avatar,
+    agent.color,
+    agent.adapter,
+    agent.accountId ?? "",
+    agent.model,
+    agent.reasoningEffort ?? "",
+    agent.codexServiceTier ?? "",
+    agent.available ? "1" : "0",
+    agent.aliases.join(","),
+    uiStyle,
+  ].join("|");
+}
+
+export function shouldRollbackFailedMemberDraft(
+  targetDraft: Agent,
+  targetAliasesText: string,
+  saved?: Agent,
+): boolean {
+  if (!saved) return false;
+  return (
+    targetDraft.displayName === saved.displayName &&
+    targetDraft.name === saved.name &&
+    targetAliasesText === saved.aliases.join(", ")
+  );
+}
+
 export function buildMemberUpdatePayload(
   draft: Agent,
   aliasesText: string,
@@ -97,11 +129,14 @@ export function buildMemberUpdatePayload(
 ): { ok: true; payload: MemberSavePayload } | { ok: false; error: string } {
   const displayName = draft.displayName.trim();
   const rawName = draft.name.trim();
-  if (!displayName && !rawName) {
+  const validDisplayKey = normalizeMemberNameKey(displayName);
+  const validNameKey = normalizeMemberNameKey(rawName);
+  if (!validDisplayKey && !validNameKey) {
     return { ok: false, error: tr("请填写成员名称", "Please enter a member name") };
   }
-  const name = rawName || deriveMentionHandle(displayName);
-  const resolvedDisplay = displayName || name;
+  const effectiveDisplay = validDisplayKey ? displayName : rawName;
+  const name = validNameKey ? rawName : deriveMentionHandle(effectiveDisplay);
+  const resolvedDisplay = effectiveDisplay || name;
 
   const nameEdited =
     !saved || resolvedDisplay !== saved.displayName || name !== saved.name;

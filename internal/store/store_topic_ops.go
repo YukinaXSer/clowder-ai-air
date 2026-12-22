@@ -243,6 +243,86 @@ func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64
 	return s.GetTopic(ctx, topicID)
 }
 
+// MarkTopicsRead batch-marks the given topics as read in a single transaction
+// without bumping updated_at or last_activity_at, returning all matched updated topics.
+func (s *Store) MarkTopicsRead(ctx context.Context, topicIDs []string) ([]Topic, error) {
+	uniqueIDs := make([]string, 0, len(topicIDs))
+	seen := make(map[string]struct{}, len(topicIDs))
+	for _, rawID := range topicIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return []Topic{}, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for start := 0; start < len(uniqueIDs); start += topicBatchQueryChunkSize {
+		end := min(start+topicBatchQueryChunkSize, len(uniqueIDs))
+		chunk := uniqueIDs[start:end]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, string(StatusStreaming))
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		// perf:allow chunked IN-clause batch query (max topicBatchQueryChunkSize IDs per query)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE topics
+			SET last_read_seq = COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = topics.id AND status != ?), 0),
+			    manual_unread = 0
+			WHERE id IN (`+placeholders(len(chunk))+`)`, args...); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	topics := make([]Topic, 0, len(uniqueIDs))
+	for start := 0; start < len(uniqueIDs); start += topicBatchQueryChunkSize {
+		end := min(start+topicBatchQueryChunkSize, len(uniqueIDs))
+		chunk := uniqueIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		// perf:allow chunked IN-clause batch query (max topicBatchQueryChunkSize IDs per query)
+		rows, err := s.db.QueryContext(ctx, `SELECT `+topicSelectCols+` FROM topics t WHERE t.id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			tp, err := scanTopic(rows)
+			if err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			topics = append(topics, tp)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	if err := s.hydrateTopicsMeta(ctx, topics); err != nil {
+		return nil, err
+	}
+	return topics, nil
+}
+
 // MarkTopicUnread marks a topic as unread without bumping updated_at or last_activity_at.
 // If the topic has completed public agent/event/schedule messages, last_read_seq is also
 // rolled back by 1 below the latest such message so subsequent arrivals increment cleanly.

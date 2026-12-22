@@ -9,8 +9,49 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+// MemoryTooLongError reports a rejected living memory write whose content exceeds its rune limit.
+type MemoryTooLongError struct {
+	MemoryID string
+	Length   int
+	Limit    int
+	Message  string
+}
+
+func (e *MemoryTooLongError) Error() string {
+	if e == nil {
+		return ErrMemoryTooLong.Error()
+	}
+	if strings.TrimSpace(e.Message) != "" {
+		return e.Message
+	}
+	return ErrMemoryTooLong.Error()
+}
+
+func (e *MemoryTooLongError) Is(target error) bool {
+	return target == ErrMemoryTooLong
+}
+
+func checkMemoryContentLimit(loc i18n.Locale, id, trimmedContent string, limit int) error {
+	n := utf8.RuneCountInString(trimmedContent)
+	if n <= limit {
+		return nil
+	}
+	msg := i18n.Pick(
+		loc,
+		fmt.Sprintf("记忆内容超出字数上限（当前 %d 字，上限 %d 字），请压紧精简后重写", n, limit),
+		fmt.Sprintf("memory content exceeds character limit (%d / %d chars); please tighten and rewrite", n, limit),
+	)
+	return &MemoryTooLongError{
+		MemoryID: id,
+		Length:   n,
+		Limit:    limit,
+		Message:  msg,
+	}
+}
 
 // CreateMemory appends a new custom living memory definition.
 func (m *Manager) CreateMemory(ctx context.Context, in CreateMemoryInput) (Memory, error) {
@@ -25,6 +66,11 @@ func (m *Manager) CreateMemory(ctx context.Context, in CreateMemoryInput) (Memor
 		return Memory{}, err
 	}
 	if err := store.CheckMaxBytes("content", in.Content, store.MaxSchedulePromptBytes); err != nil {
+		return Memory{}, err
+	}
+	maxChars := clampMaxChars(in.MaxChars)
+	trimmedContent := strings.TrimSpace(in.Content)
+	if err := checkMemoryContentLimit(m.resolvedLocale(ctx), "", trimmedContent, maxChars); err != nil {
 		return Memory{}, err
 	}
 	m.mu.Lock()
@@ -59,11 +105,11 @@ func (m *Manager) CreateMemory(ctx context.Context, in CreateMemoryInput) (Memor
 		ID:            shortID("mem_"),
 		Title:         title,
 		Prompt:        prompt,
-		MaxChars:      in.MaxChars,
+		MaxChars:      maxChars,
 		VisibleAgents: vis,
 		AutoUpdate:    autoUpd,
 		SyncCLI:       syncCLI,
-		Content:       truncateRunes(strings.TrimSpace(in.Content), clampMaxChars(in.MaxChars)),
+		Content:       trimmedContent,
 		Sources:       []string{},
 		UpdatedAt:     nowStr,
 		SortOrder:     maxOrder + 1,
@@ -111,6 +157,7 @@ func (m *Manager) UpdateMemory(ctx context.Context, id string, in UpdateMemoryIn
 	if err := validateUpdateMemoryInput(in); err != nil {
 		return Memory{}, err
 	}
+	loc := m.resolvedLocale(ctx)
 	id = strings.TrimSpace(id)
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
@@ -132,6 +179,17 @@ func (m *Manager) UpdateMemory(ctx context.Context, id string, in UpdateMemoryIn
 	if in.ByAgent && !cur.AutoUpdate {
 		m.mu.Unlock()
 		return Memory{}, ErrMemoryLocked
+	}
+	effectiveMaxChars := clampMaxChars(cur.MaxChars)
+	if in.MaxChars != nil {
+		effectiveMaxChars = clampMaxChars(*in.MaxChars)
+	}
+	if in.Content != nil {
+		trimmedContent := strings.TrimSpace(*in.Content)
+		if err := checkMemoryContentLimit(loc, cur.ID, trimmedContent, effectiveMaxChars); err != nil {
+			m.mu.Unlock()
+			return Memory{}, err
+		}
 	}
 	prevSync := cur.SyncCLI
 	contentChanged := applyMemoryUpdate(&cur, in, m.nowFn())
@@ -180,7 +238,7 @@ func applyMemoryUpdate(cur *Memory, in UpdateMemoryInput, now time.Time) bool {
 	}
 	contentChanged := false
 	if in.Content != nil {
-		trimmed := truncateRunes(strings.TrimSpace(*in.Content), clampMaxChars(cur.MaxChars))
+		trimmed := strings.TrimSpace(*in.Content)
 		if trimmed != cur.Content {
 			contentChanged = true
 		}
@@ -224,6 +282,10 @@ func (m *Manager) DeleteMemoryByActor(ctx context.Context, id string, byAgent bo
 	}
 	m.memories = slices.Delete(m.memories, idx, idx+1)
 	err := m.saveMemoriesLocked()
+	if err == nil && slices.Contains(backfillPresetIDs, removed.ID) {
+		m.cfg.SeededPresetIDs = dedupeStrings(append(m.cfg.SeededPresetIDs, removed.ID))
+		err = m.saveConfigLocked()
+	}
 	m.mu.Unlock()
 	if err != nil {
 		return err

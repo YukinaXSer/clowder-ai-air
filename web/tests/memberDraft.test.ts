@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Agent } from "../src/lib/api.ts";
 import {
   applyAgentOrder,
+  buildMemberSyncSignature,
   buildMemberUpdatePayload,
   deriveMentionHandle,
   findDuplicateMemberName,
@@ -12,6 +13,7 @@ import {
   reorderAgentIds,
   resolveMemberDeleteError,
   resolvePostDeleteSelectedId,
+  shouldRollbackFailedMemberDraft,
   supportsFast,
   type MemberDeleteErrorState,
 } from "../src/lib/memberDraft.ts";
@@ -220,4 +222,47 @@ test("member delete selection and error scoping ignore switched members", () => 
   assert.equal(resolveMemberDeleteError(err, "a"), "boom");
   assert.equal(resolveMemberDeleteError(err, "b"), "");
   assert.equal(resolveMemberDeleteError(null, "a"), "");
+});
+
+test("buildMemberUpdatePayload rejects pure-@ names and sync/rollback helpers track discrete vs text edits", () => {
+  const pureAt = buildMemberUpdatePayload(
+    makeAgent({ displayName: "@@@", name: "@@" }),
+    "",
+  );
+  assert.equal(pureAt.ok, false);
+
+  const saved = makeAgent({
+    id: "devin",
+    name: "丁丁",
+    displayName: "丁丁",
+    customName: false,
+    adapter: "devin",
+    aliases: ["dd"],
+  });
+
+  // Discrete control change (harness switch) rolls back on server failure.
+  assert.equal(
+    shouldRollbackFailedMemberDraft({ ...saved, adapter: "antigravity" }, "dd", saved),
+    true,
+  );
+  // Text input edits (name / displayName / aliases) stay intact on failure so user can keep typing.
+  assert.equal(
+    shouldRollbackFailedMemberDraft({ ...saved, displayName: "斑斑" }, "dd", saved),
+    false,
+  );
+  assert.equal(
+    shouldRollbackFailedMemberDraft({ ...saved, name: "斑斑" }, "dd", saved),
+    false,
+  );
+  assert.equal(
+    shouldRollbackFailedMemberDraft(saved, "dd, new-alias", saved),
+    false,
+  );
+
+  // Sync signature changes when adapter, model, customName, or aliases change.
+  const baseSig = buildMemberSyncSignature(saved, "catcafe");
+  assert.notEqual(buildMemberSyncSignature({ ...saved, adapter: "antigravity" }, "catcafe"), baseSig);
+  assert.notEqual(buildMemberSyncSignature({ ...saved, customName: true }, "catcafe"), baseSig);
+  assert.notEqual(buildMemberSyncSignature({ ...saved, model: "gpt-5" }, "catcafe"), baseSig);
+  assert.notEqual(buildMemberSyncSignature({ ...saved, aliases: ["dd", "x"] }, "catcafe"), baseSig);
 });

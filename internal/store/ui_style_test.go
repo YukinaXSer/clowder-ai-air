@@ -124,3 +124,57 @@ func TestUIStyleResolutionAndCustomNameMigration(t *testing.T) {
 		t.Fatal("expected error for invalid locale")
 	}
 }
+
+func TestReconcileAgentNamesForStyleAndLocale(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "reconcile.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Seed two legacy default-following codex members plus one custom member named "Codex".
+	for _, a := range []Agent{
+		{ID: "codex-1", Name: "Codex", DisplayName: "Codex", CustomName: false, Adapter: "codex", Available: true},
+		{ID: "codex-2", Name: "Codex", DisplayName: "Codex", CustomName: false, Adapter: "codex", Available: true},
+		{ID: "custom-codex", Name: "Codex", DisplayName: "Codex", CustomName: true, Adapter: "claude", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create %s: %v", a.ID, err)
+		}
+	}
+
+	changed, err := st.ReconcileAgentNamesForStyleAndLocale(ctx, UIStyleMinimal, i18n.LocaleZhCN)
+	if err != nil {
+		t.Fatalf("reconcile minimal: %v", err)
+	}
+	if len(changed) != 2 {
+		t.Fatalf("expected both colliding default codex agents to be reconciled, got %+v", changed)
+	}
+
+	all, err := st.ListAgents(ctx)
+	if err != nil {
+		t.Fatalf("list agents: %v", err)
+	}
+	resolved := ResolveAgentsForStyleAndLocale(all, UIStyleMinimal, i18n.LocaleZhCN)
+	byID := map[string]Agent{}
+	seen := map[string]bool{}
+	for _, a := range resolved {
+		byID[a.ID] = a
+		k := NormalizeAgentNameKey(a.DisplayName)
+		if seen[k] {
+			t.Fatalf("duplicate resolved name %q after reconcile: %+v", a.DisplayName, resolved)
+		}
+		seen[k] = true
+	}
+	if byID["custom-codex"].DisplayName != "Codex" {
+		t.Fatalf("custom member must keep Codex, got %+v", byID["custom-codex"])
+	}
+	if byID["codex-1"].DisplayName != "Codex 2" || !byID["codex-1"].CustomName {
+		t.Fatalf("expected codex-1 -> Codex 2 (customName=true), got %+v", byID["codex-1"])
+	}
+	if byID["codex-2"].DisplayName != "Codex 3" || !byID["codex-2"].CustomName {
+		t.Fatalf("expected codex-2 -> Codex 3 (customName=true), got %+v", byID["codex-2"])
+	}
+}

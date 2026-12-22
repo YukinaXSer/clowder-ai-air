@@ -121,6 +121,7 @@ type SendRequest struct {
 	LocalAgentID  string `json:"agentId,omitempty"`
 	LocalCatName  string `json:"catName,omitempty"`
 	IsFriendTopic bool   `json:"isFriendTopic,omitempty"`
+	DirectHuman   bool   `json:"directHuman,omitempty"`
 	Hop           int    `json:"hop,omitempty"`
 }
 
@@ -139,15 +140,17 @@ type SendResult struct {
 
 // IncomingMessage is delivered to the engine when an authenticated friend message arrives.
 type IncomingMessage struct {
-	Friend        Friend
-	FromCatName   string
-	TargetCatID   string
-	TargetCatName string
-	Text          string
-	ThreadID      string
-	Hop           int
-	Via           TransportVia
-	MatchedRoute  *ThreadRoute // non-nil when replying to an existing local thread
+	Friend             Friend
+	FromCatName        string
+	FromHuman          bool
+	TargetCatID        string
+	TargetCatName      string
+	Text               string
+	ThreadID           string
+	Hop                int
+	Via                TransportVia
+	MatchedRoute       *ThreadRoute // non-nil when replying to an existing local thread
+	MatchedDirectHuman bool         // true when replying to a thread whose latest local turn was human direct-send
 }
 
 // IncomingResult is returned by the engine after persisting/dispatching an incoming message.
@@ -214,6 +217,7 @@ type messagePayload struct {
 	ThreadID       string      `json:"threadId"`
 	Hop            int         `json:"hop"`
 	FromCatName    string      `json:"fromCatName,omitempty"`
+	FromHuman      bool        `json:"fromHuman,omitempty"`
 	ToCatName      string      `json:"toCatName,omitempty"`
 	Text           string      `json:"text"`
 	SenderName     string      `json:"senderName,omitempty"`

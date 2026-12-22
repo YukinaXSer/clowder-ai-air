@@ -1,4 +1,5 @@
 import {
+  ArrowUpRight,
   Bell,
   FileCode2,
   FileText,
@@ -31,6 +32,7 @@ export interface PillHost {
 
 const PILL_CLASS_BY_KIND: Record<Exclude<HighlightKind, "plain">, string> = {
   mention: "composer-pill is-mention",
+  friend: "composer-pill is-friend",
   group: "composer-pill is-group",
   mode: "composer-pill is-mode",
   file: "composer-pill is-file",
@@ -60,6 +62,23 @@ export function renderPillInner(seg: HighlightSegment) {
       <>
         <AgentAvatar agent={seg.agent} size={AVATAR_SIZE.inline} />
         <span className="composer-pill-label">{seg.agent.displayName || seg.agent.name}</span>
+      </>
+    );
+  }
+  if (seg.kind === "friend" && seg.friendTarget) {
+    const ft = seg.friendTarget;
+    const avatarAgent = {
+      displayName: ft.catName || ft.friendName,
+      name: ft.catName || ft.friendName,
+      avatar: ft.avatar,
+      color: ft.color,
+      adapter: ft.adapter,
+    };
+    return (
+      <>
+        <ArrowUpRight size={11.5} className="composer-pill-ico" />
+        <AgentAvatar agent={avatarAgent} size={AVATAR_SIZE.inline} />
+        <span className="composer-pill-label">{ft.displayLabel}</span>
       </>
     );
   }
@@ -129,6 +148,12 @@ export function pillTitle(seg: HighlightSegment): string {
       `@${seg.agent.name} (Backspace to remove)`,
     );
   }
+  if (seg.kind === "friend" && seg.friendTarget) {
+    return tr(
+      `本条直传给 ${seg.friendTarget.displayLabel}（Backspace 整颗删除）`,
+      `Direct-send this message to ${seg.friendTarget.displayLabel} (Backspace to remove)`,
+    );
+  }
   if (seg.kind === "file" && seg.fileRef) return seg.fileRef.raw;
   if (seg.kind === "work" && seg.workRef) {
     const ver = seg.workRef.version ? ` v${seg.workRef.version}` : "";
@@ -183,6 +208,8 @@ export function refreshPillHostsMetadata(
       host.seg.loopLabel === nextSeg.loopLabel &&
       host.seg.agent?.displayName === nextSeg.agent?.displayName &&
       host.seg.agent?.avatar === nextSeg.agent?.avatar &&
+      host.seg.friendTarget?.displayLabel === nextSeg.friendTarget?.displayLabel &&
+      host.seg.friendTarget?.avatar === nextSeg.friendTarget?.avatar &&
       host.el.title === pillTitle(nextSeg)
     ) {
       return host;

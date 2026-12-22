@@ -115,6 +115,11 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 			hop = 1
 		}
 	}
+	if req.DirectHuman {
+		// Human direct-send begins a fresh human-initiated turn; never block on prior automatic hop count.
+		hop = 1
+		origin = false
+	}
 	if hop <= 0 {
 		hop = 1
 	}
@@ -139,15 +144,19 @@ func (m *Manager) sealOutgoingMessagePacket(
 	}
 	st := m.store.snapshot()
 	myCats, _ := m.LocalExposedCats(ctx)
-	fromCat := strings.TrimSpace(req.LocalCatName)
-	if fromCat == "" && len(myCats) > 0 {
-		fromCat = myCats[0].Name
+	fromCat := ""
+	if !req.DirectHuman {
+		fromCat = strings.TrimSpace(req.LocalCatName)
+		if fromCat == "" && len(myCats) > 0 {
+			fromCat = myCats[0].Name
+		}
 	}
 	payloadBytes, err := json.Marshal(messagePayload{
 		ReqID:          reqID,
 		ThreadID:       threadID,
 		Hop:            hop,
 		FromCatName:    sanitizeDisplayLabel(fromCat, 48),
+		FromHuman:      req.DirectHuman,
 		ToCatName:      sanitizeDisplayLabel(req.TargetCat, 48),
 		Text:           text,
 		SenderName:     st.Profile.DisplayName,
@@ -192,6 +201,7 @@ func (m *Manager) finalizeOutgoingSend(
 			LocalAgentID:   req.LocalAgentID,
 			FriendCatName:  targetCat,
 			Origin:         origin,
+			DirectHuman:    req.DirectHuman,
 			LastHop:        hop,
 		})
 	}
@@ -555,19 +565,22 @@ func (m *Manager) processIncomingMessage(
 	m.mu.RUnlock()
 
 	fromCatClean := sanitizeDisplayLabel(req.FromCatName, 48)
+	matchedDirectHuman := matched != nil && matched.DirectHuman
 	var res IncomingResult
 	if handler != nil {
 		var herr error
 		res, herr = handler(ctx, IncomingMessage{
-			Friend:        friend,
-			FromCatName:   fromCatClean,
-			TargetCatID:   targetCatID,
-			TargetCatName: targetCatName,
-			Text:          req.Text,
-			ThreadID:      req.ThreadID,
-			Hop:           req.Hop,
-			Via:           via,
-			MatchedRoute:  matched,
+			Friend:             friend,
+			FromCatName:        fromCatClean,
+			FromHuman:          req.FromHuman,
+			TargetCatID:        targetCatID,
+			TargetCatName:      targetCatName,
+			Text:               req.Text,
+			ThreadID:           req.ThreadID,
+			Hop:                req.Hop,
+			Via:                via,
+			MatchedRoute:       matched,
+			MatchedDirectHuman: matchedDirectHuman,
 		})
 		if herr != nil {
 			return nil, herr
@@ -594,6 +607,7 @@ func (m *Manager) processIncomingMessage(
 			LocalAgentID:   localAgentID,
 			FriendCatName:  fromCatClean,
 			Origin:         origin,
+			DirectHuman:    matchedDirectHuman,
 			LastHop:        req.Hop,
 		})
 	}

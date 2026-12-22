@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -458,4 +459,237 @@ func TestAgentNameUniquenessGuard(t *testing.T) {
 		}
 		seenNames[key] = true
 	}
+}
+
+func TestSwitchHarnessPreservesDefaultAgentNameAndStyleSwitchDedup(t *testing.T) {
+	restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+	defer restoreHost()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "harness-rename-dedup.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	for _, ag := range []store.Agent{
+		{ID: "antigravity", Name: "Antigravity", DisplayName: "Antigravity", Adapter: "antigravity", Available: true},
+		{ID: "devin", Name: "Devin", DisplayName: "Devin", Adapter: "devin", Available: true},
+		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true},
+		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, ag); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	doJSON := func(method, url string, payload map[string]any) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(method, url, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, url, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	assertNoDuplicateNames := func(stage string) []store.Agent {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/v1/agents")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("[%s] GET /api/v1/agents: err=%v status=%v", stage, err, resp.StatusCode)
+		}
+		defer resp.Body.Close()
+		var listOut struct {
+			Agents []store.Agent `json:"agents"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&listOut); err != nil {
+			t.Fatalf("[%s] decode agents: %v", stage, err)
+		}
+		seen := map[string]string{}
+		for _, ag := range listOut.Agents {
+			for _, raw := range []string{ag.DisplayName, ag.Name} {
+				k := store.NormalizeAgentNameKey(raw)
+				if prevID, dup := seen[k]; dup && prevID != ag.ID {
+					t.Fatalf("[%s] duplicate agent identity %q between %s and %s: %+v", stage, k, prevID, ag.ID, listOut.Agents)
+				}
+				seen[k] = ag.ID
+			}
+		}
+		return listOut.Agents
+	}
+
+	// 1. Switching harness on default-following "丁丁" (devin -> antigravity) when "斑斑" already exists
+	// must NOT fail with 409 or rename it to "斑斑"; it must keep "丁丁" and lock customName=true.
+	code, switched := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/devin", map[string]any{
+		"adapter":   "antigravity",
+		"available": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 switching devin -> antigravity, got %d (%v)", code, switched)
+	}
+	if switched["displayName"] != "丁丁" || switched["name"] != "丁丁" || switched["customName"] != true || switched["adapter"] != "antigravity" {
+		t.Fatalf("expected devin switch to keep 丁丁 with customName=true, got %+v", switched)
+	}
+	assertNoDuplicateNames("after devin->antigravity")
+
+	// 2. Switching harness on default-following "砚砚" (codex -> opencode) when "金哥" is FREE
+	// and caller echoes back customName=false + resolved name (like CLI patchAgentFields) must still preserve "砚砚".
+	code, switchedCodex := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/codex", map[string]any{
+		"name":        "砚砚",
+		"displayName": "砚砚",
+		"customName":  false,
+		"adapter":     "opencode",
+		"available":   true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 switching codex -> opencode, got %d (%v)", code, switchedCodex)
+	}
+	if switchedCodex["displayName"] != "砚砚" || switchedCodex["customName"] != true || switchedCodex["adapter"] != "opencode" {
+		t.Fatalf("expected codex->opencode to preserve 砚砚 with customName=true, got %+v", switchedCodex)
+	}
+	assertNoDuplicateNames("after codex->opencode")
+
+	// 3. Explicit resetDefaultName=true during or after switch still opts back into new harness's default name when free.
+	code, resetOpencode := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/codex", map[string]any{
+		"resetDefaultName": true,
+	})
+	if code != http.StatusOK || resetOpencode["displayName"] != "金哥" || resetOpencode["customName"] != false {
+		t.Fatalf("expected explicit resetDefaultName to restore 金哥 (customName=false), got code=%d body=%+v", code, resetOpencode)
+	}
+
+	// 4. Custom name matching another default agent's minimal name ("Claude") in catcafe mode:
+	// switching to minimal must reconcile names cleanly so zero duplicates exist.
+	code, customMinimalCollision := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "Claude",
+		"displayName": "Claude",
+		"customName":  true,
+		"adapter":     "pi",
+		"available":   true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 creating custom Claude in catcafe mode, got %d (%v)", code, customMinimalCollision)
+	}
+	customPiID, _ := customMinimalCollision["id"].(string)
+
+	if code, _ := doJSON(http.MethodPut, ts.URL+"/api/v1/ui-style", map[string]any{"style": "minimal"}); code != http.StatusOK {
+		t.Fatalf("expected 200 switching to minimal, got %d", code)
+	}
+	agsMinimal := assertNoDuplicateNames("after switching to minimal with custom Claude")
+	var claudeAfterMin, piAfterMin store.Agent
+	for _, a := range agsMinimal {
+		if a.ID == "claude" {
+			claudeAfterMin = a
+		}
+		if a.ID == customPiID {
+			piAfterMin = a
+		}
+	}
+	if piAfterMin.DisplayName != "Claude" || !piAfterMin.CustomName {
+		t.Fatalf("custom-named member must keep its name Claude, got %+v", piAfterMin)
+	}
+	if claudeAfterMin.DisplayName != "Claude 2" || !claudeAfterMin.CustomName {
+		t.Fatalf("colliding default claude must reconcile to Claude 2 (customName=true), got %+v", claudeAfterMin)
+	}
+
+	// 5. Same-name resetDefaultName in minimal mode must STILL run cross-style collision guard:
+	// Create custom "金哥" (catcafe default of opencode), rename opencode ("codex") to custom "OpenCode",
+	// then call resetDefaultName while in minimal mode (where resolved name stays "OpenCode", so nameChanged==false).
+	if code, body := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "金哥",
+		"displayName": "金哥",
+		"customName":  true,
+		"adapter":     "grok",
+		"available":   true,
+	}); code != http.StatusCreated {
+		t.Fatalf("expected 201 creating custom 金哥 in minimal mode, got %d (%v)", code, body)
+	}
+	if code, body := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/codex", map[string]any{
+		"name":        "OpenCode",
+		"displayName": "OpenCode",
+		"customName":  true,
+	}); code != http.StatusOK {
+		t.Fatalf("expected 200 locking opencode agent as OpenCode, got %d (%v)", code, body)
+	}
+	code, resetSameName := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/codex", map[string]any{
+		"resetDefaultName": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 on resetDefaultName in minimal mode, got %d (%v)", code, resetSameName)
+	}
+	if resetSameName["customName"] != true {
+		t.Fatalf("cross-style collision must keep customName=true even when active minimal name didn't change, got %+v", resetSameName)
+	}
+	if code, _ := doJSON(http.MethodPut, ts.URL+"/api/v1/ui-style", map[string]any{"style": "catcafe"}); code != http.StatusOK {
+		t.Fatalf("expected 200 switching back to catcafe, got %d", code)
+	}
+	assertNoDuplicateNames("after switching back to catcafe following minimal resetDefaultName")
+
+	// 6. Locale switch (zh-CN -> en) reconciles when a custom member occupies another default member's English name.
+	if code, body := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "Spots",
+		"displayName": "Spots",
+		"customName":  true,
+		"adapter":     "grok",
+		"available":   true,
+	}); code != http.StatusCreated {
+		t.Fatalf("expected 201 creating custom Spots in zh-CN mode, got %d (%v)", code, body)
+	}
+	if code, _ := doJSON(http.MethodPut, ts.URL+"/api/v1/ui-style", map[string]any{"locale": "en"}); code != http.StatusOK {
+		t.Fatalf("expected 200 switching locale to en, got %d", code)
+	}
+	assertNoDuplicateNames("after switching locale to en with custom Spots")
+
+	// 7. Reject pure-@ names on both create and update so uniqueness checks can never be bypassed.
+	if code, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "@@@",
+		"displayName": "@@@",
+		"customName":  true,
+		"adapter":     "codex",
+		"available":   true,
+	}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for pure-@ create, got %d", code)
+	}
+	if code, _ := doJSON(http.MethodPatch, ts.URL+"/api/v1/agents/devin", map[string]any{
+		"name":        "@@@",
+		"displayName": "@@@",
+	}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for pure-@ update, got %d", code)
+	}
+
+	// 8. Concurrent creates with identical names must serialize cleanly: exactly one 201 and one 409.
+	var wg sync.WaitGroup
+	codes := make([]int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			c, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+				"name":        "并发猫",
+				"displayName": "并发猫",
+				"customName":  true,
+				"adapter":     "codex",
+				"available":   true,
+			})
+			codes[idx] = c
+		}(i)
+	}
+	wg.Wait()
+	if !((codes[0] == http.StatusCreated && codes[1] == http.StatusConflict) ||
+		(codes[0] == http.StatusConflict && codes[1] == http.StatusCreated)) {
+		t.Fatalf("expected one 201 and one 409 for concurrent duplicate create, got %v", codes)
+	}
+	assertNoDuplicateNames("after concurrent create")
 }

@@ -88,11 +88,17 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
-	if in.Name == "" {
+	if in.Name == "" || (store.NormalizeAgentNameKey(in.Name) == "" && store.NormalizeAgentNameKey(in.DisplayName) == "") {
 		writeErr(w, http.StatusBadRequest, errors.New("name is required"))
 		return
 	}
 	if in.DisplayName == "" {
+		in.DisplayName = in.Name
+	}
+	if store.NormalizeAgentNameKey(in.Name) == "" {
+		in.Name = store.DeriveAgentMentionHandle(in.DisplayName)
+	}
+	if store.NormalizeAgentNameKey(in.DisplayName) == "" {
 		in.DisplayName = in.Name
 	}
 	if err := validateAgentTextFields(in); err != nil {
@@ -119,10 +125,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 			in.DisplayName = minName
 		}
 	}
+	s.harnessState.agentMutationMu.Lock()
 	style, _ := s.store.GetUIStyle(r.Context())
 	loc := s.store.GetResolvedLocale(r.Context())
 	existing, err := s.validateAgentNameUnique(r.Context(), in, "", style, loc)
 	if err != nil {
+		s.harnessState.agentMutationMu.Unlock()
 		if errors.Is(err, errAgentNameConflict) {
 			writeErr(w, http.StatusConflict, err)
 		} else {
@@ -131,20 +139,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !in.CustomName && store.HasCrossStyleDefaultNameCollision(in.Adapter, existing, "", style, loc) {
-		resolved := store.ResolveAgentForStyleAndLocale(in, style, loc)
-		base := strings.TrimSpace(resolved.DisplayName)
-		if base == "" {
-			base = strings.TrimSpace(resolved.Name)
-		}
-		in.DisplayName = base
-		if h := store.DeriveAgentMentionHandle(base); h != "" {
-			in.Name = h
-		} else {
-			in.Name = base
-		}
-		in.CustomName = true
+		lockAgentDisplayIdentity(&in, store.ResolveAgentForStyleAndLocale(in, style, loc))
 	}
 	created, err := s.store.CreateAgent(r.Context(), in)
+	s.harnessState.agentMutationMu.Unlock()
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -194,7 +192,9 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		target = ready
 	}
 
+	s.harnessState.agentMutationMu.Lock()
 	created, err := s.store.SyncInstalledAgents(r.Context(), target)
+	s.harnessState.agentMutationMu.Unlock()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -286,20 +286,23 @@ type agentUpdatePayload struct {
 
 func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	existing, err := s.store.GetAgent(r.Context(), id)
-	if err != nil {
-		writeErrOrNotFound(w, http.StatusInternalServerError, err)
-		return
-	}
-
 	var req agentUpdatePayload
 	if err := decodeJSONWithLimit(r, &req, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 
+	s.harnessState.agentMutationMu.Lock()
+	existing, err := s.store.GetAgent(r.Context(), id)
+	if err != nil {
+		s.harnessState.agentMutationMu.Unlock()
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
+		return
+	}
+
 	patch, err := s.prepareAgentPatch(r.Context(), existing, req)
 	if err != nil {
+		s.harnessState.agentMutationMu.Unlock()
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -312,9 +315,12 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	resolvedPatch := store.ResolveAgentForStyleAndLocale(patch, style, loc)
 	nameChanged := store.NormalizeAgentNameKey(resolvedPatch.Name) != store.NormalizeAgentNameKey(resolvedExisting.Name) ||
 		store.NormalizeAgentNameKey(resolvedPatch.DisplayName) != store.NormalizeAgentNameKey(resolvedExisting.DisplayName)
-	if nameChanged {
+	becameDefaultFollowing := existing.CustomName && !patch.CustomName
+	adapterChangedWhileDefault := !patch.CustomName && patch.Adapter != existing.Adapter
+	if nameChanged || becameDefaultFollowing || adapterChangedWhileDefault {
 		existingAgents, err := s.validateAgentNameUnique(r.Context(), patch, existing.ID, style, loc)
 		if err != nil {
+			s.harnessState.agentMutationMu.Unlock()
 			if errors.Is(err, errAgentNameConflict) {
 				writeErr(w, http.StatusConflict, err)
 			} else {
@@ -323,21 +329,12 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !patch.CustomName && store.HasCrossStyleDefaultNameCollision(patch.Adapter, existingAgents, existing.ID, style, loc) {
-			base := strings.TrimSpace(resolvedPatch.DisplayName)
-			if base == "" {
-				base = strings.TrimSpace(resolvedPatch.Name)
-			}
-			patch.DisplayName = base
-			if h := store.DeriveAgentMentionHandle(base); h != "" {
-				patch.Name = h
-			} else {
-				patch.Name = base
-			}
-			patch.CustomName = true
+			lockAgentDisplayIdentity(&patch, resolvedPatch)
 		}
 	}
 
 	updated, err := s.store.UpdateAgent(r.Context(), patch)
+	s.harnessState.agentMutationMu.Unlock()
 	if err != nil {
 		writeStoreErr(w, err)
 		return
@@ -361,10 +358,18 @@ func (s *Server) prepareAgentPatch(
 	patch.Profile = existing.Profile
 
 	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
-		patch.Name = strings.TrimSpace(*req.Name)
+		trimmed := strings.TrimSpace(*req.Name)
+		if store.NormalizeAgentNameKey(trimmed) == "" {
+			return store.Agent{}, errors.New("name must contain non-@ characters")
+		}
+		patch.Name = trimmed
 	}
 	if req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
-		patch.DisplayName = strings.TrimSpace(*req.DisplayName)
+		trimmed := strings.TrimSpace(*req.DisplayName)
+		if store.NormalizeAgentNameKey(trimmed) == "" {
+			return store.Agent{}, errors.New("displayName must contain non-@ characters")
+		}
+		patch.DisplayName = trimmed
 	}
 	if req.Avatar != nil {
 		patch.Avatar = *req.Avatar
@@ -416,6 +421,20 @@ func (s *Server) prepareAgentPatch(
 	return patch, nil
 }
 
+func lockAgentDisplayIdentity(target *store.Agent, resolved store.Agent) {
+	base := strings.TrimSpace(resolved.DisplayName)
+	if base == "" {
+		base = strings.TrimSpace(resolved.Name)
+	}
+	target.DisplayName = base
+	if h := store.DeriveAgentMentionHandle(base); h != "" {
+		target.Name = h
+	} else {
+		target.Name = base
+	}
+	target.CustomName = true
+}
+
 func applyAgentUpdateNaming(
 	patch *store.Agent,
 	existing store.Agent,
@@ -424,34 +443,49 @@ func applyAgentUpdateNaming(
 ) {
 	nameSubmitted := (req.Name != nil && strings.TrimSpace(*req.Name) != "") ||
 		(req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "")
-	if req.ResetDefaultName || (req.CustomName != nil && !*req.CustomName) {
+	adapterChanged := patch.Adapter != existing.Adapter
+	unchangedResolved := patch.DisplayName == resolvedExisting.DisplayName && patch.Name == resolvedExisting.Name
+
+	if req.ResetDefaultName || (existing.CustomName && req.CustomName != nil && !*req.CustomName) {
 		patch.CustomName = false
 		if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
 			patch.Name = minName
 			patch.DisplayName = minName
 		}
-	} else if req.CustomName != nil && *req.CustomName {
-		// Honor explicit rename intent unconditionally (e.g. renaming "Inky" to "砚砚" in English UI).
-		patch.CustomName = true
-	} else if !existing.CustomName {
-		// Keep default-following semantics when the caller omitted name fields or echoed back
-		// the currently active resolved name unchanged.
-		unchangedResolved := patch.DisplayName == resolvedExisting.DisplayName && patch.Name == resolvedExisting.Name
-		if !nameSubmitted || unchangedResolved {
-			patch.CustomName = false
-			if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
-				patch.Name = minName
-				patch.DisplayName = minName
-			} else {
-				patch.Name = existing.Name
-				patch.DisplayName = existing.DisplayName
-			}
-		} else {
-			patch.CustomName = true
-		}
-	} else {
-		patch.CustomName = true
+		return
 	}
+	if req.CustomName != nil && *req.CustomName {
+		// Honor explicit rename intent unconditionally (e.g. renaming "Inky" to "砚砚" in English UI).
+		if !existing.CustomName && !nameSubmitted {
+			lockAgentDisplayIdentity(patch, resolvedExisting)
+			return
+		}
+		patch.CustomName = true
+		return
+	}
+	if existing.CustomName {
+		patch.CustomName = true
+		return
+	}
+	// Keep default-following semantics when the caller omitted name fields or echoed back
+	// the currently active resolved name unchanged — except when switching harness, where we
+	// preserve the member's visible name instead of mutating it to the new harness's default.
+	if !nameSubmitted || unchangedResolved {
+		if adapterChanged {
+			lockAgentDisplayIdentity(patch, resolvedExisting)
+			return
+		}
+		patch.CustomName = false
+		if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
+			patch.Name = minName
+			patch.DisplayName = minName
+		} else {
+			patch.Name = existing.Name
+			patch.DisplayName = existing.DisplayName
+		}
+		return
+	}
+	patch.CustomName = true
 }
 
 func (s *Server) handleUpdateAgentProfile(w http.ResponseWriter, r *http.Request) {

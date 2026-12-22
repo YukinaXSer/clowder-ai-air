@@ -43,11 +43,16 @@
   transition: background 100ms ease, color 100ms ease;
 }
 
-.topic-ctx-item:hover,
-.topic-ctx-item:focus-visible,
+.topic-ctx-item:hover:not(:disabled),
+.topic-ctx-item:focus-visible:not(:disabled),
 .topic-ctx-item.is-sub-open {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.topic-ctx-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .topic-ctx-item:focus-visible {
@@ -95,6 +100,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.topic-ctx-count {
+  flex-shrink: 0;
+  font-size: 0.78571rem;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .topic-ctx-chevron {

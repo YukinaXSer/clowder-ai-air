@@ -70,6 +70,31 @@ function useTopicReadState(params: {
     }
   }, [setTopics]);
 
+  const handleMarkTopicsRead = useCallback(async (topicIds: string[]) => {
+    const ids = Array.from(new Set(topicIds.map((id) => id.trim()).filter(Boolean)));
+    if (ids.length === 0) return [];
+    const prevManuallyUnread = manuallyUnreadTopicIdRef.current;
+    const clearedManual = Boolean(prevManuallyUnread && ids.includes(prevManuallyUnread));
+    if (clearedManual) {
+      manuallyUnreadTopicIdRef.current = null;
+      setManuallyUnreadTopicId(null);
+    }
+    try {
+      const updated = await api.markTopicsReadBatch(ids);
+      if (updated.length > 0) {
+        const byId = new Map(updated.map((tp) => [tp.id, tp]));
+        setTopics((prev) => prev.map((item) => byId.get(item.id) ?? item));
+      }
+      return updated;
+    } catch (err) {
+      if (clearedManual && manuallyUnreadTopicIdRef.current === null) {
+        manuallyUnreadTopicIdRef.current = prevManuallyUnread;
+        setManuallyUnreadTopicId(prevManuallyUnread);
+      }
+      throw err;
+    }
+  }, [setTopics]);
+
   const markReadIfVisible = useCallback(
     (topicId: string, upToSeq?: number) => {
       if (manuallyUnreadTopicIdRef.current === topicId) return;
@@ -99,6 +124,7 @@ function useTopicReadState(params: {
     clearManualUnread,
     handleMarkTopicUnread,
     handleMarkTopicRead,
+    handleMarkTopicsRead,
     markReadIfVisible,
   };
 }

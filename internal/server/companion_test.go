@@ -39,7 +39,7 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. GET /api/v1/companion initializes 9 presets + daily topic
+	// 1. GET /api/v1/companion initializes 10 presets (including decisions) + daily topic
 	resp, err := http.Get(ts.URL + "/api/v1/companion")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET companion: err=%v status=%v", err, resp)
@@ -47,7 +47,7 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 	var snap companion.Snapshot
 	_ = json.NewDecoder(resp.Body).Decode(&snap)
 	resp.Body.Close()
-	if snap.Config.TopicID == "" || len(snap.Memories) != 9 || !snap.Config.AutoOrganize {
+	if snap.Config.TopicID == "" || len(snap.Memories) != 10 || !snap.Config.AutoOrganize {
 		t.Fatalf("unexpected initial snapshot: %+v", snap)
 	}
 
@@ -87,6 +87,35 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 		t.Fatalf("expected 423 Locked for agent edit on locked memory, got %d", rLock.StatusCode)
 	}
 	rLock.Body.Close()
+
+	// 2a. Over-limit content on unlocked memory returns 400 Bad Request with rune count & limit (no silent truncation).
+	rOverCreate := doReq(http.MethodPost, ts.URL+"/api/v1/companion/memories", map[string]any{
+		"title":    "超限新建",
+		"maxChars": 80,
+		"content":  strings.Repeat("超", 81),
+	}, nil)
+	if rOverCreate.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for over-limit POST memory, got %d", rOverCreate.StatusCode)
+	}
+	var overCreateBody map[string]string
+	_ = json.NewDecoder(rOverCreate.Body).Decode(&overCreateBody)
+	rOverCreate.Body.Close()
+	if !strings.Contains(overCreateBody["error"], "81") || !strings.Contains(overCreateBody["error"], "80") {
+		t.Fatalf("expected rune count & limit in 400 body, got %+v", overCreateBody)
+	}
+
+	rOverPatch := doReq(http.MethodPatch, ts.URL+"/api/v1/companion/memories/projects", map[string]any{
+		"content": strings.Repeat("字", 251),
+	}, map[string]string{"X-Clowder-Actor": "agent"})
+	if rOverPatch.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for over-limit agent PATCH memory, got %d", rOverPatch.StatusCode)
+	}
+	var overPatchBody map[string]string
+	_ = json.NewDecoder(rOverPatch.Body).Decode(&overPatchBody)
+	rOverPatch.Body.Close()
+	if !strings.Contains(overPatchBody["error"], "251") || !strings.Contains(overPatchBody["error"], "250") {
+		t.Fatalf("expected rune count & limit in agent 400 body, got %+v", overPatchBody)
+	}
 
 	// 2b. Verify server-wired companion <-> library managed instruction set sync end-to-end
 	rSyncOn := doReq(http.MethodPatch, ts.URL+"/api/v1/companion/memories/"+created.ID, map[string]any{

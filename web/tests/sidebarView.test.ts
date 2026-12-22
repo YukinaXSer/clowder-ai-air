@@ -17,6 +17,7 @@ import {
   computeSidebarViewMenuPosition,
   createReorderRollbackTracker,
   findActiveFolderEntry,
+  findFolderUnreadSummary,
   revealSelection,
   FOLDER_TOPIC_EXPAND_STEP,
   FOLDER_TOPIC_INITIAL_LIMIT,
@@ -796,14 +797,45 @@ test("buildSidebarProjectGroups aggregates unread and status indicators for proj
   assert.equal(projGroup.hasUrgent, true);
   assert.equal(projGroup.unreadCount, 3); // s1(2) + ungrouped(1); s2 excluded, sArch excluded
   assert.equal(projGroup.unreadTopicCount, 2);
+  assert.deepEqual(projGroup.unreadTopicIds, ["s1", "u1"]);
   assert.equal(activeSec.hasWorking, true);
   assert.equal(activeSec.hasUrgent, true);
   assert.equal(activeSec.unreadCount, 2);
   assert.equal(activeSec.unreadTopicCount, 1);
+  assert.deepEqual(activeSec.unreadTopicIds, ["s1"]);
   assert.equal(quietSec.unreadCount, 0);
   assert.equal(quietSec.unreadTopicCount, 0);
+  assert.deepEqual(quietSec.unreadTopicIds, []);
   assert.equal(noneGroup.unreadCount, 4);
   assert.equal(noneGroup.unreadTopicCount, 1);
+  assert.deepEqual(noneGroup.unreadTopicIds, ["n1"]);
+
+  // findFolderUnreadSummary resolves project folders, manual sections, and unassigned folders.
+  assert.deepEqual(findFolderUnreadSummary(groupsDefault, project.id), {
+    unreadCount: 3,
+    unreadTopicCount: 2,
+    unreadTopicIds: ["s1", "u1"],
+  });
+  assert.deepEqual(findFolderUnreadSummary(groupsDefault, project.id, "Active"), {
+    unreadCount: 2,
+    unreadTopicCount: 1,
+    unreadTopicIds: ["s1"],
+  });
+  assert.deepEqual(findFolderUnreadSummary(groupsDefault, project.id, "Quiet"), {
+    unreadCount: 0,
+    unreadTopicCount: 0,
+    unreadTopicIds: [],
+  });
+  assert.deepEqual(findFolderUnreadSummary(groupsDefault, undefined), {
+    unreadCount: 4,
+    unreadTopicCount: 1,
+    unreadTopicIds: ["n1"],
+  });
+  assert.deepEqual(findFolderUnreadSummary(groupsDefault, "missing-project"), {
+    unreadCount: 0,
+    unreadTopicCount: 0,
+    unreadTopicIds: [],
+  });
 
   // Explicit unreadExcludeTopicId: null (e.g., viewing Companion or manually marked unread)
   // keeps hasActiveTopic true while including s2's unread count.
@@ -820,8 +852,10 @@ test("buildSidebarProjectGroups aggregates unread and status indicators for proj
   assert.equal(projInc.hasActiveTopic, true);
   assert.equal(projInc.unreadCount, 6); // s1(2) + s2(3) + ungrouped(1)
   assert.equal(projInc.unreadTopicCount, 3);
+  assert.deepEqual(projInc.unreadTopicIds, ["s1", "s2", "u1"]);
   assert.equal(projInc.sections.find((s) => s.name === "Active")?.unreadCount, 5);
   assert.equal(projInc.sections.find((s) => s.name === "Active")?.unreadTopicCount, 2);
+  assert.deepEqual(projInc.sections.find((s) => s.name === "Active")?.unreadTopicIds, ["s1", "s2"]);
 });
 
 test("computeFolderVisibleWindow enforces initial 10-item limit, tail grace, +20 step, and disabled bypass", () => {

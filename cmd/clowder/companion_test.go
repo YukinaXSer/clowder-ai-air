@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -185,5 +186,119 @@ func TestCompanionSayCLIDoubleDashPreservesDashContent(t *testing.T) {
 	var badOut bytes.Buffer
 	if err := runCompanionCLI([]string{"say", "--api", "http://127.0.0.1:1", "--typo", "hi"}, "", &badOut); err == nil {
 		t.Fatalf("expected error for unknown flag --typo in companion say")
+	}
+}
+
+func TestCompanionMemorySetOverLimitAndOrganizerHotColdCLI(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "antigravity", Name: "banban", DisplayName: "斑斑", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(tmp, "demo-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := st.EnsureProject(ctx, "demo-repo", projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projTopic, err := st.CreateTopic(ctx, store.Topic{Title: "Demo 项目讨论", Status: store.TopicIdle}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	defer srv.Close()
+	srv.SetMemoryDir(filepath.Join(tmp, "memory"))
+	compMgr := companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg)
+	srv.SetCompanionManager(compMgr)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
+
+	snap, err := compMgr.EnsureReady(ctx)
+	if err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	// Simulate exact environment injected into organizer subprocess by organizer.go.
+	orgEnv := eng.BuildCLISubprocessEnv(snap.Config.TopicID, "antigravity")
+	for k, v := range orgEnv {
+		t.Setenv(k, v)
+	}
+
+	// 1. clowder companion memory set rejects over-limit writes with rune count + limit and leaves existing content intact.
+	var out bytes.Buffer
+	if err := runCompanionCLI([]string{"memory", "set", "decisions", "--content", "保留原拍板口径"}, "", &out); err != nil {
+		t.Fatalf("initial decisions memory set failed: %v", err)
+	}
+	out.Reset()
+	overText := strings.Repeat("拍", 251)
+	err = runCompanionCLI([]string{"memory", "set", "decisions", "--content", overText}, "", &out)
+	if err == nil {
+		t.Fatalf("expected non-nil error for over-limit companion memory set")
+	}
+	if !strings.Contains(err.Error(), "251") || !strings.Contains(err.Error(), "250") {
+		t.Fatalf("expected error to report current & max rune counts, got: %v", err)
+	}
+	snapAfter, err := compMgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range snapAfter.Memories {
+		if m.ID == "decisions" && m.Content != "保留原拍板口径" {
+			t.Fatalf("expected decisions content preserved after over-limit rejection, got %q", m.Content)
+		}
+	}
+
+	// 2. Organizer subprocess env reliably runs clowder memory save/search/list/forget even when auto-extract is off.
+	out.Reset()
+	if err := runMemoryCLI([]string{"save", "--scope", "global", "--kind", "fact", "已结案阶段事实：中继方案C已稳定收尾"}, "", &out); err != nil {
+		t.Fatalf("organizer memory save global failed: %v", err)
+	}
+	var savedGlobal struct {
+		ID    string `json:"id"`
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &savedGlobal); err != nil || savedGlobal.ID == "" || savedGlobal.Scope != "global" {
+		t.Fatalf("unexpected global memory save output: %s (err=%v)", out.String(), err)
+	}
+
+	out.Reset()
+	if err := runMemoryCLI([]string{"save", "--scope", "project", "--topic", projTopic.ID, "--kind", "fact", "demo-repo 专用构建约定"}, "", &out); err != nil {
+		t.Fatalf("organizer memory save project with --topic failed: %v", err)
+	}
+	var savedProj struct {
+		ID    string `json:"id"`
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &savedProj); err != nil || savedProj.ID == "" || savedProj.Scope != "project" {
+		t.Fatalf("unexpected project memory save output: %s (err=%v)", out.String(), err)
+	}
+
+	out.Reset()
+	if err := runMemoryCLI([]string{"search", "中继方案C"}, "", &out); err != nil || !strings.Contains(out.String(), "中继方案C") {
+		t.Fatalf("organizer memory search global failed: err=%v out=%s", err, out.String())
+	}
+	out.Reset()
+	if err := runMemoryCLI([]string{"list", "--scope", "project", "--topic", projTopic.ID}, "", &out); err != nil || !strings.Contains(out.String(), "demo-repo 专用构建约定") {
+		t.Fatalf("organizer memory list project failed: err=%v out=%s", err, out.String())
+	}
+	out.Reset()
+	if err := runMemoryCLI([]string{"forget", savedGlobal.ID}, "", &out); err != nil || !strings.Contains(out.String(), `"forgotten":true`) {
+		t.Fatalf("organizer memory forget failed: err=%v out=%s", err, out.String())
 	}
 }

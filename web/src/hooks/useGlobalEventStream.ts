@@ -191,6 +191,8 @@ function buildGlobalEventHandlers(params: {
     },
     onCompanionUpdated: extras.setCompanion,
     onFriendsUpdated: extras.setFriendsSnapshot,
+    onGroupsUpdated: extras.setGroupsSnapshot,
+    onGroupWorking: extras.applyGroupWorking,
     onRelayStatusUpdated: (st: { remoteDisabled?: boolean; publicRelayDisabled?: boolean }) => {
       setCached<HostRelayPolicyCache>(VIEW_CACHE_KEYS.hostRelayPolicy, {
         remoteDevicesDisabled: Boolean(st.remoteDisabled),

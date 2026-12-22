@@ -1,6 +1,14 @@
 import { Cat, Inbox, Plus } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isAgentReady, type Agent, type CompanionSnapshot, type GroupResult, type Project, type Topic } from "../lib/api";
+import {
+  isAgentReady,
+  type Agent,
+  type CatGroupView,
+  type CompanionSnapshot,
+  type GroupResult,
+  type Project,
+  type Topic,
+} from "../lib/api";
 import {
   buildCompanionSidebarStatus,
   buildCompanionSidebarTooltip,
@@ -13,6 +21,7 @@ import {
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
+import { SidebarCatGroupsSection } from "./sidebar/SidebarCatGroups";
 import type { SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
@@ -48,6 +57,9 @@ interface SidebarProps {
   companion?: CompanionSnapshot | null;
   companionTopic?: Topic | null;
   onOpenCompanion?: () => void;
+  catGroups?: CatGroupView[];
+  hasFriends?: boolean;
+  onOpenCreateGroup?: () => void;
   topicPendingCounts?: Map<string, number>;
   activeScheduleTopicIds?: Set<string>;
   notificationsMuted?: boolean;
@@ -60,6 +72,7 @@ interface SidebarProps {
   onInsertTopicRef?: (t: Topic) => void;
   onMarkTopicUnread?: (t: Topic) => void;
   onMarkTopicRead?: (t: Topic) => void;
+  onMarkTopicsRead?: (topicIds: string[]) => Promise<Topic[] | void> | void;
   manuallyUnreadTopicId?: string | null;
   onReorderTopics?: (orderedMainIds: string[]) => void | Promise<boolean | void>;
   onArchiveTopic: (t: Topic) => void;
@@ -352,9 +365,7 @@ type SidebarRowContextCallbacks = Pick<
   | "onOpenContextMenu"
   | "onOpenContextMenuAt"
   | "onTogglePin"
-  | "onArchiveTopic"
   | "onUnarchiveTopic"
-  | "onSpawnSubtopic"
 >;
 
 function buildSidebarRowContext(
@@ -479,6 +490,7 @@ function useSidebarController(props: SidebarProps) {
     state.mainList,
     state.pool,
     projects,
+    state.projectGroups,
     {
       agents,
       topics: props.topics.filter((x) => x.id !== companionTopicId),
@@ -488,6 +500,7 @@ function useSidebarController(props: SidebarProps) {
     (id) => (props.onNewTopicWithProject ? props.onNewTopicWithProject(id) : props.onNewTopic()),
     state.expandProjectSection,
     props.onDeleteProject,
+    props.onMarkTopicsRead,
   );
   useSidebarScrollGutter(sidebarRef, listRef, props.width, !manual.batchList);
 
@@ -518,9 +531,7 @@ function useSidebarController(props: SidebarProps) {
     onOpenContextMenu: openTopicContextMenu,
     onOpenContextMenuAt: openTopicContextMenuAt,
     onTogglePin: feedback.handleTogglePinSafe,
-    onArchiveTopic: props.onArchiveTopic,
     onUnarchiveTopic: props.onUnarchiveTopic,
-    onSpawnSubtopic: props.onSpawnSubtopic,
   });
 
   return {
@@ -564,6 +575,8 @@ export function Sidebar(props: SidebarProps) {
   const hideTopSearchBar = props.hideTopSearchBar ?? false;
   const newTopicButtonPosition =
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
+  const topicsById = useMemo(() => new Map(props.topics.map((tp) => [tp.id, tp])), [props.topics]);
+  const catGroups = props.catGroups ?? [];
 
   return (
     <aside
@@ -605,6 +618,16 @@ export function Sidebar(props: SidebarProps) {
         t={t}
         L={L}
       />
+      {(catGroups.length > 0 || props.hasFriends) && props.onOpenCreateGroup && (
+        <SidebarCatGroupsSection
+          groups={catGroups}
+          topicsById={topicsById}
+          activeTopicId={props.activeTopicId}
+          isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
+          onSelectTopic={props.onSelectTopic}
+          onOpenCreateGroup={props.onOpenCreateGroup}
+        />
+      )}
       <SidebarTopicListArea
         state={ctrl.state}
         topicsCount={props.topics.length}

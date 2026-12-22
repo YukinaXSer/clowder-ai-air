@@ -10,6 +10,11 @@ import {
   type Topic,
   type Work,
 } from "../../lib/api";
+import type { FriendDirectTarget } from "../../lib/friendDirect";
+import {
+  isHumanDirectAlreadyResent,
+  resolveHumanDirectOutboundInfo,
+} from "../../lib/friendDm";
 import { useI18n } from "../../lib/i18n";
 import { isFirstUnreadView, type ReplyFoldMode } from "../../lib/messageFold";
 import type { EffortTier } from "../../lib/topicEffort";
@@ -58,6 +63,10 @@ interface ChatTimelineViewProps {
   isCompanionTopic: boolean;
   isFriendTopic: boolean;
   friendHostCatName?: string;
+  friendTargets?: readonly FriendDirectTarget[];
+  orderedMessages?: readonly Message[];
+  onContinueDirect?: (target: FriendDirectTarget) => void;
+  onRelayViaLocalCat?: (text: string) => void;
   replyFoldMode: ReplyFoldMode;
   searchId: string | null;
   humanIndex: number;
@@ -110,6 +119,7 @@ function TimelineEmptyState({
   isCompanionTopic,
   isFriendTopic,
   friendHostCatName,
+  friendTargets,
   onMigrationStarted,
   onOpenMemberSettings,
 }: {
@@ -118,6 +128,7 @@ function TimelineEmptyState({
   isCompanionTopic: boolean;
   isFriendTopic: boolean;
   friendHostCatName?: string;
+  friendTargets?: readonly FriendDirectTarget[];
   onMigrationStarted?: (topic: Topic) => void;
   onOpenMemberSettings?: (tab?: "members" | "cli") => void;
 }) {
@@ -128,19 +139,26 @@ function TimelineEmptyState({
 
   if (isFriendTopic) {
     const cleanHost = friendHostCatName?.trim();
+    const defaultRemote = friendTargets?.[0];
+    const remoteToken = defaultRemote ? `@${defaultRemote.handle}` : "";
     return (
       <div className="empty-state">
-        <h2>{L("由本机接待猫代为转达", "Relayed by your local host cat")}</h2>
+        <h2>{L("好友独立话题", "Friend conversation")}</h2>
         <p>
           {cleanHost
             ? L(
-                `这里不是直接连线对方的聊天窗口。发送消息后，会先由本机接待猫「${cleanHost}」理解并通过猫猫好友转达给对方猫，对方回信也会自动落回本话题。`,
-                `This is not a direct IM channel. Messages go to your local host cat "${cleanHost}" first, which relays them to your friend's cat; replies arrive back in this topic automatically.`,
+                `直接说话会由本机接待猫「${cleanHost}」思考并转达；想跳过本机推理直接发给对方猫，点顶栏对方猫头像或输入 `,
+                `Messages go to your local host cat "${cleanHost}" to relay; to send directly to your friend's cat without local inference, click their cat in the topbar or type `,
               )
             : L(
-                "这里不是直接连线对方的聊天窗口。发送消息后，会先由本机接待猫理解并通过猫猫好友转达给对方猫，对方回信也会自动落回本话题。",
-                "This is not a direct IM channel. Messages go to your local host cat first, which relays them to your friend's cat; replies arrive back in this topic automatically.",
+                "直接说话会由本机接待猫思考并转达；想跳过本机推理直接发给对方猫，点顶栏对方猫头像或输入 ",
+                "Messages go to your local host cat to relay; to send directly to your friend's cat without local inference, click their cat in the topbar or type ",
               )}
+          {remoteToken ? <code>{remoteToken}</code> : <code>@</code>}
+          {L(
+            "（发完自动回到本机对话，直传回信安静落屏不打扰本机猫）。",
+            " (returns to your local cat after send; direct replies land quietly with unread highlight).",
+          )}
         </p>
       </div>
     );
@@ -234,6 +252,13 @@ function TimelineItemEntry({
     hasInteractiveCard: Boolean(msgApproval || m.approvalId),
   });
   const meta = m.agentId ? viewProps.agentRuntimeMetaById.get(m.agentId) : undefined;
+  const directInfo = m.senderType === "user" ? resolveHumanDirectOutboundInfo(m) : null;
+  const humanDirectAlreadyResent = Boolean(
+    directInfo &&
+      directInfo.offline &&
+      viewProps.orderedMessages &&
+      isHumanDirectAlreadyResent(viewProps.orderedMessages, m.id, directInfo),
+  );
 
   return (
     <TimelineMessageRow
@@ -276,6 +301,11 @@ function TimelineItemEntry({
       spawnedTopics={viewProps.spawnedByMessage.get(m.id)}
       onSpawnFromMessage={viewProps.onSpawnFromMessage}
       onSelectTopic={viewProps.onSelectTopic}
+      friendTargets={viewProps.friendTargets}
+      friendHostCatName={viewProps.friendHostCatName}
+      humanDirectAlreadyResent={humanDirectAlreadyResent}
+      onContinueDirect={viewProps.onContinueDirect}
+      onRelayViaLocalCat={viewProps.onRelayViaLocalCat}
     />
   );
 }
@@ -324,6 +354,7 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
               isCompanionTopic={viewProps.isCompanionTopic}
               isFriendTopic={viewProps.isFriendTopic}
               friendHostCatName={viewProps.friendHostCatName}
+              friendTargets={viewProps.friendTargets}
               onMigrationStarted={viewProps.onMigrationStarted}
               onOpenMemberSettings={viewProps.onOpenMemberSettings}
             />

@@ -1,6 +1,5 @@
-import React, { Suspense, lazy, useLayoutEffect, useRef } from "react";
+import React, { Suspense, lazy, useLayoutEffect, useRef, useState } from "react";
 import { DataView } from "../DataView";
-import { FriendsView } from "../FriendsView";
 import { LibraryView } from "../LibraryView";
 import { NavRail } from "../NavRail";
 import { NewTopicDraft } from "../NewTopicDraft";
@@ -10,10 +9,14 @@ import { Sidebar } from "../Sidebar";
 import { UsagePage } from "../UsagePage";
 import { WorksLibrary } from "../WorksLibrary";
 
+const FriendsView = lazy(() =>
+  import("../FriendsView").then((m) => ({ default: m.FriendsView })),
+);
 const SchedulesView = lazy(() =>
   import("../SchedulesView").then((m) => ({ default: m.SchedulesView })),
 );
 import { AppModals } from "./AppModals";
+import { GroupCreateModal } from "../groups/GroupCreateModal";
 import { TopicWorkbenchPane } from "./TopicWorkbenchPane";
 import type { useAppModals } from "../../hooks/useAppModals";
 import type { useAppPreferences } from "../../hooks/useAppPreferences";
@@ -146,6 +149,7 @@ function AppSidebarSlot({
   windowState,
 }: SidebarSlotProps) {
   const handlers = buildSidebarHandlers({ nav, workspace, extras });
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const companionTopic = extras.companion?.config.topicId
     ? workspace.topics.find((t) => t.id === extras.companion?.config.topicId) ?? null
     : null;
@@ -172,6 +176,9 @@ function AppSidebarSlot({
         companion={extras.companion}
         companionTopic={companionTopic}
         onOpenCompanion={handlers.onOpenCompanion}
+        catGroups={extras.groupsSnapshot?.groups ?? []}
+        hasFriends={(extras.friendsSnapshot?.friends.length ?? 0) > 0}
+        onOpenCreateGroup={() => setCreateGroupOpen(true)}
         topicPendingCounts={windowState.topicPendingCounts}
         activeScheduleTopicIds={workspace.activeScheduleTopicIds}
         notificationsMuted={prefs.notificationPrefs.muted}
@@ -186,6 +193,7 @@ function AppSidebarSlot({
         onInsertTopicRef={handlers.onInsertTopicRef}
         onMarkTopicUnread={(t) => void workspace.handleMarkTopicUnread(t)}
         onMarkTopicRead={(t) => void workspace.handleMarkTopicRead(t)}
+        onMarkTopicsRead={(ids) => workspace.handleMarkTopicsRead(ids)}
         manuallyUnreadTopicId={workspace.manuallyUnreadTopicId}
         onReorderTopics={(ids) => actions.handleReorderTopics(ids)}
         onArchiveTopic={(t) => void actions.handleArchiveTopic(t)}
@@ -215,6 +223,19 @@ function AppSidebarSlot({
         onCommit={(finalWidth) => prefs.setSidebarWidthPref(writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, finalWidth))}
         onReset={() => prefs.setSidebarWidthPref(writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, SIDEBAR_WIDTH_SPEC.defaultWidth))}
       />
+      {createGroupOpen && (
+        <GroupCreateModal
+          mode="create"
+          friends={extras.friendsSnapshot?.friends ?? []}
+          agents={workspace.agents}
+          onClose={() => setCreateGroupOpen(false)}
+          onCreated={(created) => {
+            void extras.refreshGroups();
+            void workspace.refreshTopics();
+            if (created.topicId) nav.openTopicById(created.topicId);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -324,16 +345,18 @@ function AppSecondaryView(props: SecondaryViewProps) {
   }
   if (nav.friendsOpen) {
     return (
-      <FriendsView
-        agents={workspace.agents}
-        snapshot={extras.friendsSnapshot}
-        onSnapshotChange={extras.setFriendsSnapshot}
-        onOpenFriendTopic={async (deviceId) => {
-          const tp = await api.ensureFriendTopic(deviceId);
-          await workspace.refreshTopics();
-          nav.openTopicById(tp.id);
-        }}
-      />
+      <Suspense fallback={null}>
+        <FriendsView
+          agents={workspace.agents}
+          snapshot={extras.friendsSnapshot}
+          onSnapshotChange={extras.setFriendsSnapshot}
+          onOpenFriendTopic={async (deviceId) => {
+            const tp = await api.ensureFriendTopic(deviceId);
+            await workspace.refreshTopics();
+            nav.openTopicById(tp.id);
+          }}
+        />
+      </Suspense>
     );
   }
   if (nav.schedulesOpen) {

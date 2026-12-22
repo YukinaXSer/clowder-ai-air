@@ -11,6 +11,22 @@ import {
   type BuiltSidebarTree,
   type SidebarTopUnit,
 } from "./topicTree.ts";
+import {
+  projectFolderLimitKey,
+  sectionFolderLimitKey,
+} from "./sidebarFolderWindow.ts";
+
+export {
+  clearFolderDisplayLimitsForKey,
+  computeFolderVisibleWindow,
+  computeNextFolderDisplayLimit,
+  FOLDER_TOPIC_EXPAND_STEP,
+  FOLDER_TOPIC_INITIAL_LIMIT,
+  FOLDER_TOPIC_TAIL_GRACE,
+  projectFolderLimitKey,
+  sectionFolderLimitKey,
+  type FolderVisibleWindow,
+} from "./sidebarFolderWindow.ts";
 
 export type TopicGroupBy = "none" | "project";
 
@@ -26,9 +42,6 @@ export const DEFAULT_SIDEBAR_VIEW_PREFS: SidebarViewPrefs = {
 
 export const NO_PROJECT_GROUP_ID = "__none__";
 export const PROJECT_GROUP_MAX_NEST_DEPTH = 1;
-export const FOLDER_TOPIC_INITIAL_LIMIT = 10;
-export const FOLDER_TOPIC_EXPAND_STEP = 20;
-export const FOLDER_TOPIC_TAIL_GRACE = 2;
 
 export const SIDEBAR_VIEW_MENU_WIDTH = 244;
 export const SIDEBAR_VIEW_SUBMENU_WIDTH = 152;
@@ -176,6 +189,13 @@ export interface FolderTopicIndicators {
   hasUrgent: boolean;
   unreadCount: number;
   unreadTopicCount: number;
+  unreadTopicIds: string[];
+}
+
+export interface FolderUnreadSummary {
+  unreadCount: number;
+  unreadTopicCount: number;
+  unreadTopicIds: string[];
 }
 
 export interface SidebarProjectSection extends FolderTopicIndicators {
@@ -222,6 +242,7 @@ function summarizeFolderTopicIndicators(
   let hasUrgent = false;
   let unreadCount = 0;
   let unreadTopicCount = 0;
+  const unreadTopicIds: string[] = [];
   for (const t of topics) {
     if (t.status === "working") hasWorking = true;
     if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
@@ -229,9 +250,38 @@ function summarizeFolderTopicIndicators(
     if (count > 0) {
       unreadCount += count;
       unreadTopicCount++;
+      unreadTopicIds.push(t.id);
     }
   }
-  return { hasWorking, hasUrgent, unreadCount, unreadTopicCount };
+  return { hasWorking, hasUrgent, unreadCount, unreadTopicCount, unreadTopicIds };
+}
+
+export function findFolderUnreadSummary(
+  projectGroups: readonly SidebarProjectGroup[],
+  projectId: string | null | undefined,
+  groupName?: string,
+): FolderUnreadSummary {
+  const targetId = projectId || NO_PROJECT_GROUP_ID;
+  const group = projectGroups.find((g) => g.id === targetId);
+  if (!group) {
+    return { unreadCount: 0, unreadTopicCount: 0, unreadTopicIds: [] };
+  }
+  if (groupName) {
+    const section = group.sections.find((s) => s.name === groupName);
+    if (!section) {
+      return { unreadCount: 0, unreadTopicCount: 0, unreadTopicIds: [] };
+    }
+    return {
+      unreadCount: section.unreadCount,
+      unreadTopicCount: section.unreadTopicCount,
+      unreadTopicIds: section.unreadTopicIds,
+    };
+  }
+  return {
+    unreadCount: group.unreadCount,
+    unreadTopicCount: group.unreadTopicCount,
+    unreadTopicIds: group.unreadTopicIds,
+  };
 }
 
 /**
@@ -657,114 +707,6 @@ export function buildBatchTopicSections(
     hasMixed: ungrouped.length > 0 && groupedCount > 0,
     ungroupedCount: ungrouped.length,
     groupedCount,
-  };
-}
-
-export interface FolderVisibleWindow<T> {
-  items: T[];
-  hiddenItemCount: number;
-  hiddenTopicCount: number;
-  nextStepCount: number;
-  canCollapse: boolean;
-}
-
-export function projectFolderLimitKey(projectId: string): string {
-  return `project:${projectId}`;
-}
-
-export function sectionFolderLimitKey(projectId: string, sectionName: string): string {
-  return `section:${projectId}::${sectionName}`;
-}
-
-/**
- * Clears in-memory folder display limits when a project or section folder is collapsed
- * so re-expanding starts fresh from the default initial window.
- */
-export function clearFolderDisplayLimitsForKey(
-  prev: Record<string, number>,
-  collapsedKey: string,
-): Record<string, number> {
-  const projKey = projectFolderLimitKey(collapsedKey);
-  const exactSectionKey = `section:${collapsedKey}`;
-  const childSectionPrefix = `section:${collapsedKey}::`;
-  let changed = false;
-  const next: Record<string, number> = {};
-  for (const [k, v] of Object.entries(prev)) {
-    if (k === projKey || k === exactSectionKey || k.startsWith(childSectionPrefix)) {
-      changed = true;
-      continue;
-    }
-    next[k] = v;
-  }
-  return changed ? next : prev;
-}
-
-export function computeNextFolderDisplayLimit(
-  currentLimit: number | undefined,
-  initialLimit = FOLDER_TOPIC_INITIAL_LIMIT,
-  expandStep = FOLDER_TOPIC_EXPAND_STEP,
-): number {
-  const base = Math.max(initialLimit, currentLimit ?? initialLimit);
-  return base + Math.max(1, expandStep);
-}
-
-/**
- * Slices a folder's topic list (project ungrouped units or manual section topics)
- * to a bounded visible window. Disabled during search/filter, and absorbs tiny tails
- * (<= tailGrace) so a single extra topic never gets hidden behind a "Show more" row.
- */
-export function computeFolderVisibleWindow<T>(
-  items: readonly T[],
-  opts?: {
-    disabled?: boolean;
-    expandedLimit?: number;
-    countItem?: (item: T) => number;
-    initialLimit?: number;
-    expandStep?: number;
-    tailGrace?: number;
-  },
-): FolderVisibleWindow<T> {
-  const initialLimit = Math.max(1, opts?.initialLimit ?? FOLDER_TOPIC_INITIAL_LIMIT);
-  const expandStep = Math.max(1, opts?.expandStep ?? FOLDER_TOPIC_EXPAND_STEP);
-  const tailGrace = Math.max(0, opts?.tailGrace ?? FOLDER_TOPIC_TAIL_GRACE);
-
-  if (opts?.disabled || items.length <= initialLimit + tailGrace) {
-    return {
-      items: [...items],
-      hiddenItemCount: 0,
-      hiddenTopicCount: 0,
-      nextStepCount: 0,
-      canCollapse: false,
-    };
-  }
-
-  const requested = Math.max(initialLimit, opts?.expandedLimit ?? initialLimit);
-  const visibleCount =
-    items.length - requested <= tailGrace ? items.length : Math.min(items.length, requested);
-  const visibleItems = items.slice(0, visibleCount);
-  const hiddenItems = items.slice(visibleCount);
-  const hiddenItemCount = hiddenItems.length;
-  const countItem = opts?.countItem;
-  const hiddenTopicCount = countItem
-    ? hiddenItems.reduce((sum, item) => sum + countItem(item), 0)
-    : hiddenItemCount;
-  const nextVisibleCount =
-    hiddenItemCount === 0
-      ? visibleCount
-      : hiddenItemCount - expandStep <= tailGrace
-        ? items.length
-        : Math.min(items.length, visibleCount + expandStep);
-  const nextStepItems = items.slice(visibleCount, nextVisibleCount);
-  const nextStepCount = countItem
-    ? nextStepItems.reduce((sum, item) => sum + countItem(item), 0)
-    : nextStepItems.length;
-
-  return {
-    items: visibleItems,
-    hiddenItemCount,
-    hiddenTopicCount,
-    nextStepCount,
-    canCollapse: visibleCount > initialLimit,
   };
 }
 

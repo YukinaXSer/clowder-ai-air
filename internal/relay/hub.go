@@ -32,6 +32,7 @@ type Hub struct {
 	sessions      map[string]*hubSession // sessionId -> route
 	offlineTimers map[string]*time.Timer
 	invites       *blindInviteStore
+	rooms         *RoomStore
 }
 
 type hubDaemon struct {
@@ -141,14 +142,35 @@ func (h *Hub) SetOfflineGrace(d time.Duration) {
 	h.mu.Unlock()
 }
 
-// Close stops any pending offline-grace timers.
+// EnableRooms opens and attaches the ownerless E2EE group room store onto this hub.
+func (h *Hub) EnableRooms(dir string, opts ...RoomStoreOptions) error {
+	rs, err := OpenRoomStore(dir, opts...)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	old := h.rooms
+	h.rooms = rs
+	h.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
+}
+
+// Close stops any pending offline-grace timers and closes the room store if enabled.
 func (h *Hub) Close() {
 	h.mu.Lock()
 	for id, t := range h.offlineTimers {
 		t.Stop()
 		delete(h.offlineTimers, id)
 	}
+	rs := h.rooms
+	h.rooms = nil
 	h.mu.Unlock()
+	if rs != nil {
+		_ = rs.Close()
+	}
 }
 
 // Handler returns the HTTP handler for `clowder relay`.
@@ -161,6 +183,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("PUT /relay/invites/{id}", h.handlePutBlindInvite)
 	mux.HandleFunc("GET /relay/invites/{id}", h.handleGetBlindInvite)
 	mux.HandleFunc("DELETE /relay/invites/{id}", h.handleDeleteBlindInvite)
+	h.registerRoomRoutes(mux)
 	if h.webFS != nil {
 		mux.Handle("/", h.staticWebHandler())
 	} else {

@@ -1,7 +1,10 @@
+import { useState } from "react";
 import { InboxFeedback } from "../ApprovalWorks";
 import { makeFileCenterTab } from "../CenterTabViewer";
 import { ChatPane } from "../chat/ChatPane";
 import { CompanionPanel } from "../CompanionPanel";
+import { GroupCreateModal } from "../groups/GroupCreateModal";
+import { GroupInspectorPanel } from "../groups/GroupInspectorPanel";
 import { FileActionProvider } from "../../ui/FileContextMenu";
 import { PaneResizer } from "../../ui/PaneResizer";
 import { SaveWorkProvider } from "../../ui/SaveWork";
@@ -20,8 +23,11 @@ import type { useTopicWorktrees } from "../../hooks/useTopicWorktrees";
 import type { useWorkspaceData } from "../../hooks/useWorkspaceData";
 import {
   api,
+  groupIdFromTopic,
   isCompanionDailyTopic,
+  isGroupTopic,
   type Approval,
+  type CatGroupView,
   type DeliveryMode,
   type Topic,
   type Work,
@@ -135,16 +141,34 @@ function buildTopicChatHandlers(props: TopicChatSlotProps) {
   };
 }
 
-function TopicChatSlot(props: TopicChatSlotProps) {
+function TopicChatSlot(
+  props: TopicChatSlotProps & {
+    activeGroup: CatGroupView | null;
+    onOpenGroupInvite: () => void;
+  },
+) {
   const {
     activeTopic, approvalsById, workspace, prefs, modals, extras, workbench, stream, worktrees,
-    actions, openTopicById, onMigrationStarted,
+    actions, openTopicById, onMigrationStarted, activeGroup, onOpenGroupInvite,
   } = props;
   const h = buildTopicChatHandlers(props);
   const isCompanionActiveTopic = isCompanionDailyTopic(
     activeTopic,
     extras.companion?.config.topicId,
   );
+  const handleRename = activeGroup
+    ? async (nextTitle: string) => {
+        const clean = nextTitle.trim();
+        if (!clean || clean === activeGroup.name) return;
+        const updated = await api.updateGroup(activeGroup.id, { name: clean });
+        extras.setGroupsSnapshot((prev) =>
+          prev
+            ? { ...prev, groups: prev.groups.map((g) => (g.id === updated.id ? updated : g)) }
+            : prev,
+        );
+        void workspace.refreshTopics();
+      }
+    : h.onRenameTopic;
 
   return (
     <ChatPane
@@ -178,7 +202,7 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       onRemoveProject={actions.handleRemoveProject}
       onDeleteProject={actions.handleDeleteProject}
       onSetPrimaryProject={actions.handleSetPrimaryProject}
-      onRenameTopic={h.onRenameTopic}
+      onRenameTopic={handleRename}
       onTogglePin={h.onTogglePin}
       onSetLeadAgent={h.onSetLeadAgent}
       onToggleEndless={h.onToggleEndless}
@@ -219,6 +243,16 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       }
       onDetachTopic={async () => actions.handleDetachTopic(activeTopic)}
       companionSnapshot={isCompanionActiveTopic ? extras.companion : null}
+      friendsSnapshot={extras.friendsSnapshot}
+      groupCtx={
+        activeGroup
+          ? {
+              group: activeGroup,
+              myDeviceId: extras.groupsSnapshot?.myDeviceId ?? "",
+              onOpenInvite: onOpenGroupInvite,
+            }
+          : null
+      }
       onSwitchCompanionMainCat={h.onSwitchCompanionMainCat}
     />
   );
@@ -348,6 +382,12 @@ function TopicSceneSlot({
 export function TopicWorkbenchPane(props: TopicWorkbenchPaneProps) {
   const { activeTopic, workspace, prefs, modals, extras, workbench, openWorkLibrary, onOpenTopic } = props;
   const { L } = prefs.i18nCtxValue;
+  const [groupInviteOpen, setGroupInviteOpen] = useState(false);
+
+  const activeGroupId = isGroupTopic(activeTopic) ? groupIdFromTopic(activeTopic) : "";
+  const activeGroup = activeGroupId
+    ? (extras.groupsSnapshot?.groups.find((g) => g.id === activeGroupId) ?? null)
+    : null;
 
   return (
     <SaveWorkProvider topicId={activeTopic.id} open={openWorkLibrary}>
@@ -367,7 +407,11 @@ export function TopicWorkbenchPane(props: TopicWorkbenchPaneProps) {
       >
         <OpenVisualContext.Provider value={workbench.openVisualTab}>
           <InboxFeedback.Provider value={workbench.feedback}>
-            <TopicChatSlot {...props} />
+            <TopicChatSlot
+              {...props}
+              activeGroup={activeGroup}
+              onOpenGroupInvite={() => setGroupInviteOpen(true)}
+            />
           </InboxFeedback.Provider>
         </OpenVisualContext.Provider>
         {workbench.showCompanion && extras.companion ? (
@@ -413,8 +457,47 @@ export function TopicWorkbenchPane(props: TopicWorkbenchPaneProps) {
               onOpenTopic={onOpenTopic}
             />
           )
+        ) : activeGroup ? (
+          workbench.sceneOpen && (
+            <GroupInspectorPanel
+              group={activeGroup}
+              myDeviceId={extras.groupsSnapshot?.myDeviceId ?? ""}
+              agents={workspace.agents}
+              friends={extras.friendsSnapshot?.friends ?? []}
+              onClose={() => {
+                workbench.applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(curr, false));
+              }}
+              onSnapshotChange={extras.setGroupsSnapshot}
+              onGroupUpdated={(nextGroup) => {
+                extras.setGroupsSnapshot((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        groups: prev.groups.map((g) => (g.id === nextGroup.id ? nextGroup : g)),
+                      }
+                    : prev,
+                );
+              }}
+              onMentionCat={(mentionText) => {
+                workbench.quoteInlineInChat(mentionText);
+              }}
+              onLeftGroup={() => {
+                void workspace.refreshTopics();
+              }}
+            />
+          )
         ) : (
           workbench.sceneOpen && <TopicSceneSlot {...props} />
+        )}
+        {groupInviteOpen && activeGroup && (
+          <GroupCreateModal
+            mode="invite"
+            group={activeGroup}
+            friends={extras.friendsSnapshot?.friends ?? []}
+            agents={workspace.agents}
+            onClose={() => setGroupInviteOpen(false)}
+            onInvited={extras.setGroupsSnapshot}
+          />
         )}
       </FileActionProvider>
     </SaveWorkProvider>

@@ -779,3 +779,126 @@ func TestSendMessageTransientRelayRetryAndContextCancel(t *testing.T) {
 		t.Fatalf("expected cancellation to abort backoff promptly, took %v", elapsed)
 	}
 }
+
+func TestSendMessageDirectHumanAndThreadHopReset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "政东", false, []store.Agent{
+		{ID: "banban", Name: "斑斑", DisplayName: "斑斑", Available: true},
+	})
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "泽丰", false, []store.Agent{
+		{ID: "xiaoju", Name: "小橘", DisplayName: "小橘", Available: true},
+		{ID: "meiqiu", Name: "煤球", DisplayName: "煤球", Available: true},
+	})
+	waitConnected(t, rmA)
+	waitConnected(t, rmB)
+
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatalf("get card B: %v", err)
+	}
+	if _, err := fmA.AddByInput(ctx, cardB.FriendID, "泽丰", ""); err != nil {
+		t.Fatalf("add friend B: %v", err)
+	}
+	if _, synced, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), "政东"); err != nil || !synced {
+		t.Fatalf("accept request: synced=%v err=%v", synced, err)
+	}
+
+	var mu sync.Mutex
+	var incomingB []IncomingMessage
+	fmB.SetIncomingHandler(func(ctx context.Context, msg IncomingMessage) (IncomingResult, error) {
+		mu.Lock()
+		incomingB = append(incomingB, msg)
+		mu.Unlock()
+		return IncomingResult{LocalTopicID: "topic-b", LocalAgentID: msg.TargetCatID, TargetCat: msg.TargetCatName}, nil
+	})
+	var incomingA []IncomingMessage
+	fmA.SetIncomingHandler(func(ctx context.Context, msg IncomingMessage) (IncomingResult, error) {
+		mu.Lock()
+		incomingA = append(incomingA, msg)
+		mu.Unlock()
+		return IncomingResult{LocalTopicID: "topic-a", LocalAgentID: msg.TargetCatID, TargetCat: msg.TargetCatName}, nil
+	})
+
+	// 1) Human direct-send from A to B's default cat sets FromHuman=true, empty FromCatName, and DirectHuman thread flag.
+	res1, err := fmA.SendMessage(ctx, SendRequest{
+		FriendQuery:   "泽丰",
+		Text:          "帮我查下 8080 端口开着吗",
+		LocalTopicID:  "topic-a",
+		IsFriendTopic: true,
+		DirectHuman:   true,
+	})
+	if err != nil || !res1.Delivered || res1.ThreadID == "" {
+		t.Fatalf("direct human send failed: res=%+v err=%v", res1, err)
+	}
+	mu.Lock()
+	if len(incomingB) != 1 || !incomingB[0].FromHuman || incomingB[0].FromCatName != "" {
+		mu.Unlock()
+		t.Fatalf("expected B to receive FromHuman=true with empty FromCatName, got %+v", incomingB)
+	}
+	mu.Unlock()
+
+	// 2) B's cat replies on the same thread -> A receives MatchedDirectHuman=true.
+	rep, err := fmB.SendMessage(ctx, SendRequest{
+		FriendQuery:   "政东",
+		Text:          "开着呢，200 ok",
+		ThreadID:      res1.ThreadID,
+		LocalTopicID:  "topic-b",
+		LocalAgentID:  "xiaoju",
+		LocalCatName:  "小橘",
+		IsFriendTopic: true,
+	})
+	if err != nil || !rep.Delivered {
+		t.Fatalf("reply from B failed: res=%+v err=%v", rep, err)
+	}
+	mu.Lock()
+	if len(incomingA) != 1 || !incomingA[0].MatchedDirectHuman || incomingA[0].FromHuman {
+		mu.Unlock()
+		t.Fatalf("expected A to see MatchedDirectHuman=true & FromHuman=false, got %+v", incomingA)
+	}
+	mu.Unlock()
+
+	// 3) Even after hitting MaxFriendHops on a thread, another human direct-send resets hop=1 cleanly.
+	_ = fmA.store.saveThread(ThreadRoute{
+		ThreadID:       res1.ThreadID,
+		FriendDeviceID: rmB.Identity().DeviceID(),
+		LocalTopicID:   "topic-a",
+		Origin:         false,
+		DirectHuman:    true,
+		LastHop:        MaxFriendHops,
+	})
+	res2, err := fmA.SendMessage(ctx, SendRequest{
+		FriendQuery:   "泽丰",
+		Text:          "再帮我看眼 Redis 版本",
+		ThreadID:      res1.ThreadID,
+		LocalTopicID:  "topic-a",
+		IsFriendTopic: true,
+		DirectHuman:   true,
+	})
+	if err != nil || !res2.Delivered {
+		t.Fatalf("expected human direct-send to reset hop and succeed, res=%+v err=%v", res2, err)
+	}
+
+	// 4) Subsequent local-cat relay on the same topic flips DirectHuman back to false.
+	res3, err := fmA.SendMessage(ctx, SendRequest{
+		FriendQuery:   "泽丰",
+		Text:          "斑斑代转一条消息",
+		ThreadID:      res1.ThreadID,
+		LocalTopicID:  "topic-a",
+		LocalAgentID:  "banban",
+		LocalCatName:  "斑斑",
+		IsFriendTopic: true,
+		DirectHuman:   false,
+	})
+	if err != nil || !res3.Delivered {
+		t.Fatalf("agent relay send failed: res=%+v err=%v", res3, err)
+	}
+	tr, ok := fmA.store.findThread(res1.ThreadID)
+	if !ok || tr.DirectHuman {
+		t.Fatalf("expected thread DirectHuman=false after local cat takes over, got ok=%v tr=%+v", ok, tr)
+	}
+}

@@ -75,29 +75,34 @@ function CompanionMemoryContentSection({
   memory,
   draftContent,
   draftMaxChars,
+  saveError,
   onDraftContentChange,
   onPatchMemory,
 }: {
   memory: CompanionMemory;
   draftContent: string;
   draftMaxChars: number;
+  saveError: string | null;
   onDraftContentChange: (next: string) => void;
   onPatchMemory: CompanionMemoryEditorProps["onPatchMemory"];
 }) {
   const { L } = useI18n();
-  const charCount = Array.from(draftContent).length;
+  const charCount = Array.from(draftContent.trim()).length;
+  const overBy = charCount - draftMaxChars;
+  const isOverLimit = overBy > 0;
   const pct = Math.min(100, Math.round((charCount / Math.max(1, draftMaxChars)) * 100));
 
   return (
     <div>
       <div className="comp-field-label">
         <span>{L("记忆内容", "Memory content")}</span>
-        <span className="comp-char-stat">
+        <span className={`comp-char-stat${isOverLimit ? " is-over" : ""}`}>
           {L(`${charCount} / ${draftMaxChars} 字`, `${charCount} / ${draftMaxChars} chars`)}
         </span>
       </div>
       <textarea
-        className="comp-textarea"
+        className={`comp-textarea${isOverLimit ? " is-over" : ""}`}
+        aria-invalid={isOverLimit || undefined}
         value={draftContent}
         placeholder={L(
           "暂无记录，等聊天中自然浮现",
@@ -105,14 +110,25 @@ function CompanionMemoryContentSection({
         )}
         onChange={(e) => onDraftContentChange(e.target.value)}
         onBlur={() => {
+          if (isOverLimit) return;
           if (draftContent !== memory.content) {
             void onPatchMemory(memory.id, { content: draftContent });
           }
         }}
       />
       <div className="comp-prog-track">
-        <div className="comp-prog-fill" style={{ width: `${pct}%` }} />
+        <div className={`comp-prog-fill${isOverLimit ? " is-over" : ""}`} style={{ width: `${pct}%` }} />
       </div>
+      {(isOverLimit || saveError) && (
+        <div className="comp-field-error" role="alert">
+          {isOverLimit
+            ? L(
+                `已超出上限 ${overBy} 字，未保存；请精简内容或调高下方字数上限`,
+                `Over limit by ${overBy} chars (not saved) — shorten text or raise the limit below`,
+              )
+            : saveError}
+        </div>
+      )}
     </div>
   );
 }
@@ -168,6 +184,7 @@ function CompanionMemoryToggles({
 
 function CompanionMemoryPromptSection({
   memory,
+  draftContent,
   draftPrompt,
   draftMaxChars,
   presets,
@@ -176,6 +193,7 @@ function CompanionMemoryPromptSection({
   onPatchMemory,
 }: {
   memory: CompanionMemory;
+  draftContent: string;
   draftPrompt: string;
   draftMaxChars: number;
   presets: ReturnType<typeof getMemoryMaxCharsPresets>;
@@ -216,7 +234,11 @@ function CompanionMemoryPromptSection({
           ariaLabel={L("字数上限", "Character limit")}
           onChange={onMaxCharsChange}
           onCommit={(next) => {
-            if (next !== memory.maxChars) {
+            if (next === memory.maxChars) return;
+            const trimmedLen = Array.from(draftContent.trim()).length;
+            if (draftContent !== memory.content && trimmedLen <= next) {
+              void onPatchMemory(memory.id, { maxChars: next, content: draftContent });
+            } else {
               void onPatchMemory(memory.id, { maxChars: next });
             }
           }}
@@ -278,6 +300,7 @@ export function CompanionMemoryEditor({
   const [draftContent, setDraftContent] = useState(memory.content);
   const [draftPrompt, setDraftPrompt] = useState(memory.prompt);
   const [draftMaxChars, setDraftMaxChars] = useState(memory.maxChars);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const lastSyncKeyRef = useRef(`${memory.id}:${memory.updatedAt}`);
   useEffect(() => {
@@ -288,7 +311,17 @@ export function CompanionMemoryEditor({
     setDraftContent(memory.content);
     setDraftPrompt(memory.prompt);
     setDraftMaxChars(memory.maxChars);
+    setSaveError(null);
   }, [memory.id, memory.updatedAt, memory.title, memory.content, memory.prompt, memory.maxChars]);
+
+  const commitPatch: CompanionMemoryEditorProps["onPatchMemory"] = async (id, patch) => {
+    try {
+      await onPatchMemory(id, patch);
+      setSaveError(null);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   return (
     <div className="comp-subpage">
@@ -297,7 +330,8 @@ export function CompanionMemoryEditor({
         onBack={onBack}
         onClear={() => {
           setDraftContent("");
-          void onPatchMemory(memory.id, { content: "" });
+          setSaveError(null);
+          void commitPatch(memory.id, { content: "" });
         }}
         onDelete={() => void onDeleteMemory(memory.id)}
       />
@@ -310,7 +344,7 @@ export function CompanionMemoryEditor({
             onChange={(e) => setDraftTitle(e.target.value)}
             onBlur={() => {
               const trimmed = draftTitle.trim();
-              if (trimmed && trimmed !== memory.title) void onPatchMemory(memory.id, { title: trimmed });
+              if (trimmed && trimmed !== memory.title) void commitPatch(memory.id, { title: trimmed });
             }}
           />
           <div className="comp-sub-meta">
@@ -320,10 +354,32 @@ export function CompanionMemoryEditor({
             )}
           </div>
         </div>
-        <CompanionMemoryVisibilitySection memory={memory} agents={agents} mainAgent={mainAgent} onPatchMemory={onPatchMemory} onToggleMemoryAgent={onToggleMemoryAgent} />
-        <CompanionMemoryContentSection memory={memory} draftContent={draftContent} draftMaxChars={draftMaxChars} onDraftContentChange={setDraftContent} onPatchMemory={onPatchMemory} />
-        <CompanionMemoryPromptSection memory={memory} draftPrompt={draftPrompt} draftMaxChars={draftMaxChars} presets={memoryMaxCharsPresets} onPromptChange={setDraftPrompt} onMaxCharsChange={setDraftMaxChars} onPatchMemory={onPatchMemory} />
-        <CompanionMemoryToggles memory={memory} onPatchMemory={onPatchMemory} />
+        <CompanionMemoryVisibilitySection memory={memory} agents={agents} mainAgent={mainAgent} onPatchMemory={commitPatch} onToggleMemoryAgent={onToggleMemoryAgent} />
+        <CompanionMemoryContentSection
+          memory={memory}
+          draftContent={draftContent}
+          draftMaxChars={draftMaxChars}
+          saveError={saveError}
+          onDraftContentChange={(next) => {
+            setDraftContent(next);
+            if (saveError) setSaveError(null);
+          }}
+          onPatchMemory={commitPatch}
+        />
+        <CompanionMemoryPromptSection
+          memory={memory}
+          draftContent={draftContent}
+          draftPrompt={draftPrompt}
+          draftMaxChars={draftMaxChars}
+          presets={memoryMaxCharsPresets}
+          onPromptChange={setDraftPrompt}
+          onMaxCharsChange={(next) => {
+            setDraftMaxChars(next);
+            if (saveError) setSaveError(null);
+          }}
+          onPatchMemory={commitPatch}
+        />
+        <CompanionMemoryToggles memory={memory} onPatchMemory={commitPatch} />
         {memory.sources.length > 0 && (
           <div>
             <div className="comp-field-label"><span>{L("线索来源", "Sources")}</span></div>

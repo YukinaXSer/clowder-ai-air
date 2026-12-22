@@ -741,3 +741,12 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 	m.notifyUpdated()
 	return snap, nil
 }
+
+// FriendsWithPubKeys returns a copy of all locally trusted friends including their P-256 SignPub keys
+// (used internally by cat groups to seal E2EE invites for offline or online friends).
+func (m *Manager) FriendsWithPubKeys() []Friend {
+	st := m.store.snapshot()
+	out := make([]Friend, len(st.Friends))
+	copy(out, st.Friends)
+	return out
+}

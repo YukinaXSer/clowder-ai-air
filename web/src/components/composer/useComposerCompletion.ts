@@ -24,6 +24,7 @@ import {
   type CompletionTrigger,
 } from "../../lib/composerCompletion";
 import type { TopicDraft } from "../../lib/draftStore";
+import type { FriendDirectTarget } from "../../lib/friendDirect";
 import { useI18n } from "../../lib/i18n";
 import { findCatCafePreset, useUIStyle } from "../../lib/uiStyle";
 import { formatWorkToken, pickRecentWorks } from "../../lib/works";
@@ -42,6 +43,7 @@ export interface MentionCandidate {
   subEffortTier: ReturnType<typeof resolveFormattedAgentRuntime>["effortTier"];
   subEffortOverridden: boolean;
   agent: Agent | undefined;
+  friendTarget?: FriendDirectTarget;
 }
 
 export type HashCandidate =
@@ -60,6 +62,7 @@ interface UseComposerCompletionArgs {
   isFocused: boolean;
   setIsFocused: (focused: boolean) => void;
   availAgents: Agent[];
+  friendTargets?: readonly FriendDirectTarget[];
   harnesses: DetectedHarness[];
   agentEfforts?: Record<string, string>;
   works: readonly Work[];
@@ -72,6 +75,7 @@ interface UseComposerCompletionArgs {
 function buildMentionCandidates({
   mentionQuery,
   availAgents,
+  friendTargets,
   variant,
   presets,
   harnesses,
@@ -80,6 +84,7 @@ function buildMentionCandidates({
 }: {
   mentionQuery: string | null;
   availAgents: Agent[];
+  friendTargets: readonly FriendDirectTarget[];
   variant: "chat" | "draft";
   presets: CatCafePreset[];
   harnesses: DetectedHarness[];
@@ -87,6 +92,34 @@ function buildMentionCandidates({
   L: (zh: string, en: string) => string;
 }): MentionCandidate[] {
   if (mentionQuery === null) return [];
+  const friendItems: MentionCandidate[] = friendTargets.map((ft) => {
+    const statusText =
+      ft.status === "lan"
+        ? ft.latencyMs
+          ? L(`内网 ${ft.latencyMs}ms`, `LAN ${ft.latencyMs}ms`)
+          : L("内网直连", "LAN")
+        : ft.status === "relay"
+          ? ft.latencyMs
+            ? L(`中继 ${ft.latencyMs}ms`, `Relay ${ft.latencyMs}ms`)
+            : L("中继在线", "Relay")
+          : L("当前离线", "Offline");
+    const subModel = ft.role
+      ? `${ft.role} · ${statusText}`
+      : L(`跨机直传 · ${statusText}`, `Direct send · ${statusText}`);
+    return {
+      id: `friend:${ft.friendDeviceId}:${ft.id}`,
+      handle: ft.handle,
+      label: ft.displayLabel,
+      aliases: [ft.friendName, ft.catName, ft.displayLabel, ft.id].filter(Boolean),
+      sub: subModel,
+      subModel,
+      subEffort: "",
+      subEffortTier: null,
+      subEffortOverridden: false,
+      agent: undefined,
+      friendTarget: ft,
+    };
+  });
   const specials = [
     {
       id: "__all__",
@@ -107,7 +140,7 @@ function buildMentionCandidates({
         ]
       : []),
   ];
-  const items: MentionCandidate[] = [
+  const localItems: MentionCandidate[] = [
     ...availAgents.map((a) => {
       const extraAliases: string[] = [];
       if (!a.customName) {
@@ -145,7 +178,9 @@ function buildMentionCandidates({
       subEffortOverridden: false,
     })),
   ];
-  return filterAndRankMentions(items, mentionQuery);
+  const rankedFriends = filterAndRankMentions(friendItems, mentionQuery);
+  const rankedLocals = filterAndRankMentions(localItems, mentionQuery);
+  return [...rankedFriends, ...rankedLocals];
 }
 
 function buildHashCandidates({
@@ -412,7 +447,7 @@ function useCompletionTriggerState(
 export function useComposerCompletion(args: UseComposerCompletionArgs) {
   const {
     variant, topicId, hasProjects, draftText, selection, isFocused,
-    availAgents, harnesses, agentEfforts, works,
+    availAgents, friendTargets = [], harnesses, agentEfforts, works,
   } = args;
   const { presets } = useUIStyle();
   const { L } = useI18n();
@@ -428,8 +463,18 @@ export function useComposerCompletion(args: UseComposerCompletionArgs) {
   const hashQuery = effectiveTrigger?.kind === "hash" ? effectiveTrigger.query : null;
 
   const mentionCandidates = useMemo(
-    () => buildMentionCandidates({ mentionQuery, availAgents, variant, presets, harnesses, agentEfforts, L }),
-    [mentionQuery, availAgents, variant, presets, harnesses, agentEfforts, L],
+    () =>
+      buildMentionCandidates({
+        mentionQuery,
+        availAgents,
+        friendTargets,
+        variant,
+        presets,
+        harnesses,
+        agentEfforts,
+        L,
+      }),
+    [mentionQuery, availAgents, friendTargets, variant, presets, harnesses, agentEfforts, L],
   );
   const fileHits = useTopicFileSearch(hashQuery, topicId, hasProjects);
   const hashCandidates = useMemo(

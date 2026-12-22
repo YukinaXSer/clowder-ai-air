@@ -48,6 +48,7 @@ type serverLibraryState struct {
 type serverRemoteState struct {
 	relay           *relay.Manager
 	friends         *friends.Manager
+	groups          *friends.GroupManager
 	reservedPortsMu sync.RWMutex
 	reservedPorts   []int
 }
@@ -76,6 +77,7 @@ type serverHarnessState struct {
 	inFlight        chan struct{}
 	detectFn        func(context.Context) []runtime.DetectedHarness
 	autoProvisionMu sync.Mutex
+	agentMutationMu sync.Mutex
 	loginMgr        *runtime.LoginManager
 	authFailureMu   sync.RWMutex
 	authFailures    map[agentAuthFailureKey]string
@@ -390,6 +392,8 @@ func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string,
 		} else {
 			s.SetFriendsManager(friendsMgr)
 		}
+		groupsMgr := friends.NewGroupManager(s.store, relayMgr, absData+".attachments")
+		s.SetGroupsManager(groupsMgr)
 	}
 }
 
@@ -445,6 +449,9 @@ func (s *Server) StartScheduler() {
 	}
 	if s.remoteState.friends != nil {
 		s.remoteState.friends.Start()
+	}
+	if s.remoteState.groups != nil {
+		s.remoteState.groups.Start()
 	}
 }
 

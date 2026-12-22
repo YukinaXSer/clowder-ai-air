@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { syncDetectedHarnesses } from "../ui/AgentAvatar";
 import {
   api,
+  type CatGroupSnapshot,
   type CompanionSnapshot,
   type DetectedHarness,
   type FriendsSnapshot,
+  type GroupWorkingEvent,
   type Topic,
 } from "../lib/api";
 import { VIEW_CACHE_KEYS, fetchCached } from "../lib/viewCache";
@@ -190,6 +192,7 @@ export function useCompanionAndExtras(options: UseCompanionAndExtrasOptions) {
   const companionState = useCompanionState(options);
   const harnessesAndCommons = useHarnessesAndCommons();
   const [friendsSnapshot, setFriendsSnapshot] = useState<FriendsSnapshot | null>(null);
+  const [groupsSnapshot, setGroupsSnapshot] = useState<CatGroupSnapshot | null>(null);
   const [memorySettingsTick, setMemorySettingsTick] = useState(0);
   const [memoryFocusTick, setMemoryFocusTick] = useState(0);
 
@@ -201,9 +204,30 @@ export function useCompanionAndExtras(options: UseCompanionAndExtrasOptions) {
     }
   }, []);
 
+  const refreshGroups = useCallback(async () => {
+    try {
+      setGroupsSnapshot(await api.getGroups());
+    } catch {
+      // keep previous groups state if unavailable
+    }
+  }, []);
+
+  const applyGroupWorking = useCallback((ev: GroupWorkingEvent) => {
+    setGroupsSnapshot((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        groups: prev.groups.map((g) =>
+          g.id === ev.groupId ? { ...g, working: ev.working ?? [] } : g,
+        ),
+      };
+    });
+  }, []);
+
   useEffect(() => {
     void refreshFriends();
-  }, [refreshFriends]);
+    void refreshGroups();
+  }, [refreshFriends, refreshGroups]);
 
   const friendsOnlineCount = useMemo(
     () => (friendsSnapshot?.friends ?? []).filter((f) => f.status !== "offline").length,
@@ -218,6 +242,10 @@ export function useCompanionAndExtras(options: UseCompanionAndExtrasOptions) {
     setFriendsSnapshot,
     refreshFriends,
     friendsOnlineCount,
+    groupsSnapshot,
+    setGroupsSnapshot,
+    refreshGroups,
+    applyGroupWorking,
     memorySettingsTick,
     setMemorySettingsTick,
     memoryFocusTick,

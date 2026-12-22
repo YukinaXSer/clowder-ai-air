@@ -160,6 +160,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if !tr.prepare() {
 		return
 	}
+	if store.IsGroupTopicExternalKey(tr.tp.ExternalKey) && tr.channel != store.ChannelDM {
+		topicID := tr.task.topicID
+		ag := tr.agent
+		e.notifyGroupTurnState(topicID, ag, true)
+		tr.addCleanup(func() {
+			e.notifyGroupTurnState(topicID, ag, false)
+		})
+	}
 
 	msg, ok := tr.createMessageAndPrepareEnv()
 	if !ok {
@@ -291,6 +299,11 @@ func (tr *turnRunner) buildTurnSystemPrompt(
 	if apiURL != "" && ph.friendsPrompt != nil {
 		if frCtx := strings.TrimSpace(ph.friendsPrompt(turnLocale)); frCtx != "" {
 			sysPrompt += "\n\n" + frCtx
+		}
+	}
+	if ph.groupPrompt != nil && store.IsGroupTopicExternalKey(tp.ExternalKey) {
+		if grpCtx := strings.TrimSpace(ph.groupPrompt(tp.ID, turnLocale)); grpCtx != "" {
+			sysPrompt += "\n\n" + grpCtx
 		}
 	}
 	return sysPrompt, compCtx, fallbackInstr

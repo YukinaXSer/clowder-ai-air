@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -119,8 +121,11 @@ func TestEnsureReadyAndSwitchMainCat(t *testing.T) {
 	if snap.Config.TopicID == "" {
 		t.Fatalf("expected dedicated companion topic to be created")
 	}
-	if len(snap.Memories) != 9 {
-		t.Fatalf("expected 9 starter preset memories, got %d", len(snap.Memories))
+	if len(snap.Memories) != 10 {
+		t.Fatalf("expected 10 starter preset memories (including decisions), got %d", len(snap.Memories))
+	}
+	if snap.Memories[2].ID != "decisions" || snap.Memories[2].MaxChars != 250 || len(snap.Memories[2].VisibleAgents) != 1 || snap.Memories[2].VisibleAgents[0] != AllAgentsToken {
+		t.Fatalf("unexpected decisions preset memory: %+v", snap.Memories[2])
 	}
 	for _, mem := range snap.Memories {
 		if mem.Content != "" {
@@ -1734,6 +1739,176 @@ func TestHandleAgentDeletedReassignsMainAndCleansVisibility(t *testing.T) {
 			if vid == "antigravity" || vid == "codex" {
 				t.Fatalf("expected deleted agent IDs purged from memory %s visibility, got %v", m.ID, m.VisibleAgents)
 			}
+		}
+	}
+}
+
+func TestMemoryContentRejectsOverLimitNoSilentTruncation(t *testing.T) {
+	mgr, st, _, _, _ := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := mgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	// Exact boundary (with surrounding whitespace trimmed) succeeds for both agent and manual edits.
+	exact250 := "  " + strings.Repeat("猫", 250) + "\n"
+	updated, err := mgr.UpdateMemory(ctx, "projects", UpdateMemoryInput{Content: &exact250, ByAgent: true})
+	if err != nil {
+		t.Fatalf("exact boundary update failed: %v", err)
+	}
+	if updated.Content != strings.Repeat("猫", 250) {
+		t.Fatalf("expected exact 250 runes saved, got %d bytes", len(updated.Content))
+	}
+
+	// Over-limit write (251 runes > 250) is rejected with ErrMemoryTooLong and preserves previous content.
+	over251 := strings.Repeat("猫", 251)
+	for _, byAgent := range []bool{true, false} {
+		_, err := mgr.UpdateMemory(ctx, "projects", UpdateMemoryInput{Content: &over251, ByAgent: byAgent})
+		if !errors.Is(err, ErrMemoryTooLong) {
+			t.Fatalf("byAgent=%v: expected ErrMemoryTooLong, got %v", byAgent, err)
+		}
+		var tooLong *MemoryTooLongError
+		if !errors.As(err, &tooLong) || tooLong.Length != 251 || tooLong.Limit != 250 {
+			t.Fatalf("byAgent=%v: unexpected MemoryTooLongError: %+v (%v)", byAgent, tooLong, err)
+		}
+		if !strings.Contains(err.Error(), "251") || !strings.Contains(err.Error(), "250") {
+			t.Fatalf("byAgent=%v: error should include rune count and limit, got %q", byAgent, err.Error())
+		}
+	}
+
+	// Verify English locale error wording too.
+	if err := st.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+		t.Fatalf("SetLocalePref(en): %v", err)
+	}
+	_, enErr := mgr.UpdateMemory(ctx, "projects", UpdateMemoryInput{Content: &over251, ByAgent: true})
+	if !errors.Is(enErr, ErrMemoryTooLong) || !strings.Contains(enErr.Error(), "251 / 250") {
+		t.Fatalf("expected English ErrMemoryTooLong with counts, got %v", enErr)
+	}
+	_ = st.SetLocalePref(ctx, i18n.PrefZhCN)
+
+	// Persisted content must remain untouched (no silent truncation).
+	snap, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	for _, mem := range snap.Memories {
+		if mem.ID == "projects" && mem.Content != strings.Repeat("猫", 250) {
+			t.Fatalf("expected projects content preserved after rejected write, got len=%d", len(mem.Content))
+		}
+	}
+
+	// CreateMemory also rejects over-limit initial content.
+	if _, err := mgr.CreateMemory(ctx, CreateMemoryInput{
+		Title:    "超限测试",
+		MaxChars: 80,
+		Content:  strings.Repeat("字", 81),
+	}); !errors.Is(err, ErrMemoryTooLong) {
+		t.Fatalf("expected CreateMemory ErrMemoryTooLong, got %v", err)
+	}
+
+	// Raising MaxChars alongside longer content in one UpdateMemory succeeds.
+	newMax := 300
+	longer := strings.Repeat("新", 260)
+	raised, err := mgr.UpdateMemory(ctx, "projects", UpdateMemoryInput{MaxChars: &newMax, Content: &longer})
+	if err != nil || raised.MaxChars != 300 || raised.Content != longer {
+		t.Fatalf("expected simultaneous maxChars raise + content save to succeed, got mem=%+v err=%v", raised, err)
+	}
+
+	// Lowering MaxChars alone must NOT silently truncate existing content.
+	lowerMax := 200
+	lowered, err := mgr.UpdateMemory(ctx, "projects", UpdateMemoryInput{MaxChars: &lowerMax})
+	if err != nil || lowered.MaxChars != 200 || lowered.Content != longer {
+		t.Fatalf("lowering maxChars alone must not truncate existing content, got mem=%+v err=%v", lowered, err)
+	}
+}
+
+func TestBackfillDecisionsPresetIdempotentAndRespectsUserChanges(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	compDir := filepath.Join(tmp, "companion")
+	if err := os.MkdirAll(compDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an existing 9-item user who locked persona, customized boundary prompt,
+	// kept legacy default prompts on projects & hypotheses, and intentionally deleted radar.
+	legacyMems := []Memory{
+		{ID: "persona", Title: "人物画像", Prompt: "提炼性格底色、思维与决策风格、审美和沟通偏好，原地重写不堆过程。", MaxChars: 600, VisibleAgents: []string{"*"}, AutoUpdate: false, Content: "已锁定画像", SortOrder: 1},
+		{ID: "projects", Title: "近期项目与看法", Prompt: "记录当前活跃主线、进度以及聊天中流露的真实评价与纠结点。", MaxChars: 250, VisibleAgents: []string{"*"}, AutoUpdate: true, Content: "主线内容", SortOrder: 2},
+		{ID: "northstar", Title: "跨项目北极星", Prompt: "穿透多个项目与历次推倒重来，提炼共通的终极期待与不可妥协的红线。", MaxChars: 200, VisibleAgents: []string{"*"}, AutoUpdate: true, SortOrder: 3},
+		{ID: "boundary", Title: "相处边界", Prompt: "用户自定义边界提示", MaxChars: 200, VisibleAgents: []string{"*"}, AutoUpdate: true, SortOrder: 4},
+		{ID: "hypotheses", Title: "行为模式与猜想", Prompt: "捕捉言行落差、反复出现的借口与隐性诱因，标明证据来源与下次待求证的问题。", MaxChars: 220, VisibleAgents: []string{"antigravity"}, AutoUpdate: true, SortOrder: 5},
+	}
+	raw, _ := json.MarshalIndent(legacyMems, "", "  ")
+	if err := os.WriteFile(filepath.Join(compDir, "memories.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(compDir, nil, nil, nil)
+	snap, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	// Backfilled decisions right after projects; did NOT resurrect deleted radar/body/people/life-goals.
+	if len(snap.Memories) != 6 {
+		t.Fatalf("expected 6 memories (5 legacy + decisions), got %d: %+v", len(snap.Memories), snap.Memories)
+	}
+	if snap.Memories[0].ID != "persona" || snap.Memories[1].ID != "projects" || snap.Memories[2].ID != "decisions" || snap.Memories[3].ID != "northstar" {
+		t.Fatalf("unexpected memory order after backfill: %v", []string{snap.Memories[0].ID, snap.Memories[1].ID, snap.Memories[2].ID, snap.Memories[3].ID})
+	}
+	if snap.Memories[0].AutoUpdate || snap.Memories[0].Content != "已锁定画像" {
+		t.Fatalf("locked persona must remain untouched: %+v", snap.Memories[0])
+	}
+	// Legacy untouched prompts transparently upgrade via LocalizedMemoryDisplay; custom prompt stays verbatim.
+	if !strings.Contains(snap.Memories[1].Prompt, "decisions") {
+		t.Fatalf("expected legacy projects prompt upgraded cleanly, got %q", snap.Memories[1].Prompt)
+	}
+	if snap.Memories[4].Prompt != "用户自定义边界提示" {
+		t.Fatalf("expected user-customized boundary prompt preserved verbatim, got %q", snap.Memories[4].Prompt)
+	}
+	if !strings.Contains(snap.Memories[5].Prompt, "尚未证实") {
+		t.Fatalf("expected legacy hypotheses prompt upgraded cleanly, got %q", snap.Memories[5].Prompt)
+	}
+	if !strings.Contains(snap.Memories[2].Prompt, "1–2 周") || snap.Memories[2].MaxChars != 250 {
+		t.Fatalf("unexpected backfilled decisions memory: %+v", snap.Memories[2])
+	}
+
+	// Reopen manager -> idempotent, no duplicate decisions.
+	mgr2 := NewManager(compDir, nil, nil, nil)
+	snap2, err := mgr2.Snapshot(ctx)
+	if err != nil || len(snap2.Memories) != 6 {
+		t.Fatalf("reopened snapshot not idempotent: len=%d err=%v", len(snap2.Memories), err)
+	}
+
+	// User explicitly deletes decisions -> reopen manager -> must NOT resurrect decisions.
+	if err := mgr2.DeleteMemory(ctx, "decisions"); err != nil {
+		t.Fatalf("DeleteMemory(decisions): %v", err)
+	}
+	mgr3 := NewManager(compDir, nil, nil, nil)
+	snap3, err := mgr3.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot after delete: %v", err)
+	}
+	for _, mem := range snap3.Memories {
+		if mem.ID == "decisions" {
+			t.Fatalf("user-deleted decisions must never be resurrected on reload")
+		}
+	}
+
+	// Fresh directory: DeleteMemory("decisions") directly without prior EnsureReady must also stay deleted on reload.
+	freshDir := filepath.Join(tmp, "fresh-companion")
+	mgrFresh := NewManager(freshDir, nil, nil, nil)
+	if err := mgrFresh.DeleteMemory(ctx, "decisions"); err != nil {
+		t.Fatalf("fresh DeleteMemory(decisions): %v", err)
+	}
+	mgrFreshReload := NewManager(freshDir, nil, nil, nil)
+	snapFresh, err := mgrFreshReload.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("fresh reload Snapshot: %v", err)
+	}
+	for _, mem := range snapFresh.Memories {
+		if mem.ID == "decisions" {
+			t.Fatalf("freshly deleted decisions must not resurrect on reload")
 		}
 	}
 }

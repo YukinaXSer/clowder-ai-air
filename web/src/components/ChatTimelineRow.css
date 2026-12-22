@@ -263,3 +263,87 @@
   color: var(--danger);
   line-height: 1.45;
 }
+
+.msg-user.is-friend-direct {
+  background: color-mix(in srgb, var(--blue) 8.5%, var(--paper));
+}
+
+:root[data-theme="dark"] .msg-user.is-friend-direct {
+  background: color-mix(in srgb, var(--blue) 16%, var(--paper));
+}
+
+.msg-user.is-friend-failed {
+  background: color-mix(in srgb, var(--danger) 7%, var(--paper));
+}
+
+.msg-user-note.is-friend-direct,
+.msg-user-note.is-friend-failed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.msg-user-note.is-friend-direct {
+  color: var(--ink-2);
+}
+
+.msg-user-note.is-friend-failed {
+  color: var(--danger);
+}
+
+.msg-direct-ico {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.msg-direct-time,
+.msg-direct-resent {
+  color: var(--ink-3);
+}
+
+.msg-direct-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 0.78571rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: var(--subtle);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.msg-direct-act:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.msg-direct-act.is-primary {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.msg-direct-act.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+}
+
+.msg-direct-act:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.msg-direct-err {
+  width: 100%;
+  text-align: right;
+  font-size: 0.78571rem;
+  color: var(--danger);
+}
+
+.msg-icon-btn.is-direct-continue:hover {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
