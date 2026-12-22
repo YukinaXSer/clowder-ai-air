@@ -94,8 +94,19 @@ export function withEditingMemoryItem(items: MemoryItem[], editing: MemoryItem |
   return editing && !items.some((item) => item.id === editing.id) ? [editing, ...items] : items;
 }
 export const errorText = (err: unknown): string => err instanceof Error ? err.message : String(err);
+export function memoryDreamErrorNotice(err: unknown):
+  | { kind: "busy"; text: string }
+  | { kind: "err"; text: string; detail: string } {
+  if (err instanceof ApiError && err.status === 409 && err.code === "memory_dream_busy") {
+    return { kind: "busy", text: tr("记忆整理正在进行", "Consolidation is already running.") };
+  }
+  return { kind: "err", text: tr("整理失败", "Could not organize memories"), detail: memoryDreamErrorText(err) };
+}
 export function memoryDreamErrorText(err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.code === "memory_dream_conflict") {
+      return tr("整理期间记忆有变动，已保留新内容，请重新整理", "Memories changed during consolidation. Your changes were kept. Please run consolidation again.");
+    }
     if (err.status === 504 || err.code === "memory_dream_timeout" || err.code === "memory_timeout") {
       return tr(
         "整理超时，已完成的范围已保留，不会重复整理，请稍后重试",

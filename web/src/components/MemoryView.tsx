@@ -1,7 +1,7 @@
 import { AlertTriangle, Plus, SlidersHorizontal, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { Agent, MemoryCreateRequest, MemoryScope, Project } from "../lib/api";
-import { useI18n } from "../lib/i18n";
+import { tr, useI18n } from "../lib/i18n";
 import { toast } from "../lib/toast";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { MemorySettingsDrawer } from "./MemorySettingsDrawer";
@@ -12,7 +12,7 @@ import {
   buildMemoryProjectMap,
   findReadyMemoryAgent,
   MEMORY_SCOPES,
-  memoryDreamErrorText,
+  memoryDreamErrorNotice,
   memorySummary,
   readyMemoryAgents,
 } from "../lib/memoryViewUtils";
@@ -114,6 +114,34 @@ function MemoryTopbars({
       </div>
     </>
   );
+}
+
+const DREAM_BUSY_ID = "memory-dream-busy";
+
+export function reportDreamError(
+  err: unknown,
+  viewRef: { readonly current: "items" | "dreams" | null },
+  selectView: (view: "dreams") => void,
+  loadDreams: () => Promise<void>,
+) {
+  const notice = memoryDreamErrorNotice(err);
+  if (notice.kind === "err") {
+    if (viewRef.current) toast.dismiss(DREAM_BUSY_ID);
+    toast.error(notice.text, { detail: notice.detail, id: `memory-dream:${notice.detail}` });
+    return;
+  }
+  if (!viewRef.current) return;
+  toast.info(notice.text, {
+    id: DREAM_BUSY_ID,
+    action: {
+      label: tr("查看做梦日志", "View dream log"),
+      onClick: () => {
+        // Switching tabs already loads the log via useMemoryData.
+        if (viewRef.current === "dreams") void loadDreams();
+        else if (viewRef.current === "items") selectView("dreams");
+      },
+    },
+  });
 }
 
 function MemoryStatusBanners({
@@ -229,6 +257,14 @@ export function MemoryView({
   const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // The request and the global toast can both outlive the selected tab.
+  const viewRef = useRef<typeof view | null>(view);
+  useLayoutEffect(() => { viewRef.current = view; }, [view]);
+  useLayoutEffect(() => () => {
+    viewRef.current = null;
+    toast.dismiss(DREAM_BUSY_ID);
+  }, []);
+
   const reportNotice = useCallback((next: { kind: "ok" | "err"; text: string } | null) => {
     if (!next) return;
     if (next.kind === "err") toast.error(next.text);
@@ -271,9 +307,10 @@ export function MemoryView({
     }
     try {
       await data.runDream();
+      if (viewRef.current) toast.dismiss(DREAM_BUSY_ID);
       reportNotice({ kind: "ok", text: L("已整理记忆", "Memories organized") });
     } catch (e) {
-      reportNotice({ kind: "err", text: L("整理失败：", "Could not organize memories: ") + memoryDreamErrorText(e) });
+      reportDreamError(e, viewRef, setView, data.loadDreams);
     }
   };
   const selectView = (next: "items" | "dreams") => { setView(next); };

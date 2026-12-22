@@ -4,7 +4,7 @@ import test from "node:test";
 import { ApiError } from "../src/lib/api.ts";
 import {
   agentName, buildMemoryProjectMap, errorText, findMemoryAgent, formatMemoryDateTime, isMemoryConfigDirty,
-  isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryDreamActionLabel, memoryDreamErrorText,
+  isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryDreamActionLabel, memoryDreamErrorNotice, memoryDreamErrorText,
   memoryDreamReasonLabel, memoryKindLabel, memoryProjectAlias,
   memoryScopeLabel, memorySummary, parsePositiveMinutes, readyMemoryAgents,
   findReadyMemoryAgent, toMemoryConfigDraft, withEditingMemoryItem,
@@ -98,11 +98,39 @@ test("memory labels follow locale changes after import", (t) => {
   assert.equal(memoryKindLabel("preference"), "Preference");
   assert.equal(memoryScopeLabel("agent"), "Member");
   assert.equal(memorySummary(undefined, []).state, "loading");
+  const busy = memoryDreamErrorNotice(new ApiError(409, "", "memory_dream_busy"));
+  assert.equal(busy.kind, "busy");
+  assert.match(busy.text, /^Consolidation is already running/i);
+  assert.deepEqual(memoryDreamErrorNotice(new Error("offline")), {
+    kind: "err", text: "Could not organize memories", detail: "offline",
+  });
+  assert.match(memoryDreamErrorText(new ApiError(409, "", "memory_dream_conflict")), /changes were kept/i);
   assert.match(memoryDreamErrorText(new ApiError(504, "memory consolidation timed out", "memory_dream_timeout")), /timed out/i);
   assert.match(memoryDreamErrorText(new ApiError(499, "request canceled", "request_canceled")), /canceled/i);
 });
 
-test("memoryDreamErrorText formats timeout and cancel errors clearly in Chinese", () => {
+test("only a busy 409 is a neutral consolidation notice", () => {
+  const busy = memoryDreamErrorNotice(new ApiError(409, "raw error", "memory_dream_busy"));
+  assert.equal(busy.kind, "busy");
+  assert.match(busy.text, /正在进行/);
+  assert.doesNotMatch(busy.text, /整理失败|raw error/);
+  for (const [err, expected] of [
+    [new ApiError(409, "", "memory_dream_conflict"), /已保留新内容/],
+    [new ApiError(409, "other"), /^other$/],
+    [new ApiError(504, ""), /^整理超时/],
+    [new ApiError(499, ""), /^整理已取消/],
+    [new ApiError(500, "internal error", "memory_dream_busy"), /^internal error$/],
+    [new Error("offline"), /^offline$/],
+  ] as const) {
+    const notice = memoryDreamErrorNotice(err);
+    assert.equal(notice.kind, "err");
+    assert.equal(notice.text, "整理失败");
+    assert.match(notice.detail, expected);
+  }
+});
+
+test("memoryDreamErrorText formats conflicts, timeout and cancel errors clearly in Chinese", () => {
+  assert.match(memoryDreamErrorText(new ApiError(409, "", "memory_dream_conflict")), /已保留新内容/);
   assert.match(memoryDreamErrorText(new ApiError(504, "memory consolidation timed out", "memory_dream_timeout")), /整理超时/);
   assert.match(memoryDreamErrorText(new ApiError(499, "request canceled", "request_canceled")), /已取消/);
   assert.equal(memoryDreamErrorText(new ApiError(500, "internal error")), "internal error");
