@@ -93,6 +93,9 @@ func (s *Store) IncrementTopicEndlessRound(ctx context.Context, topicID string) 
 // UpdateTopicStatus atomically updates only status, status_note, needs_reply_note and updated_at
 // without overwriting concurrent configuration edits (like endlessMode, leadAgentId, or title).
 func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status TopicStatus, statusNote, needsReplyNote string) (Topic, error) {
+	if err := ValidateTopicStatus(status); err != nil {
+		return Topic{}, err
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = ?, updated_at = ? WHERE id = ?`,
 		string(status), statusNote, needsReplyNote, formatSortableTimestamp(time.Now()), topicID,
@@ -104,6 +107,9 @@ func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status To
 
 // UpdateTopicStatusIfEndless atomically updates status only if endless_mode is still active and non-archived.
 func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, status TopicStatus, statusNote string) (Topic, bool, error) {
+	if err := ValidateTopicStatus(status); err != nil {
+		return Topic{}, false, err
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = '', updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
 		string(status), statusNote, formatSortableTimestamp(time.Now()), topicID,
