@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // CodexRunner invokes `codex app-server --stdio` (JSON-RPC 2.0) so active turns
@@ -463,7 +465,7 @@ func resolveCodexBinaryPath() (string, bool) {
 // IsCodexDesktopPath reports whether binPath is a bundled Codex Desktop binary.
 func IsCodexDesktopPath(binPath string) bool {
 	normalize := func(p string) string {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
+		if r, err := procutil.EvalPath(p); err == nil {
 			p = r
 		}
 		return strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(p, `\`, "/"))))

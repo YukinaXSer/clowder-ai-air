@@ -95,47 +95,101 @@ function unwrapParens(node: ts.Expression): ts.Expression {
   return cur;
 }
 
-function containsImportMetaUrl(node: ts.Node): boolean {
+function isImportMetaUrlExpr(node: ts.Expression, metaUrlVars: ReadonlySet<string>): boolean {
+  const expr = unwrapParens(node);
   if (
-    ts.isPropertyAccessExpression(node) &&
-    node.name.text === "url" &&
-    ts.isMetaProperty(node.expression) &&
-    node.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
-    node.expression.name.text === "meta"
+    ts.isPropertyAccessExpression(expr) &&
+    expr.name.text === "url" &&
+    ts.isMetaProperty(expr.expression) &&
+    expr.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    expr.expression.name.text === "meta"
   ) {
+    return true;
+  }
+  return ts.isIdentifier(expr) && metaUrlVars.has(expr.text);
+}
+
+function containsImportMetaUrl(node: ts.Node, metaUrlVars: ReadonlySet<string>): boolean {
+  if (ts.isExpression(node) && isImportMetaUrlExpr(node, metaUrlVars)) {
     return true;
   }
   let found = false;
   ts.forEachChild(node, (child) => {
-    if (!found && containsImportMetaUrl(child)) {
+    if (!found && containsImportMetaUrl(child, metaUrlVars)) {
       found = true;
     }
   });
   return found;
 }
 
-function isImportMetaUrlNewExpression(node: ts.Expression): boolean {
+function isImportMetaUrlNewExpression(node: ts.Expression, metaUrlVars: ReadonlySet<string>): boolean {
   const expr = unwrapParens(node);
   if (!ts.isNewExpression(expr)) return false;
   if (!ts.isIdentifier(expr.expression) || expr.expression.text !== "URL") return false;
-  return Boolean(expr.arguments?.some((arg) => containsImportMetaUrl(arg)));
+  return Boolean(expr.arguments?.some((arg) => containsImportMetaUrl(arg, metaUrlVars)));
+}
+
+function bindingDestructuresPathname(pattern: ts.ObjectBindingPattern): boolean {
+  return pattern.elements.some((el) => {
+    if (el.propertyName) {
+      if (ts.isIdentifier(el.propertyName) && el.propertyName.text === "pathname") return true;
+      if (ts.isStringLiteralLike(el.propertyName) && el.propertyName.text === "pathname") return true;
+      if (
+        ts.isComputedPropertyName(el.propertyName) &&
+        ts.isStringLiteralLike(el.propertyName.expression) &&
+        el.propertyName.expression.text === "pathname"
+      ) {
+        return true;
+      }
+      return false;
+    }
+    return ts.isIdentifier(el.name) && el.name.text === "pathname";
+  });
 }
 
 export function findImportMetaUrlPathnameViolations(filePath: string, sourceText: string): string[] {
   const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true);
   const violations: string[] = [];
+  const metaUrlVars = new Set<string>();
   const trackedUrlVars = new Set<string>();
+
+  function collectMetaUrlVars(node: ts.Node) {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      isImportMetaUrlExpr(node.initializer, metaUrlVars)
+    ) {
+      metaUrlVars.add(node.name.text);
+    }
+    ts.forEachChild(node, collectMetaUrlVars);
+  }
 
   function collectVars(node: ts.Node) {
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
       node.initializer &&
-      isImportMetaUrlNewExpression(node.initializer)
+      isImportMetaUrlNewExpression(node.initializer, metaUrlVars)
     ) {
       trackedUrlVars.add(node.name.text);
     }
     ts.forEachChild(node, collectVars);
+  }
+
+  function isTrackedImportMetaUrlTarget(expr: ts.Expression): boolean {
+    const unwrapped = unwrapParens(expr);
+    return (
+      isImportMetaUrlNewExpression(unwrapped, metaUrlVars) ||
+      (ts.isIdentifier(unwrapped) && trackedUrlVars.has(unwrapped.text))
+    );
+  }
+
+  function recordViolation(node: ts.Node) {
+    const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+    violations.push(
+      `${filePath}:${line + 1}: avoid .pathname on URL constructed from import.meta.url (returns '/D:/...' on Windows); use fileURLToPath(import.meta.url), import.meta.dirname, or pass the URL directly to fs`,
+    );
   }
 
   function visit(node: ts.Node) {
@@ -150,21 +204,22 @@ export function findImportMetaUrlPathnameViolations(filePath: string, sourceText
       target = node.expression;
     }
 
-    if (target) {
-      const unwrapped = unwrapParens(target);
-      const isDirect = isImportMetaUrlNewExpression(unwrapped);
-      const isTrackedVar = ts.isIdentifier(unwrapped) && trackedUrlVars.has(unwrapped.text);
-      if (isDirect || isTrackedVar) {
-        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-        violations.push(
-          `${filePath}:${line + 1}: avoid .pathname on URL constructed from import.meta.url (returns '/D:/...' on Windows); use fileURLToPath(import.meta.url), import.meta.dirname, or pass the URL directly to fs`,
-        );
-      }
+    if (target && isTrackedImportMetaUrlTarget(target)) {
+      recordViolation(node);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      bindingDestructuresPathname(node.name) &&
+      isTrackedImportMetaUrlTarget(node.initializer)
+    ) {
+      recordViolation(node);
     }
 
     ts.forEachChild(node, visit);
   }
 
+  collectMetaUrlVars(sf);
   collectVars(sf);
   visit(sf);
   return violations;
@@ -179,9 +234,13 @@ test("web/tests and scripts forbid .pathname on URL constructed from import.meta
     "const fileUrl = new URL('../src/App.tsx', import.meta.url);",
     "const d = fileUrl.pathname;",
     'const e = fileUrl["pathname"];',
-    "void [a, b, c, d, e];",
+    "const { pathname: f } = new URL('../src/App.tsx', import.meta.url);",
+    "const { pathname } = fileUrl;",
+    "const metaUrl = import.meta.url;",
+    "const g = new URL('../src/App.tsx', metaUrl).pathname;",
+    "void [a, b, c, d, e, f, pathname, g];",
   ].join("\n");
-  assert.equal(findImportMetaUrlPathnameViolations("Bad.ts", badSample).length, 5);
+  assert.equal(findImportMetaUrlPathnameViolations("Bad.ts", badSample).length, 8);
 
   const okSample = [
     'import fs from "node:fs";',

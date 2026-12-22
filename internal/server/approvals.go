@@ -105,17 +105,6 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	actionType := strings.TrimSpace(body.ActionType)
-	switch actionType {
-	case (providerImport{}).ActionType():
-		body.Kind = store.ApprovalKindAction
-		body.Title, body.Summary, body.ActionLabel = "", "", ""
-		body.Preview, body.Options = nil, nil
-	case (&scheduleCreateApprovalHandler{}).ActionType(),
-		(&scheduleUpdateApprovalHandler{}).ActionType(),
-		(&scheduleDeleteApprovalHandler{}).ActionType():
-		body.Preview = nil
-	}
 	created, err := s.engine.CreateApproval(r.Context(), engine.CreateApprovalInput{
 		TopicID:         body.TopicID,
 		SourceMessageID: body.SourceMessageID,

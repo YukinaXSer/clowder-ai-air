@@ -20,12 +20,16 @@ Usage:
 Examples:
   scripts/test-windows.sh                                # Full CI parity: test ./cmd/clowder ./internal/... + build
   scripts/test-windows.sh ./internal/applog -v -count=1  # Fast targeted test on Windows (skips desktop build)
+  scripts/test-windows.sh --changed                      # Targeted Windows tests for Go packages changed vs main
   scripts/test-windows.sh --host winbox --jump jumpbox   # Specify SSH host & ProxyJump explicitly
 
 Options:
   --host <ssh-host>        Remote Windows SSH host (or env WIN_TEST_HOST)
   --jump <ssh-jump>        Optional SSH ProxyJump host (or env WIN_TEST_JUMP)
   --remote-dir <win-path>  Fixed remote Windows directory (default: ephemeral %TEMP%\clowder-win-test\run-<id>)
+  --changed                Auto-select Go packages changed vs --base (including uncommitted/untracked files)
+  --base <git-ref>         Base ref for --changed (default: main)
+  --dry-run                Print resolved packages/command without connecting to Windows host
   --build                  Force running `CGO_ENABLED=0 go build ./cmd/clowder ./cmd/clowder-desktop`
   --no-build               Skip the Windows `go build` check
   --keep                   Keep the remote source directory after running (for debugging)
@@ -57,6 +61,9 @@ WIN_JUMP="${WIN_TEST_JUMP:-}"
 REMOTE_DIR="${WIN_TEST_REMOTE_DIR:-}"
 BUILD_MODE="auto" # auto | always | never
 KEEP_REMOTE=0
+CHANGED_ONLY=0
+BASE_REF="main"
+DRY_RUN=0
 GO_TEST_ARGS=()
 
 while [ $# -gt 0 ]; do
@@ -76,6 +83,18 @@ while [ $# -gt 0 ]; do
     --remote-dir)
       REMOTE_DIR="${2:?--remote-dir requires a Windows directory path}"
       shift 2
+      ;;
+    --changed)
+      CHANGED_ONLY=1
+      shift
+      ;;
+    --base)
+      BASE_REF="${2:?--base requires a git ref}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
       ;;
     --build)
       BUILD_MODE="always"
@@ -103,7 +122,91 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -z "${WIN_HOST}" ]; then
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "$(dirname "$0")/.." && pwd))"
+cd "${ROOT}"
+
+if [ "${CHANGED_ONLY}" -eq 1 ]; then
+  if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null; then
+    printf 'Error: --base ref %q does not resolve to a valid git commit\n' "${BASE_REF}" >&2
+    exit 2
+  fi
+  CHANGED_JSON="$(python3 - "${BASE_REF}" <<'PY'
+import json, os, subprocess, sys
+
+base_ref = sys.argv[1]
+
+def git_nul_paths(*args):
+    p = subprocess.run(["git", "-c", "core.quotePath=false", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        raise SystemExit(p.stderr.decode("utf-8", errors="replace").strip() or f"git {' '.join(args)} failed")
+    return [item.decode("utf-8", errors="surrogateescape") for item in p.stdout.split(b"\0") if item]
+
+merge_base = base_ref
+p_mb = subprocess.run(["git", "merge-base", "HEAD", base_ref], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+if p_mb.returncode == 0 and p_mb.stdout.strip():
+    merge_base = p_mb.stdout.strip()
+
+files = set()
+files.update(git_nul_paths("diff", "--name-only", "-z", merge_base, "HEAD"))
+files.update(git_nul_paths("diff", "--name-only", "-z", "--cached"))
+files.update(git_nul_paths("diff", "--name-only", "-z"))
+files.update(git_nul_paths("ls-files", "--others", "--exclude-standard", "-z"))
+
+all_go = False
+go_pkgs = set()
+web_test_files = []
+
+for f in sorted(files):
+    norm = f.replace("\\", "/")
+    if norm in ("go.mod", "go.sum"):
+        all_go = True
+    if norm.startswith("web/tests/") or norm.startswith("web/src/"):
+        web_test_files.append(norm)
+    if not norm.endswith(".go"):
+        continue
+    d = os.path.dirname(norm)
+    if not d:
+        if os.path.isdir(".") and any(x.endswith(".go") for x in os.listdir(".")):
+            go_pkgs.add(".")
+        continue
+    if d.startswith(("cmd/", "internal/")) and os.path.isdir(d):
+        if any(x.endswith(".go") for x in os.listdir(d)):
+            go_pkgs.add("./" + d)
+
+if all_go:
+    pkgs = ["./cmd/clowder", "./internal/..."]
+else:
+    pkgs = sorted(go_pkgs)
+
+print(json.dumps({
+    "base": base_ref,
+    "mergeBase": merge_base[:12],
+    "allGo": all_go,
+    "pkgs": pkgs,
+    "webFiles": web_test_files,
+}))
+PY
+)"
+  CHANGED_PKGS=()
+  while IFS= read -r line; do
+    [ -n "${line}" ] && CHANGED_PKGS+=("${line}")
+  done < <(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); print("\n".join(d["pkgs"]))' "${CHANGED_JSON}")
+
+  WEB_FILES_COUNT="$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])["webFiles"]))' "${CHANGED_JSON}")"
+  if [ "${WEB_FILES_COUNT}" -gt 0 ]; then
+    printf '[test-windows-changed] Note: %d web file(s) changed (web tests run locally via `make test-web`; ensure `web/tests/windowsCompat.test.ts` passes).\n' "${WEB_FILES_COUNT}"
+  fi
+
+  if [ "${#CHANGED_PKGS[@]}" -eq 0 ]; then
+    printf '[test-windows-changed] No Go packages changed relative to %s — skipping remote Windows go test.\n' "${BASE_REF}"
+    exit 0
+  fi
+
+  printf '[test-windows-changed] Selected %d Go package(s) vs %s: %s\n' "${#CHANGED_PKGS[@]}" "${BASE_REF}" "${CHANGED_PKGS[*]}"
+  GO_TEST_ARGS+=("${CHANGED_PKGS[@]}")
+fi
+
+if [ "${DRY_RUN}" -eq 0 ] && [ -z "${WIN_HOST}" ]; then
   cat >&2 <<EOF
 Error: remote Windows SSH host is not configured.
 Pass --host <ssh-host>, set WIN_TEST_HOST, or create ${CONFIG_FILE}:
@@ -112,9 +215,6 @@ Pass --host <ssh-host>, set WIN_TEST_HOST, or create ${CONFIG_FILE}:
 EOF
   exit 2
 fi
-
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "$(dirname "$0")/.." && pwd))"
-cd "${ROOT}"
 
 HAS_CUSTOM_PKGS=0
 if [ "${#GO_TEST_ARGS[@]}" -gt 0 ]; then
@@ -141,6 +241,11 @@ case "${BUILD_MODE}" in
     fi
     ;;
 esac
+
+if [ "${DRY_RUN}" -eq 1 ]; then
+  printf '[dry-run] host=%s jump=%s run_build=%d go test %s\n' "${WIN_HOST:-<unset>}" "${WIN_JUMP:-<none>}" "${RUN_BUILD}" "${GO_TEST_ARGS[*]}"
+  exit 0
+fi
 
 SSH_ARGS=(-o BatchMode=yes -o ConnectTimeout=10)
 SCP_ARGS=(-q -o BatchMode=yes -o ConnectTimeout=10)

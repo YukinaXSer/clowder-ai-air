@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type URLOptions struct {
@@ -359,7 +361,7 @@ func ValidateDefaultOpenPath(absPath string) (string, error) {
 	if isBlockedPathForType(clean, dir) {
 		return "", fmt.Errorf("cannot open executable file: %w", os.ErrPermission)
 	}
-	realPath, err := filepath.EvalSymlinks(clean)
+	realPath, err := procutil.EvalPath(clean)
 	if err != nil {
 		return "", err
 	}

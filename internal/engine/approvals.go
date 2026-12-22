@@ -25,11 +25,15 @@ type ApprovalActionHandler interface {
 }
 
 // ApprovalValidation carries normalized metadata produced by a handler before persisting.
+// Preview always replaces any client-supplied preview rows for registered action handlers.
+// When OverrideMetadata is true, Title, Summary, and the handler's ActionLabel also
+// unconditionally replace client-supplied values.
 type ApprovalValidation struct {
 	Title             string
 	Summary           string
 	Preview           []store.ApprovalPreviewRow
 	NormalizedPayload json.RawMessage
+	OverrideMetadata  bool
 }
 
 // CreateApprovalInput is the unified request to create either a structured decision
@@ -87,7 +91,9 @@ func (e *Engine) lookupApprovalHandler(actionType string) (ApprovalActionHandler
 	return h, ok
 }
 
-func (e *Engine) registeredApprovalActionTypes() []string {
+// RegisteredApprovalActionTypes returns all registered server-side approval action types
+// in deterministic sorted order.
+func (e *Engine) RegisteredApprovalActionTypes() []string {
 	e.approvals.mu.RLock()
 	defer e.approvals.mu.RUnlock()
 	types := make([]string, 0, len(e.approvals.handlers))
@@ -116,33 +122,8 @@ func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (st
 		return store.Approval{}, errors.New("当前话题处于无穷模式，禁止请求人类审批或拍板，请自行决策继续推进")
 	}
 
-	if err := store.CheckMaxRunes("title", in.Title, store.MaxTitleRunes); err != nil {
-		return store.Approval{}, err
-	}
 	if err := store.CheckMaxRunes("actionType", in.ActionType, store.MaxTitleRunes); err != nil {
 		return store.Approval{}, err
-	}
-	if err := store.CheckMaxRunes("actionLabel", in.ActionLabel, store.MaxTitleRunes); err != nil {
-		return store.Approval{}, err
-	}
-	if err := store.CheckMaxRunes("summary", in.Summary, store.MaxPromptRunes); err != nil {
-		return store.Approval{}, err
-	}
-	for _, opt := range in.Options {
-		if err := store.CheckMaxRunes("options.label", opt.Label, store.MaxTitleRunes); err != nil {
-			return store.Approval{}, err
-		}
-		if err := store.CheckMaxRunes("options.description", opt.Description, store.MaxSummaryRunes); err != nil {
-			return store.Approval{}, err
-		}
-	}
-	for _, row := range in.Preview {
-		if err := store.CheckMaxRunes("preview.label", row.Label, store.MaxTitleRunes); err != nil {
-			return store.Approval{}, err
-		}
-		if err := store.CheckMaxRunes("preview.value", row.Value, store.MaxSummaryRunes); err != nil {
-			return store.Approval{}, err
-		}
 	}
 
 	fromID, fromName, sourceMsgID, err := e.resolveApprovalSender(ctx, topicID, in.FromAgentID, in.SourceMessageID)
@@ -206,13 +187,18 @@ func (e *Engine) buildApprovalRecord(
 	in CreateApprovalInput,
 	fromID, fromName, sourceMsgID string,
 ) (store.Approval, error) {
+	actionType := strings.TrimSpace(in.ActionType)
+	_, isRegisteredAction := e.lookupApprovalHandler(actionType)
 	kind := in.Kind
-	if kind == "" {
-		if len(in.Options) > 0 || strings.TrimSpace(in.ActionType) == "" || strings.TrimSpace(in.ActionType) == "decision.choice" {
-			kind = store.ApprovalKindDecision
-		} else {
-			kind = store.ApprovalKindAction
-		}
+	switch {
+	case isRegisteredAction:
+		kind = store.ApprovalKindAction
+	case actionType != "" && actionType != "decision.choice":
+		// Reject any non-empty unregistered actionType regardless of caller-supplied
+		// kind or options so unknown actions can never masquerade as decision cards.
+		return store.Approval{}, e.unregisteredActionTypeError(actionType)
+	case kind == "":
+		kind = store.ApprovalKindDecision
 	}
 
 	payloadJSON := "{}"
@@ -257,9 +243,51 @@ func (e *Engine) buildApprovalRecord(
 	return record, nil
 }
 
+func (e *Engine) unregisteredActionTypeError(actionType string) error {
+	avail := e.RegisteredApprovalActionTypes()
+	if len(avail) == 0 {
+		return fmt.Errorf("未注册的 actionType %q（当前无可用的审批动作类型）", actionType)
+	}
+	return fmt.Errorf("未注册的 actionType %q（可用：%s）", actionType, strings.Join(avail, ", "))
+}
+
+func checkApprovalMetadataLimits(title, actionLabel, summary string) error {
+	if err := store.CheckMaxRunes("title", title, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("actionLabel", actionLabel, store.MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := store.CheckMaxRunes("summary", summary, store.MaxPromptRunes); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (e *Engine) populateDecisionApproval(ctx context.Context, record *store.Approval, inOptions []store.ApprovalOption) error {
 	if record.ActionType == "" {
 		record.ActionType = "decision.choice"
+	} else if record.ActionType != "decision.choice" {
+		return e.unregisteredActionTypeError(record.ActionType)
+	}
+	if err := checkApprovalMetadataLimits(record.Title, record.ActionLabel, record.Summary); err != nil {
+		return err
+	}
+	for _, opt := range inOptions {
+		if err := store.CheckMaxRunes("options.label", opt.Label, store.MaxTitleRunes); err != nil {
+			return err
+		}
+		if err := store.CheckMaxRunes("options.description", opt.Description, store.MaxSummaryRunes); err != nil {
+			return err
+		}
+	}
+	for _, row := range record.Preview {
+		if err := store.CheckMaxRunes("preview.label", row.Label, store.MaxTitleRunes); err != nil {
+			return err
+		}
+		if err := store.CheckMaxRunes("preview.value", row.Value, store.MaxSummaryRunes); err != nil {
+			return err
+		}
 	}
 	if record.ActionLabel == "" {
 		record.ActionLabel = "方案拍板"
@@ -313,30 +341,38 @@ func (e *Engine) populateActionApproval(ctx context.Context, tp store.Topic, rec
 	}
 	handler, ok := e.lookupApprovalHandler(record.ActionType)
 	if !ok {
-		avail := e.registeredApprovalActionTypes()
-		if len(avail) == 0 {
-			return fmt.Errorf("未注册的 actionType %q（当前无可用的审批动作类型）", record.ActionType)
-		}
-		return fmt.Errorf("未注册的 actionType %q（可用：%s）", record.ActionType, strings.Join(avail, ", "))
+		return e.unregisteredActionTypeError(record.ActionType)
 	}
 	val, vErr := handler.Validate(ctx, tp, json.RawMessage(record.PayloadJSON))
 	if vErr != nil {
 		return vErr
 	}
-	if record.Title == "" {
+	// Registered action handlers are the sole authority for Preview rows and never
+	// carry decision-card Options, so discarded caller Preview/Options are ignored.
+	record.Options = nil
+	record.Preview = val.Preview
+	if val.OverrideMetadata {
+		// Discarded caller Title/Summary/ActionLabel are unconditionally replaced by
+		// backend-authored metadata.
 		record.Title = strings.TrimSpace(val.Title)
-	}
-	if record.Summary == "" {
 		record.Summary = strings.TrimSpace(val.Summary)
-	}
-	if len(record.Preview) == 0 {
-		record.Preview = val.Preview
+		record.ActionLabel = strings.TrimSpace(handler.ActionLabel())
+	} else {
+		if err := checkApprovalMetadataLimits(record.Title, record.ActionLabel, record.Summary); err != nil {
+			return err
+		}
+		if record.Title == "" {
+			record.Title = strings.TrimSpace(val.Title)
+		}
+		if record.Summary == "" {
+			record.Summary = strings.TrimSpace(val.Summary)
+		}
+		if record.ActionLabel == "" {
+			record.ActionLabel = strings.TrimSpace(handler.ActionLabel())
+		}
 	}
 	if len(val.NormalizedPayload) > 0 {
 		record.PayloadJSON = string(val.NormalizedPayload)
-	}
-	if record.ActionLabel == "" {
-		record.ActionLabel = handler.ActionLabel()
 	}
 	if record.WakePolicy == "" {
 		record.WakePolicy = handler.DefaultWakePolicy()

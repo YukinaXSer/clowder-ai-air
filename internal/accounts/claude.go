@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
@@ -90,7 +91,7 @@ func claudeKeychainServices(claudeDir string, customDir bool) []string {
 	}
 	if abs, err := filepath.Abs(dir); err == nil {
 		addForPath(abs)
-		if real, err := filepath.EvalSymlinks(abs); err == nil && real != "" {
+		if real, err := procutil.EvalPath(abs); err == nil && real != "" {
 			addForPath(real)
 		}
 	} else {
@@ -656,7 +657,7 @@ func (claudeDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string,
 	if err != nil {
 		return "", nil, nil, err
 	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil && real != "" {
+	if real, err := procutil.EvalPath(dir); err == nil && real != "" {
 		dir = real
 	}
 	return dir, map[string]string{"CLAUDE_CONFIG_DIR": dir}, []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}, nil

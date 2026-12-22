@@ -84,7 +84,7 @@ func DetectCurrentDesktopInstall() (*DesktopInstall, bool) {
 	if err != nil || exe == "" {
 		return nil, false
 	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+	if resolved, err := procutil.EvalPath(exe); err == nil && resolved != "" {
 		exe = resolved
 	}
 	return desktopInstallFromExecutable(exe, runtime.GOOS)

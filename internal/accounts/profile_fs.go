@@ -21,7 +21,7 @@ func resolveCanonicalPath(p string) string {
 		p = abs
 	}
 	p = filepath.Clean(p)
-	if real, err := filepath.EvalSymlinks(p); err == nil {
+	if real, err := procutil.EvalPath(p); err == nil {
 		return filepath.Clean(real)
 	}
 	var tail []string
@@ -33,7 +33,7 @@ func resolveCanonicalPath(p string) string {
 			break
 		}
 		tail = append(tail, base)
-		if real, err := filepath.EvalSymlinks(parent); err == nil {
+		if real, err := procutil.EvalPath(parent); err == nil {
 			out := real
 			for i := len(tail) - 1; i >= 0; i-- {
 				out = filepath.Join(out, tail[i])

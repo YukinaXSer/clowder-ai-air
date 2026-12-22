@@ -480,11 +480,11 @@ func resolveAssetFile(pluginDir, rel string, allowAssetsFallback bool) (string, 
 			return "", errors.New("asset path escapes plugin directory")
 		}
 		if st, err := os.Stat(absTarget); err == nil && !st.IsDir() {
-			realRoot, err := filepath.EvalSymlinks(absRoot)
+			realRoot, err := procutil.EvalPath(absRoot)
 			if err != nil {
 				return "", err
 			}
-			realTarget, err := filepath.EvalSymlinks(absTarget)
+			realTarget, err := procutil.EvalPath(absTarget)
 			if err != nil {
 				return "", err
 			}

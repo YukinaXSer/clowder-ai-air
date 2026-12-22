@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
@@ -66,7 +67,7 @@ func codexConfigUsesKeychain(home string) bool {
 }
 
 func codexKeychainAccount(home string) string {
-	canonical, err := filepath.EvalSymlinks(home)
+	canonical, err := procutil.EvalPath(home)
 	if err != nil || canonical == "" {
 		canonical = filepath.Clean(home)
 	}

@@ -266,7 +266,7 @@ func ResolveExecutablePath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+	if resolved, err := procutil.EvalPath(exe); err == nil && resolved != "" {
 		return resolved, nil
 	}
 	return exe, nil

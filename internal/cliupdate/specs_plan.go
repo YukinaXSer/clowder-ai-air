@@ -55,7 +55,7 @@ func resolveRealAndShim(ctx context.Context, bin string) (realPath string, reshi
 	}
 
 	real := bin
-	if r, err := filepath.EvalSymlinks(bin); err == nil && r != "" {
+	if r, err := procutil.EvalPath(bin); err == nil && r != "" {
 		real = r
 	}
 	if abs, err := filepath.Abs(real); err == nil && abs != "" {

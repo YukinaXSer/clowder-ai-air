@@ -130,12 +130,12 @@ type commonsWatcher struct {
 
 func resolveWatchPath(p string) string {
 	clean := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+	if resolved, err := procutil.EvalPath(clean); err == nil {
 		return filepath.Clean(resolved)
 	}
 	// If leaf does not exist yet (e.g. .commons before first write), resolve parent.
 	parent := filepath.Dir(clean)
-	if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
+	if resolvedParent, err := procutil.EvalPath(parent); err == nil {
 		return filepath.Join(filepath.Clean(resolvedParent), filepath.Base(clean))
 	}
 	return clean

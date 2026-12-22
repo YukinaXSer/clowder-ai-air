@@ -1,4 +1,4 @@
-.PHONY: test test-fmt test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local verify-release deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
+.PHONY: test test-fmt test-web test-windows-compile test-windows test-windows-changed build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local verify-release deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -41,6 +41,12 @@ test-windows-compile:
 # Usage: make test-windows [PKGS="./internal/applog"] [FLAGS="-v -count=1"] [WIN_TEST_HOST=...] [WIN_TEST_JUMP=...]
 test-windows:
 	bash scripts/test-windows.sh $(FLAGS) $(PKGS)
+
+# Run targeted native Windows `go test` only for Go packages changed relative to BASE (default: main),
+# including uncommitted and untracked changes. Skips cleanly when no Go packages changed.
+# Usage: make test-windows-changed [BASE=main] [FLAGS="-v -count=1"] [WIN_TEST_HOST=...] [WIN_TEST_JUMP=...]
+test-windows-changed:
+	bash scripts/test-windows.sh --changed $(if $(BASE),--base "$(BASE)") $(FLAGS)
 
 build-web:
 	cd web && pnpm install && pnpm build

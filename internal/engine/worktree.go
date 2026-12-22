@@ -231,7 +231,7 @@ func buildWorktreeRootSet(projectRoots []string) map[string]struct{} {
 		if c := cleanProjectPath(r); c != "" {
 			rootSet[procutil.PathKey(c)] = struct{}{}
 			if !procutil.IsUNCOrDevicePath(c) {
-				if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
+				if eval, err := procutil.EvalPath(c); err == nil && eval != "" {
 					rootSet[procutil.PathKey(filepath.Clean(eval))] = struct{}{}
 				}
 			}
@@ -256,7 +256,7 @@ func selectRelatedWorktreeTopics(topics []store.Topic, rootSet map[string]struct
 				break
 			}
 			if !procutil.IsUNCOrDevicePath(cp) {
-				if eval, err := filepath.EvalSymlinks(cp); err == nil {
+				if eval, err := procutil.EvalPath(cp); err == nil {
 					if _, ok := rootSet[procutil.PathKey(filepath.Clean(eval))]; ok {
 						matched = true
 						break

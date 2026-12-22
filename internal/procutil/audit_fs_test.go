@@ -47,7 +47,23 @@ func walkCrossPlatformGoFiles(t *testing.T, fn func(rel string, fset *token.File
 	}
 }
 
-func findOSCallPositions(file *ast.File, funcName string) []token.Pos {
+func findPkgCallPositions(file *ast.File, importPath, defaultPkgName, funcName string) []token.Pos {
+	pkgNames := map[string]bool{}
+	for _, imp := range file.Imports {
+		if imp.Path == nil || strings.Trim(imp.Path.Value, `"`) != importPath {
+			continue
+		}
+		if imp.Name != nil {
+			if imp.Name.Name != "_" && imp.Name.Name != "." {
+				pkgNames[imp.Name.Name] = true
+			}
+		} else {
+			pkgNames[defaultPkgName] = true
+		}
+	}
+	if len(pkgNames) == 0 {
+		return nil
+	}
 	var hits []token.Pos
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -58,12 +74,20 @@ func findOSCallPositions(file *ast.File, funcName string) []token.Pos {
 		if !ok || sel.Sel.Name != funcName {
 			return true
 		}
-		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "os" {
+		if id, ok := sel.X.(*ast.Ident); ok && pkgNames[id.Name] {
 			hits = append(hits, call.Pos())
 		}
 		return true
 	})
 	return hits
+}
+
+func findOSCallPositions(file *ast.File, funcName string) []token.Pos {
+	return findPkgCallPositions(file, "os", "os", funcName)
+}
+
+func findFilepathEvalSymlinksPositions(file *ast.File) []token.Pos {
+	return findPkgCallPositions(file, "path/filepath", "filepath", "EvalSymlinks")
 }
 
 func findRawHomeEnvPositions(file *ast.File) []token.Pos {
@@ -151,9 +175,24 @@ func TestWindowsCompatNoRawHomeEnvAudit(t *testing.T) {
 	})
 }
 
+// TestWindowsCompatEvalSymlinksAudit enforces procutil.EvalPath in all
+// Windows-reachable production code so NTFS directory junctions, 8.3 short
+// names, and UNC/device paths are resolved safely and uniformly across OSes.
+func TestWindowsCompatEvalSymlinksAudit(t *testing.T) {
+	walkCrossPlatformGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		for _, pos := range findFilepathEvalSymlinksPositions(file) {
+			p := fset.Position(pos)
+			t.Errorf("%s:%d: use procutil.EvalPath instead of raw filepath.EvalSymlinks so Windows NTFS directory junctions and UNC/device paths are handled safely", rel, p.Line)
+		}
+	})
+}
+
 func TestWindowsCompatFSAuditDetectors(t *testing.T) {
 	src := `package sample
-import "os"
+import (
+	"os"
+	fp "path/filepath"
+)
 func bad() {
 	_ = os.Rename("a", "b")
 	_, _ = os.Readlink("c")
@@ -162,6 +201,7 @@ func bad() {
 	_ = os.Getenv("HOME")
 	_, _ = os.LookupEnv("HOME")
 	_ = os.Getenv("PATH")
+	_, _ = fp.EvalSymlinks("f")
 }
 `
 	fset := token.NewFileSet()
@@ -183,5 +223,8 @@ func bad() {
 	}
 	if got := len(findRawHomeEnvPositions(file)); got != 2 {
 		t.Fatalf("HOME env hits = %d, want 2", got)
+	}
+	if got := len(findFilepathEvalSymlinksPositions(file)); got != 1 {
+		t.Fatalf("EvalSymlinks hits = %d, want 1", got)
 	}
 }

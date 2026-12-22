@@ -3,9 +3,10 @@ package library
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // NativeLazyTarget reports whether a CLI natively lazy-loads or searches its own MCP tools,
@@ -117,7 +118,7 @@ func (m *Manager) resolvedClowderBin() string {
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return "clowder"
 	}
-	if real, err := filepath.EvalSymlinks(exe); err == nil && real != "" {
+	if real, err := procutil.EvalPath(exe); err == nil && real != "" {
 		return real
 	}
 	return exe

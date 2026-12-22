@@ -16,6 +16,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 	"github.com/meow-club/clowder-ai-air/internal/memory"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -270,7 +271,7 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 		if !filepath.IsAbs(a.FilePath) {
 			return nil, errors.New("file_path must be absolute")
 		}
-		path, err := filepath.EvalSymlinks(a.FilePath)
+		path, err := procutil.EvalPath(a.FilePath)
 		if err != nil {
 			return nil, err
 		}

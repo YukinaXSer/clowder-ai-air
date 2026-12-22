@@ -88,13 +88,13 @@ func canonicalPath(p string) string {
 	if procutil.IsUNCOrDevicePath(p) || procutil.IsUNCOrDevicePath(clean) {
 		return procutil.PathKey(clean)
 	}
-	if eval, err := filepath.EvalSymlinks(clean); err == nil && eval != "" {
+	if eval, err := procutil.EvalPath(clean); err == nil && eval != "" {
 		return procutil.PathKey(eval)
 	}
 	// If leaf doesn't exist (e.g., prunable or just removed), resolve parent symlinks so macOS /var -> /private/var still matches.
 	parent := filepath.Dir(clean)
 	if parent != clean {
-		if evalParent, err := filepath.EvalSymlinks(parent); err == nil && evalParent != "" {
+		if evalParent, err := procutil.EvalPath(parent); err == nil && evalParent != "" {
 			return procutil.PathKey(filepath.Join(evalParent, filepath.Base(clean)))
 		}
 	}

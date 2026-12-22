@@ -32,7 +32,7 @@ func dshScope(plan dshLaunchPlan) string {
 	if len(plan.Args) > 0 && filepath.IsAbs(plan.Args[0]) {
 		entry = plan.Args[0]
 	}
-	if resolved, err := filepath.EvalSymlinks(entry); err == nil {
+	if resolved, err := procutil.EvalPath(entry); err == nil {
 		entry = resolved
 	}
 	dir := filepath.Dir(entry)

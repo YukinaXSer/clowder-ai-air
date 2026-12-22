@@ -7,7 +7,7 @@
 - **本机更新 vs 发版**：
   - 日常前后端/CLI 改动合入 `main` 并清理 worktree 后，在主工作区运行 `clowder update --from-source` 原子更新本机二进制（干活中自动保护；纯文档改动可跳过）。
   - **发版**（`vX.Y.Z` / `vX.Y.Z-beta.N`、更新 `changelog.json`、`make release-local`、按需 `make deploy-relay`）按需阅读 [docs/RELEASE.md](docs/RELEASE.md)；**发版禁止更新或重启用户本机版本**。
-- **常用验证**：架构总览见 [DESIGN.md](DESIGN.md)；全量门禁 `make test`（`health-check` + `gofmt` + 前端 `oxlint`/严格类型/单测/首屏预算 + Windows 交叉编译 + `go vet` + `go test -race ./...`）；远程 Windows 真机 `make test-windows`；单二进制构建 `make build`。
+- **常用验证**：架构总览见 [DESIGN.md](DESIGN.md)；全量门禁 `make test`（`health-check` + `gofmt` + 前端 `oxlint`/严格类型/单测/首屏预算 + Windows 交叉编译 + `go vet` + `go test -race ./...`）；远程 Windows 真机 `make test-windows`（增量包门禁 `make test-windows-changed`）；单二进制构建 `make build`。
 - **治理索引**：重大逃逸事故档案见 [docs/postmortem/README.md](docs/postmortem/README.md)；UI 返修案例库见 [docs/ui-review-cases.md](docs/ui-review-cases.md)。
 
 ## 全局硬红线
@@ -15,7 +15,8 @@
 - **单机极简与反过度防御（Non-Goals）**：本机单进程 Go + SQLite 工作台，严禁按分布式/金融清算标准堆跨表事务对账、二阶段提交、持久化 Jobs 队列表或独立 Task 状态机；SQLite 建表以实体内聚为准——具备独立生命周期或独立子系统内聚状态时允许新建小表，严禁多头状态机/空壳表，也不为躲建表向 `topics`/`messages` 盲目堆稀疏列（业务表由 `TestStoreSchemaTableAllowlist` 登记校验，单表宽表由 `health-check` 预警）；一 PR 一事，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - **CLI 跨端全量对齐**：`runtime.BuiltinSpecs()` 是内置 CLI 唯一真源。新增内置 CLI 或跨 CLI 能力（账号、资源库、用量、登录、写回、主题、升级）须一次性补齐全部内置 CLI，严禁硬编码 `"codex"/"claude"` 子集；由 `TestAllBuiltinHarnesses*Parity` 穷举硬拦，自升级须具备查版来源及 Unix/Windows 路径契约测试。
 - **CLI 优先接入 ACP + 真机闭环**：支持原生 ACP 的 CLI 一律优先接入共享 `ACPRunner`（`internal/runtime/acp.go`），不用 `--print`；仅 Claude 双向 `stream-json`、Codex `app-server` 等官方专有双向协议例外。凡改动 `internal/accounts` / `internal/runtime` 的凭证路径、环境变量或调用参数，须用本机真实 CLI 在隔离临时 `HOME` 下实测最小闭环，严禁只靠 mock。
-- **Windows 跨端兼容**：后台子进程一律用 `procutil.Command`/`CommandContext` 或 `procutil.HideWindow`；URL / `io/fs` 只用 `path` 不用 `filepath`；路径比较用 `procutil.SamePath`/`HasPathPrefix`/`PathKey`；`os.Symlink` 失败须回退复制；PowerShell 强制 UTF-8；前端禁硬编码裸 `⌘`。由 `TestWindowsCompat*`、`web/tests/windowsCompat.test.ts` 与 `make test` 硬拦。
+- **Windows 跨端兼容**：后台子进程一律用 `procutil.Command`/`CommandContext` 或 `procutil.HideWindow`；URL / `io/fs` 只用 `path` 不用 `filepath`；路径比较与真实路径解析用 `procutil.SamePath`/`HasPathPrefix`/`PathKey`/`EvalPath`（禁直调 `filepath.EvalSymlinks`）；`os.Symlink` 失败须回退复制；PowerShell 强制 UTF-8；前端禁硬编码裸 `⌘`。由 `TestWindowsCompat*`、`web/tests/windowsCompat.test.ts` 与 `make test` 硬拦；改动涉及 `procutil`、路径/FS/附件/作品、`scheduler`、`plugins`、`updater` 或跨平台测试断言时，合 `main` 前必跑 `make test-windows-changed`。
+- **同类横扫与守卫沉淀**：修复边界校验、安全隔离、跨平台或生命周期缺陷时，合入前须 `grep` 全仓同类调用点并顺手同治（或写明核查结论），优先沉淀为 AST/契约守卫防同类复发。
 - **成员展示一律用头像**：前端展示、单选或多选团队成员统一复用 `<AgentAvatar />`，以透明度/角标/tooltip 区分状态，禁止纯文字胶囊或仅色点。
 - **前端分层与静态门禁**：`web/src/*` 零模块循环依赖、基础层（`web/src/lib` 禁反引上层，`web/src/ui` 仅可依赖 `web/src/lib`）单向依赖与跨文件重复代码棘轮由 `health-check` 硬拦；JS/TS/React 正确性（含 `rules-of-hooks`）与未使用代码由 `pnpm lint`（`oxlint`）+ 严格 `tsc` 硬拦；样式/跨端/国际化/插件宿主红线由 `web/tests/*Guard*.test.ts` 与 `cssStructure.test.ts` 守卫。
 - **流式与 SQLite 热路径预算**：SSE 仅在传输层短窗口合并 Flush（禁后端合并正文 delta 或改写 `streamRev`），Broker 满队须发 `resync` 拉齐快照；SQLite 流式进度刷盘禁触发 `messages_fts` 写入，流式热路径禁 $O(N^2)$ 全量字符串/rune 拷贝；新增高频读接口须保持 $O(1)$ 查询数与分页上限，新增前后端代码须过 `health-check` Go AST 性能红线、`perfGuard.test.ts` 与首屏体积预算（`bundle_budget.mjs`）。

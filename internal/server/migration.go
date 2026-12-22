@@ -181,6 +181,7 @@ func (h providerImport) Validate(_ context.Context, _ store.Topic, raw json.RawM
 	result.NormalizedPayload, _ = json.Marshal(plan)
 	result.Title = "导入旧版 API 服务商"
 	result.Summary = fmt.Sprintf("从 %s 导入 %d 个候选服务商，跳过同名项和缺少密钥的项。", src.Root, len(list))
+	result.OverrideMetadata = true
 	result.Preview = make([]store.ApprovalPreviewRow, 0, len(list)+2)
 	result.Preview = append(result.Preview, store.ApprovalPreviewRow{Label: "旧目录", Value: src.Root})
 	syncLabel := "暂存账号保险库（暂未关联同步 CLI）"

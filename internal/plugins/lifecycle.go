@@ -246,7 +246,7 @@ func resolveBundledMCPServers(pluginID, pluginDir string, items []BundledMCPMani
 	if strings.TrimSpace(pluginDir) != "" {
 		if abs, err := filepath.Abs(pluginDir); err == nil {
 			realDir = abs
-			if eval, err := filepath.EvalSymlinks(abs); err == nil {
+			if eval, err := procutil.EvalPath(abs); err == nil {
 				realDir = eval
 			}
 		}
@@ -336,7 +336,7 @@ func resolveBundledSkills(pluginID, pluginDir string, rels []string) []BundledSk
 	if err != nil {
 		return nil
 	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
+	realRoot, err := procutil.EvalPath(absRoot)
 	if err != nil {
 		realRoot = absRoot
 	}
@@ -355,7 +355,7 @@ func resolveBundledSkills(pluginID, pluginDir string, rels []string) []BundledSk
 		if err != nil || !st.IsDir() {
 			continue
 		}
-		realTarget, err := filepath.EvalSymlinks(absTarget)
+		realTarget, err := procutil.EvalPath(absTarget)
 		if err != nil || !procutil.HasPathPrefix(realTarget, realRoot) {
 			continue
 		}

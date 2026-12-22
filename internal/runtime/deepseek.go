@@ -333,7 +333,7 @@ func IsDSHDesktopPath(binPath string) bool {
 		return false
 	}
 	resolved := binPath
-	if r, err := filepath.EvalSymlinks(binPath); err == nil && r != "" {
+	if r, err := procutil.EvalPath(binPath); err == nil && r != "" {
 		resolved = r
 	}
 	slash := strings.ToLower(filepath.ToSlash(filepath.Clean(resolved)))
@@ -360,7 +360,7 @@ func ReadDSHDesktopVersion(binPath string) string {
 		return ""
 	}
 	resolved := binPath
-	if r, err := filepath.EvalSymlinks(binPath); err == nil && r != "" {
+	if r, err := procutil.EvalPath(binPath); err == nil && r != "" {
 		resolved = r
 	}
 	slash := strings.ToLower(filepath.ToSlash(filepath.Clean(resolved)))

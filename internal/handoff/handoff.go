@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // ErrUnsupported is returned on platforms that cannot pass TCP socket FDs between
@@ -216,10 +218,10 @@ func sameCleanPath(a, b string) bool {
 	if bb, err := filepath.Abs(b); err == nil {
 		b = bb
 	}
-	if ra, err := filepath.EvalSymlinks(a); err == nil {
+	if ra, err := procutil.EvalPath(a); err == nil {
 		a = ra
 	}
-	if rb, err := filepath.EvalSymlinks(b); err == nil {
+	if rb, err := procutil.EvalPath(b); err == nil {
 		b = rb
 	}
 	return filepath.Clean(a) == filepath.Clean(b)

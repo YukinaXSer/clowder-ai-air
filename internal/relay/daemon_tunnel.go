@@ -272,7 +272,9 @@ func isAllowedRemotePath(method, rawPath string) bool {
 	return IsAllowedRemoteRequest(method, rawPath)
 }
 
-func isAllowedRemoteSSEPath(rawPath string) bool {
+// IsAllowedRemoteSSEPath restricts tunneled SSE subscriptions strictly to the
+// global and per-topic event streams.
+func IsAllowedRemoteSSEPath(rawPath string) bool {
 	segs, ok := parseRemoteTunnelPathSegments(rawPath)
 	if !ok || len(segs) < 3 || segs[0] != "api" || segs[1] != "v1" {
 		return false
@@ -282,6 +284,10 @@ func isAllowedRemoteSSEPath(rawPath string) bool {
 		return true
 	}
 	return len(rest) == 3 && rest[0] == "topics" && !isReservedTopicSegment(rest[1]) && rest[2] == "events"
+}
+
+func isAllowedRemoteSSEPath(rawPath string) bool {
+	return IsAllowedRemoteSSEPath(rawPath)
 }
 
 func parseRemoteTunnelPathSegments(rawPath string) ([]string, bool) {

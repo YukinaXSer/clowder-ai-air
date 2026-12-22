@@ -237,7 +237,7 @@ func writeProjectGitExclude(projectDir string, relPaths []string) error {
 
 func insideProject(projectDir, target string) bool {
 	base := filepath.Clean(projectDir)
-	if realBase, err := filepath.EvalSymlinks(base); err == nil {
+	if realBase, err := procutil.EvalPath(base); err == nil {
 		base = realBase
 	}
 	abs := filepath.Clean(target)
@@ -248,7 +248,7 @@ func insideProject(projectDir, target string) bool {
 	// Resolve symlinks on the nearest existing ancestor directory (NOT the final leaf if the leaf itself is a managed symlink).
 	check := filepath.Dir(abs)
 	for {
-		if realCheck, err := filepath.EvalSymlinks(check); err == nil {
+		if realCheck, err := procutil.EvalPath(check); err == nil {
 			return procutil.HasPathPrefix(realCheck, base)
 		}
 		up := filepath.Dir(check)

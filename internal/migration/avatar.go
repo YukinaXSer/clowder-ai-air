@@ -183,12 +183,12 @@ func findSafeUploadAvatar(activeDir, filename string) (string, error) {
 		return "", fmt.Errorf("invalid upload avatar filename %q", filename)
 	}
 	for _, root := range allowedUploadDirs(activeDir) {
-		rootAbs, err := filepath.EvalSymlinks(root)
+		rootAbs, err := procutil.EvalPath(root)
 		if err != nil {
 			continue
 		}
 		candidate := filepath.Join(rootAbs, filename)
-		resolved, err := filepath.EvalSymlinks(candidate)
+		resolved, err := procutil.EvalPath(candidate)
 		if err != nil {
 			continue
 		}

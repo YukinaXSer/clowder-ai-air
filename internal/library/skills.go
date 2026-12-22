@@ -469,7 +469,7 @@ func copyDirContents(src, dst string) error {
 		}
 		// Resolve symlinks inside skill dirs cleanly
 		if info.Mode()&os.ModeSymlink != 0 {
-			realSrc, rerr := filepath.EvalSymlinks(p)
+			realSrc, rerr := procutil.EvalPath(p)
 			if rerr != nil {
 				return nil
 			}

@@ -624,7 +624,7 @@ func stripJSONComments(src []byte) []byte {
 // acquireMkdirLock implements proper-lockfile-compatible mkdir locking (e.g. for ~/.claude.json).
 func acquireMkdirLock(targetPath string, timeout time.Duration) (func(), error) {
 	realPath := targetPath
-	if r, err := filepath.EvalSymlinks(targetPath); err == nil {
+	if r, err := procutil.EvalPath(targetPath); err == nil {
 		realPath = r
 	}
 	lockDir := realPath + ".lock"
