@@ -74,6 +74,7 @@ export function previewNames(
 type Member = import("./api").Agent;
 export const lightMember = (a: Member) => /^(low|minimal|none|off)$/.test(a.reasoningEffort ?? "");
 export const heavyMember = (a: Member) => /^(high|xhigh|max|ultra)$/.test(a.reasoningEffort ?? "");
+export const needsAutoDowngrade = (a: Member) => heavyMember(a) || a.reasoningEffort === "medium";
 export function suggestMember(ready: Member[], saved: string | null) {
   return ready.find(a => a.id === saved) ?? ready.find(lightMember) ??
     ready.find(a => !heavyMember(a)) ?? ready[0];
@@ -209,5 +210,20 @@ export function createSuggestTaskRefreshController<T>(
       dirty.clear();
       scheduler.stopAll();
     },
+  };
+}
+
+export function autoGroupToast(
+  result: import("./api").GroupResult,
+  L: (zh: string, en: string) => string,
+  undo: (changes: GroupChanges, options: { skipExpand: boolean; toastOnError: boolean }) => void,
+) {
+  if (result.source !== "auto" || !result.updatedTopics?.length) return;
+  const topics = result.updatedTopics;
+  return {
+    text: topics.length === 1
+      ? L("已自动归入「" + topics[0].groupName + "」", "Automatically grouped in “" + topics[0].groupName + "”")
+      : L("已自动归组 " + topics.length + " 个新会话", "Auto-grouped " + topics.length + " new topics"),
+    undo: () => undo(result.previous, { skipExpand: true, toastOnError: true }),
   };
 }
