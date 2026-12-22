@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -98,8 +97,8 @@ func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request)
 		ClearToken bool    `json:"clearToken"`
 		DeviceName *string `json:"deviceName"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	tokenArg := body.Token
@@ -140,8 +139,8 @@ func (s *Server) handleRenameRelayClient(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	if err := s.relay.RenameClient(id, body.Name); err != nil {

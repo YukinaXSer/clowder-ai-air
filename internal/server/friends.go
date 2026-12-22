@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -116,8 +115,8 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		LANPort       *int      `json:"lanPort"`
 		ExtraLANAddrs *[]string `json:"extraLanAddrs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	snap, err := s.friends.UpdateProfile(
@@ -158,8 +157,8 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 		Code  string `json:"code"`
 		Alias string `json:"alias,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	fv, via, err := s.friends.AddByInvite(r.Context(), body.Code, body.Alias)
@@ -188,8 +187,8 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 		Name           *string   `json:"name"`
 		ManualLANAddrs *[]string `json:"manualLanAddrs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 	snap, err := s.friends.UpdateFriend(r.Context(), id, body.Name, body.ManualLANAddrs)
@@ -286,8 +285,8 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		TopicID  string `json:"topicId,omitempty"`
 		AgentID  string `json:"agentId,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid json body"))
+	if err := decodeJSON(r, &body); err != nil {
+		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
 

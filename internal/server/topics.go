@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -192,13 +190,11 @@ func (s *Server) handleTopicAutoPin(w http.ResponseWriter, r *http.Request) {
 	var value string
 	var err error
 	if r.Method == http.MethodPut {
-		defer r.Body.Close()
 		var body struct {
 			Enabled *bool `json:"enabled"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-		if dec.Decode(&body) != nil || body.Enabled == nil || dec.Decode(new(any)) != io.EOF {
-			writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
+			writeDecodeErr(w, err, "enabled must be a boolean")
 			return
 		}
 		value = strconv.FormatBool(*body.Enabled)

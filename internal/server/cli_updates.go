@@ -395,7 +395,7 @@ func (s *Server) handleDismissCLIUpdates(w http.ResponseWriter, r *http.Request)
 		Versions map[string]string `json:"versions"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid dismiss payload"))
+		writeDecodeErr(w, err, "invalid dismiss payload")
 		return
 	}
 
@@ -464,7 +464,7 @@ func (s *Server) handleSetCLIUpdateAutoCheck(w http.ResponseWriter, r *http.Requ
 		Enabled *bool `json:"enabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
-		writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		writeDecodeErr(w, err, "enabled must be a boolean")
 		return
 	}
 	if err := s.store.SetSetting(r.Context(), cliUpdateAutoCheckKey, strconv.FormatBool(*body.Enabled)); err != nil {

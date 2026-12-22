@@ -79,7 +79,7 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 	s.maybeCleanupStaging()
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes+256*1024)
+	r.Body = http.MaxBytesReader(unwrapResponseWriter(w), r.Body, maxAttachmentBytes+256*1024)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		if hasHostPathError(err) {
 			writeErr(w, http.StatusInternalServerError, errors.New("failed to parse multipart upload"))

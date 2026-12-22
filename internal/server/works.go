@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -208,7 +207,7 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxWorkMediaBytes+512*1024)
+	r.Body = http.MaxBytesReader(unwrapResponseWriter(w), r.Body, maxWorkMediaBytes+512*1024)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		if hasHostPathError(err) {
 			writeErr(w, http.StatusInternalServerError, errors.New("failed to parse multipart upload"))
@@ -527,7 +526,7 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
