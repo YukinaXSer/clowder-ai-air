@@ -229,13 +229,18 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 // the extracted extension folder, and optionally opens Chrome's extension page.
 func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		RemoveFolder bool   `json:"removeFolder"`
+		RemoveFolder *bool  `json:"removeFolder"`
 		OpenChrome   bool   `json:"openChrome"`
 		Dir          string `json:"dir"`
 		BrowserID    string `json:"browserId"`
 		BrowserHint  string `json:"browserHint"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	wantRemoveFolder := true
+	if body.RemoveFolder != nil {
+		wantRemoveFolder = *body.RemoveFolder
+	}
 
 	closedTabs := s.browser.CleanAll(r.Context())
 
@@ -253,12 +258,19 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 	}
 
 	folderRemoved := false
-	if body.RemoveFolder {
+	folderRemoveError := ""
+	if wantRemoveFolder {
 		dir := strings.TrimSpace(body.Dir)
 		if dir == "" {
 			dir = browser.DefaultDir()
 		}
-		if err := browser.Remove(dir); err == nil {
+		removeFn := s.removeBrowserDirFn
+		if removeFn == nil {
+			removeFn = browser.Remove
+		}
+		if err := removeFn(dir); err != nil {
+			folderRemoveError = err.Error()
+		} else {
 			folderRemoved = true
 		}
 	}
@@ -283,7 +295,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updatedView.Problems = syncRes.Problems
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"closedTabs":     closedTabs,
 		"folderRemoved":  folderRemoved,
 		"launchedChrome": launchedChrome,
@@ -291,7 +303,11 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		"sync":           syncRes,
 		"view":           updatedView,
 		"status":         s.browserStatusPayload(),
-	})
+	}
+	if folderRemoveError != "" {
+		resp["folderRemoveError"] = folderRemoveError
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request) {

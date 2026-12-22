@@ -17,6 +17,7 @@ import { errorText, memorySummary } from "../../lib/memoryViewUtils";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import {
   detectClientBrowserHint,
+  formatBrowserUninstallNotice,
   type LibraryNotice,
   type RunLibraryMutation,
 } from "./helpers";
@@ -63,18 +64,6 @@ function useGuideClipboard() {
     }, 1800);
   }, []);
   return { guideCopiedKey, copyGuideText };
-}
-
-function formatBrowserUninstallNotice(
-  res: { closedTabs: number; folderRemoved: boolean },
-  L: ReturnType<typeof useI18n>["L"],
-): string {
-  const parts = [
-    L("已卸载 Clowder Browser 并从各 Agent 撤回", "Uninstalled Clowder Browser and removed from all agents"),
-  ];
-  if (res.closedTabs > 0) parts.push(L(`关闭了 ${res.closedTabs} 个托管标签`, `closed ${res.closedTabs} managed tab(s)`));
-  if (res.folderRemoved) parts.push(L("删除了本地扩展目录", "deleted local extension folder"));
-  return parts.join(L("，", ", "));
 }
 
 function useBrowserStatusPolling(browserGuideOpen: boolean) {
@@ -187,7 +176,18 @@ export function useBrowserMcpState({ setBusy, setNotice, applyView }: CommonBuil
       setBrowserStatus(res.status);
       setBrowserOpen(false);
       setBrowserGuideOpen(false);
-      setNotice({ kind: "ok", text: formatBrowserUninstallNotice(res, L) });
+      setNotice(
+        formatBrowserUninstallNotice(
+          {
+            closedTabs: res.closedTabs,
+            folderRemoved: res.folderRemoved,
+            folderRemoveError: res.folderRemoveError,
+            extensionDir: res.status?.extensionDir,
+          },
+          opts,
+          L,
+        ),
+      );
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {

@@ -204,19 +204,47 @@ func runBrowserUninstallCLI(rest []string, defaultDB string, out io.Writer) erro
 			if rerr := browser.Remove(browser.DefaultDir()); rerr != nil {
 				return rerr
 			}
+			fmt.Fprintln(out, "本机猫咖服务未运行；已清理本地扩展目录。")
+			return nil
 		}
-		fmt.Fprintln(out, "本机猫咖服务未运行；已清理本地扩展目录。")
+		fmt.Fprintln(out, "本机猫咖服务未运行；已保留本地扩展目录。")
 		return nil
 	}
 	defer resp.Body.Close()
-	var res struct {
-		ClosedTabs    int  `json:"closedTabs"`
-		FolderRemoved bool `json:"folderRemoved"`
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&res)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("卸载失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var res struct {
+		ClosedTabs        int    `json:"closedTabs"`
+		FolderRemoved     bool   `json:"folderRemoved"`
+		FolderRemoveError string `json:"folderRemoveError"`
+		Status            struct {
+			ExtensionDir string `json:"extensionDir"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return fmt.Errorf("解析卸载响应失败: %w", err)
+	}
+	if !*keepFolder && (!res.FolderRemoved || strings.TrimSpace(res.FolderRemoveError) != "") {
+		dir := strings.TrimSpace(res.Status.ExtensionDir)
+		if dir == "" {
+			dir = browser.DefaultDir()
+		}
+		reason := strings.TrimSpace(res.FolderRemoveError)
+		if reason != "" {
+			return fmt.Errorf("已关闭 %d 个托管标签页并从各 Agent 撤回 clowder-browser，但本地扩展目录（%s）未能删除：%s，请手动清理", res.ClosedTabs, dir, reason)
+		}
+		return fmt.Errorf("已关闭 %d 个托管标签页并从各 Agent 撤回 clowder-browser，但本地扩展目录（%s）未能删除，请手动清理", res.ClosedTabs, dir)
+	}
 	suffix := ""
 	if res.FolderRemoved {
 		suffix = "，并删除了扩展目录"
+	} else if *keepFolder {
+		suffix = "，已保留本地扩展目录"
 	}
 	fmt.Fprintf(out, "已完成卸载：关闭 %d 个托管标签页，已从各 Agent 撤回 clowder-browser%s。\n", res.ClosedTabs, suffix)
 	return nil

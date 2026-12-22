@@ -480,6 +480,7 @@ export const libraryApi = {
         status: BrowserStatus;
         closedTabs: number;
         folderRemoved: boolean;
+        folderRemoveError?: string;
         launchedChrome: boolean;
         openResult?: BrowserOpenResult;
       }

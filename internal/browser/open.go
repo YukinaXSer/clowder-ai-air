@@ -61,8 +61,14 @@ func Remove(dir string) error {
 	if (home != "" && procutil.SamePath(clean, home)) || (hostHome != "" && procutil.SamePath(clean, hostHome)) {
 		return errors.New("refusing to remove home directory")
 	}
-	if _, err := os.Stat(clean); os.IsNotExist(err) {
-		return nil
+	if _, err := os.Stat(clean); err != nil {
+		if os.IsNotExist(err) {
+			if _, lerr := os.Lstat(clean); os.IsNotExist(lerr) {
+				return nil
+			}
+		} else {
+			return err
+		}
 	}
 	// Safety check: must either be named ExtensionFolder or contain manifest.json with Clowder Browser.
 	if filepath.Base(clean) != ExtensionFolder {

@@ -82,13 +82,14 @@ type Server struct {
 	pickFilesFn          func(ctx context.Context) ([]string, error)
 	readClipboardPathsFn func(ctx context.Context) ([]string, error)
 
-	openExtensionsFn func(opts browser.OpenOptions) (browser.OpenResult, error)
-	detectBrowsersFn func() []browser.BrowserInfo
-	revealDirFn      func(dir string) error
-	revealFileFn     func(path string) error
-	openFileFn       func(path string) error
-	openURLFn        func(rawURL string) error
-	workDownloadsFn  func() (string, error)
+	openExtensionsFn   func(opts browser.OpenOptions) (browser.OpenResult, error)
+	detectBrowsersFn   func() []browser.BrowserInfo
+	revealDirFn        func(dir string) error
+	removeBrowserDirFn func(dir string) error
+	revealFileFn       func(path string) error
+	openFileFn         func(path string) error
+	openURLFn          func(rawURL string) error
+	workDownloadsFn    func() (string, error)
 
 	detectedBrowsersMu    sync.Mutex
 	detectedBrowsersCache []browser.BrowserInfo
@@ -208,6 +209,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		openExtensionsFn:     browser.OpenExtensions,
 		detectBrowsersFn:     browser.DetectBrowsers,
 		revealDirFn:          browser.RevealExtensionDir,
+		removeBrowserDirFn:   browser.Remove,
 		revealFileFn:         opener.RevealPath,
 		openFileFn:           opener.OpenFile,
 		openURLFn:            openExternalURLOS,

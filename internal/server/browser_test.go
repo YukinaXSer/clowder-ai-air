@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/browser"
@@ -209,5 +211,139 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	srv.Handler().ServeHTTP(wsRec, wsReq)
 	if wsRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for foreign origin, got %d", wsRec.Code)
+	}
+}
+
+func TestBrowserUninstallFolderBehavior(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLOWDER_HOST_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	srv.detectBrowsersFn = func() []browser.BrowserInfo { return nil }
+	defer srv.Close()
+
+	doReq := func(method, path string, rawBody string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(rawBody))
+		req.Host = "127.0.0.1:3030"
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	type uninstallResp struct {
+		FolderRemoved     bool   `json:"folderRemoved"`
+		FolderRemoveError string `json:"folderRemoveError"`
+		Status            struct {
+			ExtensionDir     string `json:"extensionDir"`
+			ExtensionWritten bool   `json:"extensionWritten"`
+		} `json:"status"`
+	}
+
+	extDir := browser.DefaultDir()
+
+	// 1. Empty JSON body `{}` defaults removeFolder to true and deletes extension dir.
+	if rec := doReq(http.MethodPost, "/api/v1/browser/install", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST install: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
+		t.Fatalf("expected manifest.json in default dir: %v", err)
+	}
+
+	rec := doReq(http.MethodPost, "/api/v1/browser/uninstall", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST uninstall {}: %d %s", rec.Code, rec.Body.String())
+	}
+	var got uninstallResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.FolderRemoved || got.FolderRemoveError != "" {
+		t.Fatalf("expected folderRemoved=true and empty error for {}, got %+v", got)
+	}
+	if got.Status.ExtensionWritten {
+		t.Fatalf("expected status.extensionWritten=false after default uninstall, got %+v", got.Status)
+	}
+	if _, err := os.Stat(extDir); !os.IsNotExist(err) {
+		t.Fatalf("expected default extDir to be removed, stat err=%v", err)
+	}
+
+	// 2. Explicit {"removeFolder": false} keeps extension dir intact.
+	if rec := doReq(http.MethodPost, "/api/v1/browser/install", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST install #2: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/browser/uninstall", `{"removeFolder": false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST uninstall removeFolder=false: %d %s", rec.Code, rec.Body.String())
+	}
+	got = uninstallResp{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.FolderRemoved || got.FolderRemoveError != "" {
+		t.Fatalf("expected folderRemoved=false and empty error when keeping folder, got %+v", got)
+	}
+	if !got.Status.ExtensionWritten {
+		t.Fatalf("expected status.extensionWritten=true when folder is kept, got %+v", got.Status)
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
+		t.Fatalf("expected extDir to stay on disk, err=%v", err)
+	}
+
+	// 3. Deletion failure surfaces folderRemoveError, folderRemoved=false, and real disk status.
+	srv.removeBrowserDirFn = func(dir string) error {
+		return errors.New("access is denied")
+	}
+	rec = doReq(http.MethodPost, "/api/v1/browser/uninstall", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST uninstall failing remove: %d %s", rec.Code, rec.Body.String())
+	}
+	got = uninstallResp{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.FolderRemoved {
+		t.Fatalf("expected folderRemoved=false on removal failure, got %+v", got)
+	}
+	if !strings.Contains(got.FolderRemoveError, "access is denied") {
+		t.Fatalf("expected folderRemoveError to contain failure reason, got %+v", got)
+	}
+	if !got.Status.ExtensionWritten {
+		t.Fatalf("expected status.extensionWritten=true to match remaining disk folder, got %+v", got.Status)
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
+		t.Fatalf("expected extDir to still exist after simulated failure, err=%v", err)
+	}
+
+	// 4. When folder is already absent, default uninstall still succeeds cleanly without false error.
+	srv.removeBrowserDirFn = browser.Remove
+	if err := browser.Remove(extDir); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(http.MethodPost, "/api/v1/browser/uninstall", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST uninstall already-missing dir: %d %s", rec.Code, rec.Body.String())
+	}
+	got = uninstallResp{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.FolderRemoved || got.FolderRemoveError != "" || got.Status.ExtensionWritten {
+		t.Fatalf("expected clean idempotent uninstall when dir already missing, got %+v", got)
 	}
 }

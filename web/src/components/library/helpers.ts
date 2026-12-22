@@ -8,6 +8,63 @@ export interface LibraryNotice {
   text: string;
 }
 
+export interface BrowserUninstallNoticeInput {
+  closedTabs: number;
+  folderRemoved: boolean;
+  folderRemoveError?: string;
+  extensionDir?: string;
+}
+
+export function formatBrowserUninstallNotice(
+  res: BrowserUninstallNoticeInput,
+  opts: { removeFolder: boolean },
+  L: <T>(zh: T, en: T) => T,
+): LibraryNotice {
+  const removeFailed = opts.removeFolder && (!res.folderRemoved || Boolean(res.folderRemoveError?.trim()));
+  if (removeFailed) {
+    const parts = [
+      L("已从各 Agent 撤回 Clowder Browser MCP", "Removed Clowder Browser MCP from all agents"),
+    ];
+    if (res.closedTabs > 0) {
+      parts.push(L(`关闭了 ${res.closedTabs} 个托管标签`, `closed ${res.closedTabs} managed tab(s)`));
+    }
+    const dir = tildePath(res.extensionDir);
+    const reason = res.folderRemoveError?.trim();
+    const dirLabel = dir
+      ? L(`本地扩展目录（${dir}）`, `local extension folder (${dir})`)
+      : L("本地扩展目录", "local extension folder");
+    const failPart = reason
+      ? L(
+          `但${dirLabel}未能删除（${reason}），请手动清理`,
+          `but failed to delete ${dirLabel} (${reason}); please remove it manually`,
+        )
+      : L(
+          `但${dirLabel}未能删除，请手动清理`,
+          `but failed to delete ${dirLabel}; please remove it manually`,
+        );
+    return {
+      kind: "err",
+      text: `${parts.join(L("，", ", "))}${L("，", ", ")}${failPart}`,
+    };
+  }
+
+  const parts = [
+    L("已卸载 Clowder Browser 并从各 Agent 撤回", "Uninstalled Clowder Browser and removed from all agents"),
+  ];
+  if (res.closedTabs > 0) {
+    parts.push(L(`关闭了 ${res.closedTabs} 个托管标签`, `closed ${res.closedTabs} managed tab(s)`));
+  }
+  if (opts.removeFolder && res.folderRemoved) {
+    parts.push(L("删除了本地扩展目录", "deleted local extension folder"));
+  } else if (!opts.removeFolder) {
+    parts.push(L("已保留本地扩展目录", "kept local extension folder"));
+  }
+  return {
+    kind: "ok",
+    text: parts.join(L("，", ", ")),
+  };
+}
+
 export type RunLibraryMutation = (
   fn: () => Promise<{ sync?: { changed: number; problems?: LibraryProblem[] }; view: LibraryViewData }>,
   okText?: string,

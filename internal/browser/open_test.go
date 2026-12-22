@@ -1,6 +1,10 @@
 package browser
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestSortAndSelectBrowsers(t *testing.T) {
 	raw := []BrowserInfo{
@@ -109,5 +113,47 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\
 	imgs := parseWindowsRunningImages(tasklistOut)
 	if !imgs["chrome.exe"] || !imgs["msedge.exe"] || imgs["brave.exe"] {
 		t.Fatalf("unexpected running images: %+v", imgs)
+	}
+}
+
+func TestRemoveExtensionDirSemantics(t *testing.T) {
+	base := t.TempDir()
+
+	// 1. Non-existent folder is a clean no-op.
+	missing := filepath.Join(base, ExtensionFolder)
+	if err := Remove(missing); err != nil {
+		t.Fatalf("Remove on non-existent dir returned error: %v", err)
+	}
+
+	// 2. Extracted extension directory is removed cleanly.
+	extDir := filepath.Join(base, "custom-ext")
+	if err := Write(extDir, "http://127.0.0.1:3030"); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	if err := Remove(extDir); err != nil {
+		t.Fatalf("Remove on extracted ext dir failed: %v", err)
+	}
+	if _, err := os.Stat(extDir); !os.IsNotExist(err) {
+		t.Fatalf("expected extDir to be removed, stat err=%v", err)
+	}
+
+	// 3. Unrelated directory without Clowder Browser manifest is refused and preserved.
+	unrelated := filepath.Join(base, "unrelated-folder")
+	if err := os.MkdirAll(unrelated, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unrelated, "keep.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(unrelated); err == nil {
+		t.Fatalf("expected Remove to refuse unrelated directory")
+	}
+	if _, err := os.Stat(filepath.Join(unrelated, "keep.txt")); err != nil {
+		t.Fatalf("unrelated directory should remain intact: %v", err)
+	}
+
+	// 4. Empty / invalid paths are refused.
+	if err := Remove(""); err == nil {
+		t.Fatalf("expected Remove(\"\") to return error")
 	}
 }
