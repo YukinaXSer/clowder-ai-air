@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import type { Agent, Topic } from "../../lib/api";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import { splitPinnedTopics } from "../../lib/sidebarView";
+import { getTopicDisplayTitle } from "../../lib/topicTitle";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { MobileBottomSheet } from "./MobileBottomSheet";
 import { SearchField } from "../../ui/SearchField";
@@ -93,7 +94,7 @@ function MobileTopicRow({
         <span className="m-bs-row-main">
           <span className="m-bs-row-title-line">
             {t.pinned && <Pin size={11} className="m-topic-pin-ico" />}
-            <span className="m-bs-row-title">{t.title || L("未命名话题", "Untitled topic")}</span>
+            <span className="m-bs-row-title">{getTopicDisplayTitle(t.title, L)}</span>
             {t.endlessMode && <InfinityIcon size={12} className="m-topic-endless-ico" />}
           </span>
           <span className={`m-bs-row-sub${t.status === "error" ? " is-err" : ""}`}>

@@ -2,6 +2,7 @@ import { ChevronDown, ListTree, Plus, Unlink } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isCompanionDailyTopic, STATUS_META, type Topic, type TopicRelation } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
+import { getTopicDisplayTitle } from "../lib/topicTitle";
 import { resolveLineageSpawnTarget, type LineageSpawnTarget } from "../lib/topicTree";
 import { WorkingIndicator } from "./WorkingIndicator";
 import "./TopicLineagePopover.css";
@@ -93,12 +94,13 @@ function TopicLineageMenu({
             {familyItems.map((item) => {
               const st = STATUS_META[item.topic.status] ?? STATUS_META.idle;
               const isWorking = item.topic.status === "working";
+              const itemTitle = getTopicDisplayTitle(item.topic.title, L);
               return (
                 <button
                   key={item.topic.id}
                   type="button"
                   className={`lineage-item${item.current ? " is-current" : ""}`}
-                  title={item.topic.title}
+                  title={itemTitle}
                   onClick={() => onSelect(item.topic.id, item.current)}
                 >
                   {isWorking ? (
@@ -106,7 +108,7 @@ function TopicLineageMenu({
                   ) : (
                     <span className="dot" style={{ background: st.color }} />
                   )}
-                  <span className="lineage-item-title">{item.topic.title}</span>
+                  <span className="lineage-item-title">{itemTitle}</span>
                   <span className="lineage-item-role">{roleLabel(item.role)}</span>
                 </button>
               );

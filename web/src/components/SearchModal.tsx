@@ -13,6 +13,7 @@ import {
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { formatLocaleTag, useI18n } from "../lib/i18n";
+import { getTopicDisplayTitle } from "../lib/topicTitle";
 import { WorkingIndicator } from "../ui/WorkingIndicator";
 import "./SearchModal.css";
 
@@ -252,7 +253,9 @@ function SearchTopicResultsGroup({
                   )}
                 </>
               )}
-              <span className="search-row-title">{highlightText(t.title, trimmed)}</span>
+              <span className="search-row-title">
+                {highlightText(getTopicDisplayTitle(t.title, L), trimmed)}
+              </span>
               {t.archived && !archivedOnly && (
                 <span className="search-row-archived">{L("已归档", "Archived")}</span>
               )}

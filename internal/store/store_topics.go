@@ -440,6 +440,14 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	if err != nil {
 		return Topic{}, err
 	}
+	t.Title = strings.TrimSpace(t.Title)
+	if t.Title == "" {
+		if existingTitle := strings.TrimSpace(existing.Title); existingTitle != "" {
+			t.Title = existingTitle
+		} else {
+			t.Title = "新话题"
+		}
+	}
 	t.CreatedAt = existing.CreatedAt
 	t.UpdatedAt = time.Now().UTC()
 	if t.Status == "" {

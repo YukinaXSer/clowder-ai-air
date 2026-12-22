@@ -305,12 +305,12 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 
 func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error {
 	if body.Title != nil {
-		existing.Title = strings.TrimSpace(*body.Title)
-		if existing.Title != "" {
-			existing.TitleSource = store.TitleSourceManual
-		} else {
-			existing.TitleSource = store.TitleSourceAuto
+		nextTitle := strings.TrimSpace(*body.Title)
+		if nextTitle == "" {
+			return errors.New("标题不能为空")
 		}
+		existing.Title = nextTitle
+		existing.TitleSource = store.TitleSourceManual
 	}
 	if body.Status != nil {
 		existing.Status = *body.Status

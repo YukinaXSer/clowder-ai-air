@@ -8,6 +8,7 @@ import {
   subscribeDesktopNotificationClicks,
 } from "./desktopBridge.ts";
 import { tr } from "./i18n.ts";
+import { getTopicDisplayTitle } from "./topicTitle.ts";
 
 export type NotificationKind = "ping" | "error" | "done" | "work";
 export type NotificationScope = "unfocused" | "always";
@@ -250,7 +251,7 @@ export function detectTopicAlert(
 ): DetectedAlert | null {
   if (next.archived) return null;
 
-  const topicTitle = (next.title || "").trim() || tr("未命名话题", "Untitled topic");
+  const topicTitle = getTopicDisplayTitle(next.title);
   const prevNote = (prev?.needsReplyNote || "").trim();
   const nextNote = (next.needsReplyNote || "").trim();
   const prevStatusNote = (prev?.statusNote || "").trim();

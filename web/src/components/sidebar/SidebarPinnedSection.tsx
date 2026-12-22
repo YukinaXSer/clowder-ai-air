@@ -7,6 +7,7 @@ import {
   collectDuplicatePinnedTitleIds,
   formatPinnedOriginInfo,
 } from "../../lib/sidebarView";
+import { getTopicDisplayTitle } from "../../lib/topicTitle";
 import type { SidebarTopUnit } from "../../lib/topicTree";
 import { SidebarTopicRow, type SidebarRowContext } from "./SidebarTopicRows";
 
@@ -61,14 +62,14 @@ export function SidebarPinnedSection({
         const left = Math.min(rect.right + 10, window.innerWidth - POPOVER_MAX_WIDTH - 8);
         const top = Math.max(8, Math.min(rect.top - 4, window.innerHeight - 72));
         setPreview({
-          title: topic.title,
+          title: getTopicDisplayTitle(topic.title, L),
           origin: originTooltip,
           left,
           top,
         });
       }, HOVER_DELAY_MS);
     },
-    [],
+    [L],
   );
 
   useEffect(() => {

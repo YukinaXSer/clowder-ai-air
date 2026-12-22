@@ -19,6 +19,7 @@ import {
 import { buildCompanionTopbarTooltip } from "../../lib/companionDisplay";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
+import { getTopicDisplayTitle } from "../../lib/topicTitle";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { LeadRoster } from "../../ui/LeadRoster";
 import { TopicLineagePopover } from "../../ui/TopicLineagePopover";
@@ -362,24 +363,27 @@ function NormalTopbarCrumb({
         /
       </span>
 
-      {parentRelation && onSelectTopic && (
-        <>
-          <button
-            type="button"
-            className="crumb-parent-btn"
-            title={L(
-              `回到上级话题「${parentRelation.topic.title}」`,
-              `Back to parent topic "${parentRelation.topic.title}"`,
-            )}
-            onClick={() => onSelectTopic(parentRelation.topic.id)}
-          >
-            {parentRelation.topic.title}
-          </button>
-          <span className="crumb-sep" aria-hidden="true">
-            /
-          </span>
-        </>
-      )}
+      {parentRelation && onSelectTopic && (() => {
+        const parentTitle = getTopicDisplayTitle(parentRelation.topic.title, L);
+        return (
+          <>
+            <button
+              type="button"
+              className="crumb-parent-btn"
+              title={L(
+                `回到上级话题「${parentTitle}」`,
+                `Back to parent topic "${parentTitle}"`,
+              )}
+              onClick={() => onSelectTopic(parentRelation.topic.id)}
+            >
+              {parentTitle}
+            </button>
+            <span className="crumb-sep" aria-hidden="true">
+              /
+            </span>
+          </>
+        );
+      })()}
 
       {editingTitle ? (
         <input
@@ -411,7 +415,7 @@ function NormalTopbarCrumb({
             setEditingTitle(true);
           }}
         >
-          {topic.title}
+          {getTopicDisplayTitle(topic.title, L)}
         </button>
       )}
 

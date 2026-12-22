@@ -19,6 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { isCompanionDailyTopic, type Topic } from "../lib/api";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
+import { getTopicDisplayTitle } from "../lib/topicTitle";
 import { useI18n } from "../lib/i18n";
 import "./TopicContextMenu.css";
 
@@ -437,7 +438,7 @@ function TopicContextCopySubmenu({
           className="topic-ctx-item"
           onClick={() =>
             onCopy(
-              buildTopicMarkdownLink(topic.id, topic.title),
+              buildTopicMarkdownLink(topic.id, getTopicDisplayTitle(topic.title, L)),
               L("已复制 Markdown 链接", "Markdown link copied"),
             )
           }
@@ -553,7 +554,10 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
         ref={s.menuRef}
         className="topic-ctx-menu"
         role="menu"
-        aria-label={L(`话题「${topic.title}」操作菜单`, `Actions for topic "${topic.title}"`)}
+        aria-label={L(
+          `话题「${getTopicDisplayTitle(topic.title, L)}」操作菜单`,
+          `Actions for topic "${getTopicDisplayTitle(topic.title, L)}"`,
+        )}
         style={{
           left: s.menuPos?.left ?? menu.x,
           top: s.menuPos?.top ?? menu.y,

@@ -7,6 +7,7 @@ import {
   selectedGroupTopics,
   type BatchTopicSection,
 } from "../../lib/sidebarView";
+import { getTopicDisplayTitle } from "../../lib/topicTitle";
 
 export type BatchState = { project: Project; target?: string; ids: string[] };
 
@@ -54,7 +55,7 @@ function BatchSectionRows({
               checked={!inTarget && selectedIdSet.has(t.id)}
               onChange={(e) => onToggleTopic(t.id, e.target.checked)}
             />
-            <span className="tg-batch-row-title">{t.title}</span>
+            <span className="tg-batch-row-title">{getTopicDisplayTitle(t.title, L)}</span>
             {inTarget && (
               <em className="tg-batch-row-tag">{L("已在组内", "In group")}</em>
             )}

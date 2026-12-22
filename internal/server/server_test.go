@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -831,6 +832,108 @@ func TestTopicTitleSourceAPI(t *testing.T) {
 	}
 	if updated.Title != "手动命名话题" || updated.TitleSource != store.TitleSourceManual {
 		t.Fatalf("expected manual titleSource after PATCH, got %+v", updated)
+	}
+}
+
+func TestPatchTopicTitleValidation(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "patch-title-validation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	patchTopic := func(id, payload string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/topics/"+id, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp, raw
+	}
+
+	// Create topic with explicit title.
+	createResp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(`{"title":"空白测试"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", createResp.StatusCode)
+	}
+	var created store.Topic
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty and whitespace-only titles must be rejected with 400 and leave persisted title untouched.
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{name: "empty", payload: `{"title":""}`},
+		{name: "whitespace", payload: `{"title":"   \t\n  "}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, raw := patchTopic(created.ID, tc.payload)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s title, got %d (%s)", tc.name, resp.StatusCode, string(raw))
+			}
+			var errBody struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &errBody); err != nil || strings.TrimSpace(errBody.Error) == "" {
+				t.Fatalf("expected error message JSON, got %s", string(raw))
+			}
+			after, err := st.GetTopic(context.Background(), created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Title != "空白测试" || after.TitleSource != store.TitleSourceManual {
+				t.Fatalf("expected topic title unchanged after rejected PATCH, got %+v", after)
+			}
+		})
+	}
+
+	// Regular PATCH omitting title succeeds without altering title or titleSource.
+	resp, raw := patchTopic(created.ID, `{"pinned":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for PATCH without title, got %d (%s)", resp.StatusCode, string(raw))
+	}
+	var pinned store.Topic
+	if err := json.Unmarshal(raw, &pinned); err != nil {
+		t.Fatal(err)
+	}
+	if !pinned.Pinned || pinned.Title != "空白测试" || pinned.TitleSource != store.TitleSourceManual {
+		t.Fatalf("unexpected topic after pin PATCH: %+v", pinned)
+	}
+
+	// Valid rename trims surrounding whitespace and sets titleSource=manual.
+	resp, raw = patchTopic(created.ID, `{"title":"  正式标题  "}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for valid title PATCH, got %d (%s)", resp.StatusCode, string(raw))
+	}
+	var renamed store.Topic
+	if err := json.Unmarshal(raw, &renamed); err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Title != "正式标题" || renamed.TitleSource != store.TitleSourceManual {
+		t.Fatalf("expected trimmed manual title, got %+v", renamed)
 	}
 }
 

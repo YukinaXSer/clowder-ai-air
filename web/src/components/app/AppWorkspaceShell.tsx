@@ -116,7 +116,9 @@ function buildSidebarHandlers(props: Pick<SidebarSlotProps, "nav" | "workspace" 
       await workspace.refreshTopics();
     },
     onRenameTopic: async (t: Topic, nextTitle: string) => {
-      const updated = await api.updateTopic(t.id, { title: nextTitle });
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+      const updated = await api.updateTopic(t.id, { title: trimmed });
       if (updated.archived) {
         workspace.setArchivedTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         workspace.setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));

@@ -1680,6 +1680,33 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 		t.Fatalf("expected empty agentEfforts after clear, got %+v", cleared.AgentEfforts)
 	}
 
+	// Empty or whitespace-only Title in UpdateTopic preserves existing title rather than blanking it.
+	cleared.Title = "   "
+	preserved, err := s.UpdateTopic(ctx, cleared)
+	if err != nil {
+		t.Fatalf("update with blank title: %v", err)
+	}
+	if preserved.Title != "改名不丢失覆写" {
+		t.Fatalf("expected existing title preserved, got %q", preserved.Title)
+	}
+
+	// Legacy empty title in DB heals to default title on non-title updates.
+	if _, err := s.db.ExecContext(ctx, `UPDATE topics SET title = '' WHERE id = ?`, tp.ID); err != nil {
+		t.Fatalf("seed legacy empty title: %v", err)
+	}
+	legacy, err := s.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get legacy topic: %v", err)
+	}
+	legacy.Pinned = true
+	healed, err := s.UpdateTopic(ctx, legacy)
+	if err != nil {
+		t.Fatalf("update legacy empty-title topic: %v", err)
+	}
+	if healed.Title != "新话题" || !healed.Pinned {
+		t.Fatalf("expected legacy empty title healed to default on update, got %+v", healed)
+	}
+
 	// AgentSession LastEffort persists and clears cleanly.
 	if err := s.UpsertAgentSession(ctx, AgentSession{
 		TopicID:         tp.ID,

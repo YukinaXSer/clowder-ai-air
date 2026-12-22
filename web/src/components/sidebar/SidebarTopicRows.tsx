@@ -15,6 +15,7 @@ import {
   type SidebarViewPrefs,
 } from "../../lib/sidebarView";
 import { movePinnedUnit } from "../../lib/topicFilter";
+import { getTopicDisplayTitle } from "../../lib/topicTitle";
 import type { SidebarTopUnit } from "../../lib/topicTree";
 import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import type { DragStateSnapshot, StartZoneDragOptions } from "./useSidebarDrag";
@@ -170,7 +171,7 @@ export function TopicTitleContent({
       />
     );
   }
-  return <span className="topic-row-title">{topic.title}</span>;
+  return <span className="topic-row-title">{getTopicDisplayTitle(topic.title, L)}</span>;
 }
 
 export function MultiProjBadge({

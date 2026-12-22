@@ -79,7 +79,9 @@ function buildTopicChatHandlers(props: TopicChatSlotProps) {
       if (openAttachPicker) workbench.setRefPickerOpen(true);
     },
     onRenameTopic: async (title: string) => {
-      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { title }));
+      const trimmed = title.trim();
+      if (!trimmed) return;
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { title: trimmed }));
       await workspace.refreshTopics();
     },
     onTogglePin: async () => {

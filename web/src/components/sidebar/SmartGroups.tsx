@@ -11,6 +11,7 @@ import {
   type GroupChanges,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import { getTopicDisplayTitle } from "../../lib/topicTitle";
 import {
   targetRange,
   suggestMember,
@@ -294,7 +295,7 @@ function computeSmartGroupsPreview(s: ReturnType<typeof useSmartGroupsState>) {
     s.fixed ? undefined : s.other,
   );
   const changes = previewChanges(s.rows ?? [], s.names, s.existing);
-  const titles = new Map(s.pool.map((t) => [t.id, t.title]));
+  const titles = new Map(s.pool.map((t) => [t.id, getTopicDisplayTitle(t.title)]));
   return { groups, invalid, choices, changes, titles };
 }
 

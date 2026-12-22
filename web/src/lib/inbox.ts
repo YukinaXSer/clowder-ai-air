@@ -1,5 +1,6 @@
 import type { Approval, Topic } from "./api";
 import { tr } from "./i18n.ts";
+import { getTopicDisplayTitle } from "./topicTitle.ts";
 
 export interface InboxPendingEntry {
   key: string;
@@ -53,7 +54,7 @@ export function buildInboxPendingEntries(
         key: `err:${tp.id}`,
         kind: "error",
         topicId: tp.id,
-        topicTitle: tp.title || tr("未命名话题", "Untitled topic"),
+        topicTitle: getTopicDisplayTitle(tp.title),
         agentId: tp.leadAgentId || undefined,
         title:
           tp.statusNote || tp.needsReplyNote || tr("话题运行异常，需要处理", "Topic error needs attention"),
@@ -66,7 +67,7 @@ export function buildInboxPendingEntries(
         key: `ping:${tp.id}`,
         kind: "ping",
         topicId: tp.id,
-        topicTitle: tp.title || tr("未命名话题", "Untitled topic"),
+        topicTitle: getTopicDisplayTitle(tp.title),
         agentId: tp.leadAgentId || undefined,
         title: tp.needsReplyNote || tp.statusNote || tr("需要你回复", "Needs your reply"),
         badgeLabel: tr("@ 我", "@ Me"),
