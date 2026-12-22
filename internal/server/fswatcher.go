@@ -373,7 +373,7 @@ func (fw *fsWatcher) attachWatchLocked(d *watchedDirState) {
 		return
 	}
 	d.watching = true
-	if resolved, err := filepath.EvalSymlinks(d.cleanPath); err == nil && resolved != "" && resolved != d.cleanPath {
+	if resolved, err := procutil.EvalPath(d.cleanPath); err == nil && resolved != "" && resolved != d.cleanPath {
 		if d.resolvedPath != "" && d.resolvedPath != resolved {
 			fw.removeRealPathMappingLocked(d.resolvedPath, d.cleanPath)
 		}

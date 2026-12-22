@@ -159,7 +159,7 @@ func (s *Server) formatTopicFileDisplayNames(topicID, resolved, matchedRoot stri
 	displayName := filepath.Base(resolved)
 	relPath := formatExternalDisplayPath(resolved)
 	if matchedRoot != "" {
-		if rootEval, rErr := filepath.EvalSymlinks(matchedRoot); rErr == nil {
+		if rootEval, rErr := procutil.EvalPath(matchedRoot); rErr == nil {
 			matchedRoot = rootEval
 		}
 		if rel, rErr := filepath.Rel(matchedRoot, resolved); rErr == nil && !strings.HasPrefix(rel, "..") {
@@ -171,7 +171,7 @@ func (s *Server) formatTopicFileDisplayNames(topicID, resolved, matchedRoot stri
 		}
 	}
 	if adir, aErr := s.engine.TopicAttachmentsDir(topicID); aErr == nil && adir != "" {
-		if adirEval, eErr := filepath.EvalSymlinks(adir); eErr == nil && isPathWithin(resolved, adirEval) {
+		if adirEval, eErr := procutil.EvalPath(adir); eErr == nil && isPathWithin(resolved, adirEval) {
 			if _, orig, ok := strings.Cut(displayName, "__"); ok && orig != "" {
 				displayName = orig
 				relPath = orig

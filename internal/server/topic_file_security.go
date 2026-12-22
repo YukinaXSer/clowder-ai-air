@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func isWindowsDrivePath(p string) bool {
@@ -28,7 +30,7 @@ func resolveTopicFileRemote(ownRoots, topicRoots []string, cleanPath string) (re
 			if rErr != nil {
 				continue
 			}
-			rootEval, eErr := filepath.EvalSymlinks(rootAbs)
+			rootEval, eErr := procutil.EvalPath(rootAbs)
 			if eErr != nil {
 				rootEval = filepath.Clean(rootAbs)
 			}

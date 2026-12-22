@@ -330,7 +330,7 @@ func (s *Server) collectTopicScopedRoots(ctx context.Context, tp store.Topic) []
 
 func matchRootForPath(candEval string, roots []string) string {
 	for _, root := range roots {
-		rootEval, err := filepath.EvalSymlinks(root)
+		rootEval, err := procutil.EvalPath(root)
 		if err != nil {
 			rootEval = filepath.Clean(root)
 		}
@@ -343,7 +343,7 @@ func matchRootForPath(candEval string, roots []string) string {
 
 func formatExternalDisplayPath(resolved string) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		homeEval, eErr := filepath.EvalSymlinks(home)
+		homeEval, eErr := procutil.EvalPath(home)
 		if eErr != nil {
 			homeEval = filepath.Clean(home)
 		}
@@ -393,7 +393,7 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 
 	// 1. Absolute paths (including paths outside attached workspaces, e.g. ~/Obsidian笔记 or /tmp).
 	if filepath.IsAbs(cleanPath) {
-		candEval, statErr := filepath.EvalSymlinks(cleanPath)
+		candEval, statErr := procutil.EvalPath(cleanPath)
 		if statErr != nil {
 			return "", "", statErr
 		}
@@ -405,7 +405,7 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 	var lastPermErr error
 	for _, root := range ownRoots {
 		joined := filepath.Join(root, trimmed)
-		candEval, rErr := filepath.EvalSymlinks(joined)
+		candEval, rErr := procutil.EvalPath(joined)
 		if rErr == nil {
 			return candEval, matchRootForPath(candEval, ownRoots), nil
 		}
@@ -470,11 +470,14 @@ func isSafeVisualFilename(name string) bool {
 }
 
 func resolveWithinRoot(candidate, root string) (string, error) {
+	if procutil.IsUNCOrDevicePath(candidate) || procutil.IsUNCOrDevicePath(root) {
+		return "", os.ErrPermission
+	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
-	rootEval, err := filepath.EvalSymlinks(rootAbs)
+	rootEval, err := procutil.EvalPath(rootAbs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", os.ErrNotExist
@@ -485,7 +488,7 @@ func resolveWithinRoot(candidate, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	candEval, err := filepath.EvalSymlinks(candAbs)
+	candEval, err := procutil.EvalPath(candAbs)
 	if err != nil {
 		return "", err
 	}
@@ -544,6 +547,11 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 			if d.IsDir() && strings.HasPrefix(name, ".") && !wantHasHiddenSeg {
 				return filepath.SkipDir
 			}
+			if d.IsDir() {
+				if info, infoErr := d.Info(); infoErr == nil && procutil.IsLinkInfo(info) {
+					return filepath.SkipDir
+				}
+			}
 			rel, rErr := filepath.Rel(root, p)
 			if rErr != nil {
 				return nil
@@ -556,7 +564,7 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 					return nil
 				}
 			}
-			cand, cErr := filepath.EvalSymlinks(p)
+			cand, cErr := procutil.EvalPath(p)
 			if cErr != nil {
 				return nil
 			}
@@ -579,11 +587,19 @@ func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matche
 }
 
 func isPathWithin(target, root string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
+	if strings.TrimSpace(target) == "" || strings.TrimSpace(root) == "" {
 		return false
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if !filepath.IsAbs(target) || !filepath.IsAbs(root) {
+		var err error
+		if target, err = filepath.Abs(target); err != nil {
+			return false
+		}
+		if root, err = filepath.Abs(root); err != nil {
+			return false
+		}
+	}
+	return procutil.HasPathPrefix(target, root)
 }
 
 func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {

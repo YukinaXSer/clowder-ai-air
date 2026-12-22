@@ -98,16 +98,18 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err)
 		return
 	}
-	target := filepath.Join(append([]string{resolvedParent}, segments...)...)
-	rootEval, err := filepath.EvalSymlinks(matchedRoot)
+	rootEval, err := procutil.EvalPath(matchedRoot)
 	if err != nil {
-		rootEval = filepath.Clean(matchedRoot)
-	}
-	if !isPathWithin(target, rootEval) {
-		writeErr(w, http.StatusForbidden, errors.New("target path escapes workspace root"))
+		writeErr(w, http.StatusForbidden, errors.New("workspace root unavailable"))
 		return
 	}
-	if status, err := createFSEntry(target, body.IsDir); err != nil {
+	baseDir, relSegments, status, err := resolveCreateTargetWithinRoot(resolvedParent, rootEval, segments)
+	if err != nil {
+		writeErr(w, status, err)
+		return
+	}
+	target, status, err := createFSEntryInRoot(baseDir, rootEval, relSegments, body.IsDir)
+	if err != nil {
 		writeErr(w, status, err)
 		return
 	}
@@ -133,7 +135,8 @@ func parseRelativeFSSegments(raw string) ([]string, error) {
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return nil, errors.New("invalid file or folder name")
 	}
-	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") {
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") ||
+		isWindowsDrivePath(trimmed) || filepath.VolumeName(trimmed) != "" {
 		return nil, errors.New("name must be relative")
 	}
 	segments := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' })
@@ -181,28 +184,104 @@ func (s *Server) resolveTopicFSParent(ctx context.Context, tp store.Topic, paren
 	return matchedRoot, resolvedParent, 0, nil
 }
 
-func createFSEntry(target string, isDir bool) (int, error) {
-	if _, statErr := os.Lstat(target); statErr == nil {
-		return http.StatusConflict, errors.New("file or folder already exists")
-	}
-	if isDir {
-		if err := os.MkdirAll(target, 0o755); err != nil {
-			return http.StatusInternalServerError, err
+// resolveCreateTargetWithinRoot walks any already-existing prefix segments under
+// resolvedParent and ensures every existing component (including symlinks and
+// Windows directory junctions) resolves inside rootEval before returning the
+// deepest verified real directory and the remaining non-existent segments.
+func resolveCreateTargetWithinRoot(resolvedParent, rootEval string, segments []string) (string, []string, int, error) {
+	cur := resolvedParent
+	for i, seg := range segments {
+		next := filepath.Join(cur, seg)
+		_, lerr := os.Lstat(next)
+		if errors.Is(lerr, os.ErrNotExist) {
+			return cur, segments[i:], 0, nil
 		}
-		return 0, nil
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrPermission) {
+				return "", nil, http.StatusForbidden, errors.New("target path escapes workspace root")
+			}
+			return "", nil, http.StatusBadRequest, lerr
+		}
+
+		evalNext, eErr := procutil.EvalPath(next)
+		if eErr != nil || !isPathWithin(evalNext, rootEval) {
+			return "", nil, http.StatusForbidden, errors.New("target path escapes workspace root")
+		}
+		if i == len(segments)-1 {
+			return "", nil, http.StatusConflict, errors.New("file or folder already exists")
+		}
+		info, sErr := os.Stat(evalNext)
+		if sErr != nil || !info.IsDir() {
+			return "", nil, http.StatusBadRequest, errors.New("parent path is not a directory")
+		}
+		cur = evalNext
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return http.StatusInternalServerError, err
+	return "", nil, http.StatusConflict, errors.New("file or folder already exists")
+}
+
+func classifyRootCreateErr(err error) int {
+	if errors.Is(err, os.ErrExist) {
+		return http.StatusConflict
 	}
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, os.ErrPermission) {
+		return http.StatusForbidden
+	}
+	if errors.Is(err, os.ErrInvalid) {
+		return http.StatusBadRequest
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "escapes from parent") {
+		return http.StatusForbidden
+	}
+	if strings.Contains(msg, "invalid") {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+// createFSEntryInRoot creates relSegments beneath baseDir using a handle-pinned
+// os.Root so concurrent symlink/junction swaps cannot escape baseDir, then
+// re-verifies the resulting entry resolves within rootEval.
+func createFSEntryInRoot(baseDir, rootEval string, relSegments []string, isDir bool) (string, int, error) {
+	root, err := os.OpenRoot(baseDir)
 	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return http.StatusConflict, errors.New("file already exists")
-		}
-		return http.StatusInternalServerError, err
+		return "", http.StatusInternalServerError, err
 	}
-	_ = f.Close()
-	return 0, nil
+	defer root.Close()
+
+	relTarget := filepath.Join(relSegments...)
+	if _, statErr := root.Lstat(relTarget); statErr == nil {
+		return "", http.StatusConflict, errors.New("file or folder already exists")
+	}
+
+	if isDir {
+		if err := root.MkdirAll(relTarget, 0o755); err != nil {
+			return "", classifyRootCreateErr(err), err
+		}
+	} else {
+		if len(relSegments) > 1 {
+			parentRel := filepath.Join(relSegments[:len(relSegments)-1]...)
+			if err := root.MkdirAll(parentRel, 0o755); err != nil {
+				return "", classifyRootCreateErr(err), err
+			}
+		}
+		f, err := root.OpenFile(relTarget, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return "", http.StatusConflict, errors.New("file already exists")
+			}
+			return "", classifyRootCreateErr(err), err
+		}
+		_ = f.Close()
+	}
+
+	target := filepath.Join(append([]string{baseDir}, relSegments...)...)
+	finalTarget, err := procutil.EvalPath(target)
+	if err != nil || !isPathWithin(finalTarget, rootEval) {
+		_ = root.Remove(relTarget)
+		return "", http.StatusForbidden, errors.New("target path escapes workspace root")
+	}
+	return finalTarget, 0, nil
 }
 
 func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +363,11 @@ func searchRepoFS(proj store.Project, qLower string, includeHidden bool) ([]fsSe
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if d.IsDir() {
+			if info, infoErr := d.Info(); infoErr == nil && procutil.IsLinkInfo(info) {
+				return filepath.SkipDir
+			}
 		}
 		rel, relErr := filepath.Rel(root, p)
 		if relErr != nil {
@@ -424,9 +508,22 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(matchedProj.Path, cleanRel)
-	if !isPathWithin(target, filepath.Clean(matchedProj.Path)) {
-		writeErr(w, http.StatusForbidden, errors.New("path escapes repository root"))
-		return
+	resolvedTarget, resErr := resolveWithinRoot(target, matchedProj.Path)
+	if resErr != nil {
+		if errors.Is(resErr, os.ErrPermission) {
+			writeErr(w, http.StatusForbidden, errors.New("path escapes repository root"))
+			return
+		}
+		if !errors.Is(resErr, os.ErrNotExist) {
+			writeErr(w, http.StatusBadRequest, resErr)
+			return
+		}
+		if !isPathWithin(target, filepath.Clean(matchedProj.Path)) {
+			writeErr(w, http.StatusForbidden, errors.New("path escapes repository root"))
+			return
+		}
+	} else {
+		target = resolvedTarget
 	}
 	relSlash := filepath.ToSlash(cleanRel)
 
@@ -438,9 +535,9 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 	var truncated bool
 	var isBinary bool
 
-	if isUntracked {
+	if isUntracked && resErr == nil {
 		diffText, truncated, isBinary = buildUntrackedDiff(target, relSlash)
-	} else {
+	} else if !isUntracked {
 		// Compare working tree + index against HEAD; fallback for unborn HEAD.
 		out, diffErr := runGit(r.Context(), matchedProj.Path, "diff", "--no-color", "HEAD", "--", relSlash)
 		if diffErr != nil {
