@@ -124,9 +124,12 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"PATCH /api/v1/relay/clients/{id}":                        relayPolicyLocalOnly,
 	"DELETE /api/v1/relay/clients/{id}":                       relayPolicyLocalOnly,
 	"GET /api/v1/friends":                                     relayPolicyLocalOnly,
+	"GET /api/v1/friends/card":                                relayPolicyLocalOnly,
 	"PATCH /api/v1/friends/profile":                           relayPolicyLocalOnly,
-	"POST /api/v1/friends/invite":                             relayPolicyLocalOnly,
 	"POST /api/v1/friends/add":                                relayPolicyLocalOnly,
+	"POST /api/v1/friends/requests/{id}/accept":               relayPolicyLocalOnly,
+	"POST /api/v1/friends/requests/{id}/reject":               relayPolicyLocalOnly,
+	"DELETE /api/v1/friends/requests/{id}":                    relayPolicyLocalOnly,
 	"POST /api/v1/friends/send":                               relayPolicyLocalOnly,
 	"PATCH /api/v1/friends/{id}":                              relayPolicyLocalOnly,
 	"DELETE /api/v1/friends/{id}":                             relayPolicyLocalOnly,
@@ -408,6 +411,11 @@ type extractedRoute struct {
 	loc     string
 }
 
+type resolvedStringList struct {
+	values     []string
+	unresolved bool
+}
+
 func extractRoutesFromAST(fset *token.FileSet, fileName string, file *ast.File) ([]extractedRoute, []string) {
 	var routes []extractedRoute
 	var errs []string
@@ -417,95 +425,160 @@ func extractRoutesFromAST(fset *token.FileSet, fileName string, file *ast.File) 
 		if !ok || fn.Body == nil {
 			continue
 		}
-		mapKeys := map[string][]string{}
-		for _, stmt := range fn.Body.List {
-			collectMapLiteralStringKeys(stmt, mapKeys)
-		}
-		walkRouteStmtList(fset, fileName, fn.Body.List, mapKeys, nil, &routes, &errs)
+		mapKeys := map[string]resolvedStringList{}
+		muxAliases := map[string]bool{}
+		collectFuncRouteBindings(fn.Body.List, mapKeys, muxAliases)
+		walkRouteStmtList(fset, fileName, fn.Body.List, mapKeys, muxAliases, nil, &routes, &errs)
 	}
 	return routes, errs
 }
 
-func collectMapLiteralStringKeys(stmt ast.Stmt, out map[string][]string) {
-	assign, ok := stmt.(*ast.AssignStmt)
-	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-		return
+func collectFuncRouteBindings(stmts []ast.Stmt, mapKeys map[string]resolvedStringList, muxAliases map[string]bool) {
+	for _, stmt := range stmts {
+		switch st := stmt.(type) {
+		case *ast.AssignStmt:
+			if len(st.Lhs) == len(st.Rhs) {
+				for i := range st.Lhs {
+					ident, ok := st.Lhs[i].(*ast.Ident)
+					if !ok || ident.Name == "_" {
+						continue
+					}
+					if isMuxExpr(st.Rhs[i], muxAliases) {
+						muxAliases[ident.Name] = true
+						continue
+					}
+					if list, ok := extractMapLiteralStringKeys(st.Rhs[i]); ok {
+						mapKeys[ident.Name] = list
+					}
+				}
+			}
+		case *ast.DeclStmt:
+			gen, ok := st.Decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Names) != len(vs.Values) {
+					continue
+				}
+				for i, ident := range vs.Names {
+					if ident.Name == "_" {
+						continue
+					}
+					if isMuxExpr(vs.Values[i], muxAliases) {
+						muxAliases[ident.Name] = true
+						continue
+					}
+					if list, ok := extractMapLiteralStringKeys(vs.Values[i]); ok {
+						mapKeys[ident.Name] = list
+					}
+				}
+			}
+		case *ast.BlockStmt:
+			collectFuncRouteBindings(st.List, mapKeys, muxAliases)
+		case *ast.IfStmt:
+			if st.Body != nil {
+				collectFuncRouteBindings(st.Body.List, mapKeys, muxAliases)
+			}
+			if st.Else != nil {
+				collectFuncRouteBindings([]ast.Stmt{st.Else}, mapKeys, muxAliases)
+			}
+		case *ast.RangeStmt:
+			if st.Body != nil {
+				collectFuncRouteBindings(st.Body.List, mapKeys, muxAliases)
+			}
+		}
 	}
-	ident, ok := assign.Lhs[0].(*ast.Ident)
-	if !ok {
-		return
+}
+
+func isMuxExpr(expr ast.Expr, muxAliases map[string]bool) bool {
+	if sel, ok := expr.(*ast.SelectorExpr); ok && sel.Sel.Name == "mux" {
+		return true
 	}
-	comp, ok := assign.Rhs[0].(*ast.CompositeLit)
+	if id, ok := expr.(*ast.Ident); ok && muxAliases[id.Name] {
+		return true
+	}
+	return false
+}
+
+func extractMapLiteralStringKeys(expr ast.Expr) (resolvedStringList, bool) {
+	comp, ok := expr.(*ast.CompositeLit)
 	if !ok {
-		return
+		return resolvedStringList{}, false
 	}
 	if _, isMap := comp.Type.(*ast.MapType); !isMap {
-		return
+		return resolvedStringList{}, false
 	}
-	var keys []string
+	var out resolvedStringList
 	for _, elt := range comp.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
+			out.unresolved = true
 			continue
 		}
 		if s, ok := stringLitValue(kv.Key); ok {
-			keys = append(keys, s)
+			out.values = append(out.values, s)
+		} else {
+			out.unresolved = true
 		}
 	}
-	if len(keys) > 0 {
-		out[ident.Name] = keys
-	}
+	return out, true
 }
 
 func walkRouteStmtList(
 	fset *token.FileSet,
 	fileName string,
 	stmts []ast.Stmt,
-	mapKeys map[string][]string,
-	loopVars map[string][]string,
+	mapKeys map[string]resolvedStringList,
+	muxAliases map[string]bool,
+	loopVars map[string]resolvedStringList,
 	routes *[]extractedRoute,
 	errs *[]string,
 ) {
 	for _, stmt := range stmts {
 		switch st := stmt.(type) {
 		case *ast.RangeStmt:
-			nextVars := cloneStringSliceMap(loopVars)
-			if vals := resolveRangeValues(st, mapKeys); len(vals) > 0 {
-				if keyIdent, ok := st.Key.(*ast.Ident); ok && keyIdent.Name != "_" && st.Value != nil {
-					if _, isMapRef := st.X.(*ast.Ident); isMapRef {
-						if _, ok := mapKeys[st.X.(*ast.Ident).Name]; ok {
-							nextVars[keyIdent.Name] = vals
-						}
+			nextVars := cloneResolvedMap(loopVars)
+			if vals, isMapSource, ok := resolveRangeValues(st, mapKeys); ok {
+				if isMapSource {
+					if keyIdent, ok := st.Key.(*ast.Ident); ok && keyIdent.Name != "_" {
+						nextVars[keyIdent.Name] = vals
 					}
-				}
-				if valIdent, ok := st.Value.(*ast.Ident); ok && valIdent.Name != "_" {
-					if _, isMapRef := st.X.(*ast.Ident); !isMapRef {
-						nextVars[valIdent.Name] = vals
-					}
+				} else if valIdent, ok := st.Value.(*ast.Ident); ok && valIdent.Name != "_" {
+					nextVars[valIdent.Name] = vals
 				}
 			}
 			if st.Body != nil {
-				walkRouteStmtList(fset, fileName, st.Body.List, mapKeys, nextVars, routes, errs)
+				walkRouteStmtList(fset, fileName, st.Body.List, mapKeys, muxAliases, nextVars, routes, errs)
 			}
 		case *ast.BlockStmt:
-			walkRouteStmtList(fset, fileName, st.List, mapKeys, loopVars, routes, errs)
+			walkRouteStmtList(fset, fileName, st.List, mapKeys, muxAliases, loopVars, routes, errs)
 		case *ast.IfStmt:
 			if st.Body != nil {
-				walkRouteStmtList(fset, fileName, st.Body.List, mapKeys, loopVars, routes, errs)
+				walkRouteStmtList(fset, fileName, st.Body.List, mapKeys, muxAliases, loopVars, routes, errs)
 			}
 			if st.Else != nil {
-				walkRouteStmtList(fset, fileName, []ast.Stmt{st.Else}, mapKeys, loopVars, routes, errs)
+				walkRouteStmtList(fset, fileName, []ast.Stmt{st.Else}, mapKeys, muxAliases, loopVars, routes, errs)
 			}
 		default:
 			ast.Inspect(stmt, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
-				if !ok || !isServerMuxHandleCall(call) {
+				if !ok {
+					return true
+				}
+				directMux, aliasedOrOther := classifyMuxHandleCall(call, muxAliases)
+				if !directMux && !aliasedOrOther {
 					return true
 				}
 				loc := fset.Position(call.Pos()).String()
 				if fileName != "" {
 					pos := fset.Position(call.Pos())
 					loc = fileName + ":" + strconv.Itoa(pos.Line)
+				}
+				if aliasedOrOther {
+					*errs = append(*errs, loc+": register routes directly via s.mux.HandleFunc/Handle instead of an aliased or alternate mux")
+					return false
 				}
 				if len(call.Args) == 0 {
 					*errs = append(*errs, loc+": mux.Handle call missing pattern argument")
@@ -528,40 +601,53 @@ func walkRouteStmtList(
 	}
 }
 
-func isServerMuxHandleCall(call *ast.CallExpr) bool {
+func classifyMuxHandleCall(call *ast.CallExpr, muxAliases map[string]bool) (directMux, aliasedOrOther bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || (sel.Sel.Name != "HandleFunc" && sel.Sel.Name != "Handle") {
-		return false
+		return false, false
 	}
-	muxSel, ok := sel.X.(*ast.SelectorExpr)
-	return ok && muxSel.Sel.Name == "mux"
+	if muxSel, ok := sel.X.(*ast.SelectorExpr); ok && muxSel.Sel.Name == "mux" {
+		return true, false
+	}
+	if id, ok := sel.X.(*ast.Ident); ok && muxAliases[id.Name] {
+		return false, true
+	}
+	// Reject any other HandleFunc/Handle on an HTTP mux inside internal/server
+	// production code so routes cannot bypass s.mux auditing.
+	return false, true
 }
 
-func resolveRangeValues(st *ast.RangeStmt, mapKeys map[string][]string) []string {
-	if id, ok := st.X.(*ast.Ident); ok {
+func resolveRangeValues(st *ast.RangeStmt, mapKeys map[string]resolvedStringList) (vals resolvedStringList, isMapSource bool, ok bool) {
+	if id, isIdent := st.X.(*ast.Ident); isIdent {
 		if keys, exists := mapKeys[id.Name]; exists {
-			return keys
+			return keys, true, true
 		}
+		return resolvedStringList{}, false, false
 	}
-	if comp, ok := st.X.(*ast.CompositeLit); ok {
-		var vals []string
+	if comp, isComp := st.X.(*ast.CompositeLit); isComp {
+		var out resolvedStringList
 		for _, elt := range comp.Elts {
-			if s, ok := stringLitValue(elt); ok {
-				vals = append(vals, s)
+			if s, isLit := stringLitValue(elt); isLit {
+				out.values = append(out.values, s)
+			} else {
+				out.unresolved = true
 			}
 		}
-		return vals
+		return out, false, true
 	}
-	return nil
+	return resolvedStringList{}, false, false
 }
 
-func evalPatternExpr(expr ast.Expr, loopVars map[string][]string) ([]string, bool) {
+func evalPatternExpr(expr ast.Expr, loopVars map[string]resolvedStringList) ([]string, bool) {
 	if s, ok := stringLitValue(expr); ok {
 		return []string{s}, true
 	}
 	if id, ok := expr.(*ast.Ident); ok {
-		if vals, exists := loopVars[id.Name]; exists && len(vals) > 0 {
-			return vals, true
+		if list, exists := loopVars[id.Name]; exists {
+			if list.unresolved || len(list.values) == 0 {
+				return nil, false
+			}
+			return list.values, true
 		}
 		return nil, false
 	}
@@ -594,8 +680,8 @@ func stringLitValue(expr ast.Expr) (string, bool) {
 	return s, true
 }
 
-func cloneStringSliceMap(in map[string][]string) map[string][]string {
-	out := make(map[string][]string, len(in))
+func cloneResolvedMap(in map[string]resolvedStringList) map[string]resolvedStringList {
+	out := make(map[string]resolvedStringList, len(in))
 	for k, v := range in {
 		out[k] = v
 	}
@@ -661,13 +747,19 @@ func TestRelayRoutePolicyCompletenessAndParity(t *testing.T) {
 func TestRelayRoutePolicyASTExtractor(t *testing.T) {
 	t.Parallel()
 	src := `package server
-func (s *Server) registerDemo() {
+func (s *Server) registerDemo(prefix string) {
+	// Unrelated map with dynamic keys must not produce false positives.
+	unrelated := map[string]int{
+		"a": 1,
+		prefix + "b": 2,
+	}
+	_ = unrelated
 	s.mux.HandleFunc("GET /api/v1/demo", nil)
 	routes := map[string]int{
 		"GET /api/v1/mem/a": 1,
 		"POST /api/v1/mem/b": 2,
 	}
-	for p, _ := range routes {
+	for p := range routes {
 		s.mux.HandleFunc(p, nil)
 	}
 	for _, m := range []string{"POST", "PUT"} {
@@ -701,17 +793,56 @@ func (s *Server) registerDemo() {
 		t.Fatalf("extracted = %v, want %v", patterns, want)
 	}
 
-	badSrc := `package server
+	negativeCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "dynamic_pattern",
+			src: `package server
 func (s *Server) registerDynamic(p string) {
 	s.mux.HandleFunc(p, nil)
-}
-`
-	badFile, err := parser.ParseFile(fset, "bad.go", badSrc, 0)
-	if err != nil {
-		t.Fatalf("parse bad: %v", err)
+}`,
+		},
+		{
+			name: "mixed_map_keys",
+			src: `package server
+func (s *Server) registerMixedMap(prefix string) {
+	routes := map[string]int{"GET /api/v1/known": 1, prefix + "extra": 2}
+	for p := range routes {
+		s.mux.HandleFunc(p, nil)
 	}
-	_, badErrs := extractRoutesFromAST(fset, "bad.go", badFile)
-	if len(badErrs) != 1 {
-		t.Fatalf("expected 1 error for dynamic route pattern, got %v", badErrs)
+}`,
+		},
+		{
+			name: "mixed_slice_elements",
+			src: `package server
+import "net/http"
+func (s *Server) registerMixedSlice() {
+	for _, m := range []string{"POST", http.MethodPut} {
+		s.mux.HandleFunc(m+" /api/v1/demo", nil)
+	}
+}`,
+		},
+		{
+			name: "aliased_mux",
+			src: `package server
+func (s *Server) registerAliased() {
+	mux := s.mux
+	mux.HandleFunc("GET /api/v1/extra", nil)
+}`,
+		},
+	}
+	for _, tc := range negativeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := parser.ParseFile(fset, tc.name+".go", tc.src, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", tc.name, err)
+			}
+			routes, badErrs := extractRoutesFromAST(fset, tc.name+".go", f)
+			if len(badErrs) == 0 {
+				t.Fatalf("%s: expected AST extractor error, got routes=%v errs=%v", tc.name, routes, badErrs)
+			}
+		})
 	}
 }

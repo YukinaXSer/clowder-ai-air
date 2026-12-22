@@ -87,46 +87,54 @@ test("UI components never hardcode bare macOS '访达' without cross-platform fa
   );
 });
 
-function unwrapParens(node: ts.Expression): ts.Expression {
+function unwrapExpr(node: ts.Expression): ts.Expression {
   let cur = node;
-  while (ts.isParenthesizedExpression(cur)) {
-    cur = cur.expression;
+  while (true) {
+    if (ts.isParenthesizedExpression(cur)) {
+      cur = cur.expression;
+    } else if (ts.isAsExpression(cur)) {
+      cur = cur.expression;
+    } else if (ts.isTypeAssertionExpression(cur)) {
+      cur = cur.expression;
+    } else if (ts.isNonNullExpression(cur)) {
+      cur = cur.expression;
+    } else if (ts.isSatisfiesExpression(cur)) {
+      cur = cur.expression;
+    } else {
+      return cur;
+    }
   }
-  return cur;
 }
 
-function isImportMetaUrlExpr(node: ts.Expression, metaUrlVars: ReadonlySet<string>): boolean {
-  const expr = unwrapParens(node);
+type VarBindingKind = "metaUrl" | "url" | "other";
+
+function isImportMetaExpr(node: ts.Expression): boolean {
+  const expr = unwrapExpr(node);
+  return (
+    ts.isMetaProperty(expr) &&
+    expr.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    expr.name.text === "meta"
+  );
+}
+
+function isDirectImportMetaUrlExpr(node: ts.Expression): boolean {
+  const expr = unwrapExpr(node);
   if (
     ts.isPropertyAccessExpression(expr) &&
     expr.name.text === "url" &&
-    ts.isMetaProperty(expr.expression) &&
-    expr.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
-    expr.expression.name.text === "meta"
+    isImportMetaExpr(expr.expression)
   ) {
     return true;
   }
-  return ts.isIdentifier(expr) && metaUrlVars.has(expr.text);
-}
-
-function containsImportMetaUrl(node: ts.Node, metaUrlVars: ReadonlySet<string>): boolean {
-  if (ts.isExpression(node) && isImportMetaUrlExpr(node, metaUrlVars)) {
+  if (
+    ts.isElementAccessExpression(expr) &&
+    ts.isStringLiteralLike(expr.argumentExpression) &&
+    expr.argumentExpression.text === "url" &&
+    isImportMetaExpr(expr.expression)
+  ) {
     return true;
   }
-  let found = false;
-  ts.forEachChild(node, (child) => {
-    if (!found && containsImportMetaUrl(child, metaUrlVars)) {
-      found = true;
-    }
-  });
-  return found;
-}
-
-function isImportMetaUrlNewExpression(node: ts.Expression, metaUrlVars: ReadonlySet<string>): boolean {
-  const expr = unwrapParens(node);
-  if (!ts.isNewExpression(expr)) return false;
-  if (!ts.isIdentifier(expr.expression) || expr.expression.text !== "URL") return false;
-  return Boolean(expr.arguments?.some((arg) => containsImportMetaUrl(arg, metaUrlVars)));
+  return false;
 }
 
 function bindingDestructuresPathname(pattern: ts.ObjectBindingPattern): boolean {
@@ -147,41 +155,77 @@ function bindingDestructuresPathname(pattern: ts.ObjectBindingPattern): boolean 
   });
 }
 
+function collectBindingIdentifiers(name: ts.BindingName, out: string[]) {
+  if (ts.isIdentifier(name)) {
+    out.push(name.text);
+    return;
+  }
+  for (const el of name.elements) {
+    if (ts.isBindingElement(el)) {
+      collectBindingIdentifiers(el.name, out);
+    }
+  }
+}
+
+function createsLexicalScope(node: ts.Node): boolean {
+  return (
+    ts.isBlock(node) ||
+    ts.isFunctionLike(node) ||
+    ts.isCatchClause(node) ||
+    ts.isForStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isForOfStatement(node)
+  );
+}
+
 export function findImportMetaUrlPathnameViolations(filePath: string, sourceText: string): string[] {
   const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true);
   const violations: string[] = [];
-  const metaUrlVars = new Set<string>();
-  const trackedUrlVars = new Set<string>();
+  const scopes: Map<string, VarBindingKind>[] = [new Map()];
 
-  function collectMetaUrlVars(node: ts.Node) {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      isImportMetaUrlExpr(node.initializer, metaUrlVars)
-    ) {
-      metaUrlVars.add(node.name.text);
-    }
-    ts.forEachChild(node, collectMetaUrlVars);
+  function currentScope(): Map<string, VarBindingKind> {
+    return scopes[scopes.length - 1];
   }
 
-  function collectVars(node: ts.Node) {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      isImportMetaUrlNewExpression(node.initializer, metaUrlVars)
-    ) {
-      trackedUrlVars.add(node.name.text);
+  function lookupVar(name: string): VarBindingKind | undefined {
+    for (let i = scopes.length - 1; i >= 0; i--) {
+      const hit = scopes[i].get(name);
+      if (hit !== undefined) return hit;
     }
-    ts.forEachChild(node, collectVars);
+    return undefined;
+  }
+
+  function isImportMetaUrlExpr(node: ts.Expression): boolean {
+    const expr = unwrapExpr(node);
+    if (isDirectImportMetaUrlExpr(expr)) return true;
+    return ts.isIdentifier(expr) && lookupVar(expr.text) === "metaUrl";
+  }
+
+  function containsImportMetaUrl(node: ts.Node): boolean {
+    if (ts.isExpression(node) && isImportMetaUrlExpr(node)) {
+      return true;
+    }
+    let found = false;
+    ts.forEachChild(node, (child) => {
+      if (!found && containsImportMetaUrl(child)) {
+        found = true;
+      }
+    });
+    return found;
+  }
+
+  function isImportMetaUrlNewExpression(node: ts.Expression): boolean {
+    const expr = unwrapExpr(node);
+    if (!ts.isNewExpression(expr)) return false;
+    if (!ts.isIdentifier(expr.expression) || expr.expression.text !== "URL") return false;
+    return Boolean(expr.arguments?.some((arg) => containsImportMetaUrl(arg)));
   }
 
   function isTrackedImportMetaUrlTarget(expr: ts.Expression): boolean {
-    const unwrapped = unwrapParens(expr);
+    const unwrapped = unwrapExpr(expr);
     return (
-      isImportMetaUrlNewExpression(unwrapped, metaUrlVars) ||
-      (ts.isIdentifier(unwrapped) && trackedUrlVars.has(unwrapped.text))
+      isImportMetaUrlNewExpression(unwrapped) ||
+      (ts.isIdentifier(unwrapped) && lookupVar(unwrapped.text) === "url")
     );
   }
 
@@ -193,6 +237,28 @@ export function findImportMetaUrlPathnameViolations(filePath: string, sourceText
   }
 
   function visit(node: ts.Node) {
+    const pushedScope = createsLexicalScope(node);
+    if (pushedScope) {
+      const next = new Map<string, VarBindingKind>();
+      if (ts.isFunctionLike(node)) {
+        for (const param of node.parameters) {
+          const names: string[] = [];
+          collectBindingIdentifiers(param.name, names);
+          for (const n of names) {
+            next.set(n, "other");
+          }
+        }
+      }
+      if (ts.isCatchClause(node) && node.variableDeclaration) {
+        const names: string[] = [];
+        collectBindingIdentifiers(node.variableDeclaration.name, names);
+        for (const n of names) {
+          next.set(n, "other");
+        }
+      }
+      scopes.push(next);
+    }
+
     let target: ts.Expression | null = null;
     if (ts.isPropertyAccessExpression(node) && node.name.text === "pathname") {
       target = node.expression;
@@ -206,21 +272,40 @@ export function findImportMetaUrlPathnameViolations(filePath: string, sourceText
 
     if (target && isTrackedImportMetaUrlTarget(target)) {
       recordViolation(node);
-    } else if (
-      ts.isVariableDeclaration(node) &&
-      ts.isObjectBindingPattern(node.name) &&
-      node.initializer &&
-      bindingDestructuresPathname(node.name) &&
-      isTrackedImportMetaUrlTarget(node.initializer)
-    ) {
-      recordViolation(node);
+    } else if (ts.isVariableDeclaration(node)) {
+      if (
+        ts.isObjectBindingPattern(node.name) &&
+        node.initializer &&
+        bindingDestructuresPathname(node.name) &&
+        isTrackedImportMetaUrlTarget(node.initializer)
+      ) {
+        recordViolation(node);
+      }
+      const scope = currentScope();
+      if (ts.isIdentifier(node.name)) {
+        if (node.initializer && isImportMetaUrlNewExpression(node.initializer)) {
+          scope.set(node.name.text, "url");
+        } else if (node.initializer && isImportMetaUrlExpr(node.initializer)) {
+          scope.set(node.name.text, "metaUrl");
+        } else {
+          scope.set(node.name.text, "other");
+        }
+      } else {
+        const names: string[] = [];
+        collectBindingIdentifiers(node.name, names);
+        for (const n of names) {
+          scope.set(n, "other");
+        }
+      }
     }
 
     ts.forEachChild(node, visit);
+
+    if (pushedScope) {
+      scopes.pop();
+    }
   }
 
-  collectMetaUrlVars(sf);
-  collectVars(sf);
   visit(sf);
   return violations;
 }
@@ -238,9 +323,15 @@ test("web/tests and scripts forbid .pathname on URL constructed from import.meta
     "const { pathname } = fileUrl;",
     "const metaUrl = import.meta.url;",
     "const g = new URL('../src/App.tsx', metaUrl).pathname;",
-    "void [a, b, c, d, e, f, pathname, g];",
+    "const h = (new URL('.', import.meta.url) as URL).pathname;",
+    "const i = new URL('.', import.meta.url)!.pathname;",
+    "const j = (new URL('.', import.meta.url) satisfies URL).pathname;",
+    "const k = new URL('.', import.meta['url']).pathname;",
+    'const metaBracket = import.meta["url"];',
+    "const l = new URL('../src/App.tsx', metaBracket).pathname;",
+    "void [a, b, c, d, e, f, pathname, g, h, i, j, k, l];",
   ].join("\n");
-  assert.equal(findImportMetaUrlPathnameViolations("Bad.ts", badSample).length, 8);
+  assert.equal(findImportMetaUrlPathnameViolations("Bad.ts", badSample).length, 13);
 
   const okSample = [
     'import fs from "node:fs";',
@@ -251,7 +342,22 @@ test("web/tests and scripts forbid .pathname on URL constructed from import.meta
     "const c = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');",
     'const reqUrl = new URL("http://127.0.0.1/api/v1/health");',
     "const d = reqUrl.pathname;",
-    "void [a, b, c, d];",
+    "function helperA() {",
+    "  const base = import.meta.url;",
+    "  return fileURLToPath(base);",
+    "}",
+    "function helperB(base: string) {",
+    "  return new URL('/api', base).pathname;",
+    "}",
+    "function helperShadow() {",
+    "  const fileUrl = new URL('.', import.meta.url);",
+    "  void fileUrl;",
+    "  {",
+    "    const fileUrl = new URL('http://127.0.0.1/ok');",
+    "    return fileUrl.pathname;",
+    "  }",
+    "}",
+    "void [a, b, c, d, helperA, helperB, helperShadow];",
   ].join("\n");
   assert.deepEqual(findImportMetaUrlPathnameViolations("Good.ts", okSample), []);
 

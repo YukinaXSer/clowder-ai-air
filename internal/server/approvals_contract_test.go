@@ -45,7 +45,8 @@ func TestApprovalRegistryContractsAllRegisteredActions(t *testing.T) {
 		t.Fatal("expected built-in approval action handlers to be registered")
 	}
 
-	// 1. Unregistered actionType must return 400 and never persist.
+	// 1. Unregistered actionType must return 400 and never persist, even when the
+	//    caller passes kind="decision" or supplies decision options/preview.
 	for _, body := range []map[string]any{
 		{
 			"topicId":     tp.ID,
@@ -59,6 +60,22 @@ func TestApprovalRegistryContractsAllRegisteredActions(t *testing.T) {
 			"fromAgentId": "mock-cat",
 			"actionType":  "unregistered.inferred",
 			"title":       "unregistered inferred",
+		},
+		{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"kind":        "decision",
+			"actionType":  "no.such.action",
+			"title":       "forged decision card",
+			"preview":     []map[string]any{{"label": "伪造", "value": "forged"}},
+		},
+		{
+			"topicId":     tp.ID,
+			"fromAgentId": "mock-cat",
+			"actionType":  "no.such.action",
+			"title":       "inferred decision via options",
+			"options":     []map[string]any{{"id": "opt-1", "label": "继续"}},
+			"preview":     []map[string]any{{"label": "伪造", "value": "forged"}},
 		},
 	} {
 		raw, _ := json.Marshal(body)
@@ -483,4 +500,175 @@ func TestApprovalStaleTargetsFailCleanlyOnResolve(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestApprovalFieldLimitCompatibilityAndEnforcement(t *testing.T) {
+	t.Parallel()
+	st, _, ts, tp := setupApprovalServerTest(t)
+	ctx := context.Background()
+
+	legacyRoot := seedLegacyMigrationDir(t)
+	overTitle := strings.Repeat("标", store.MaxTitleRunes+1)
+	overSummary := strings.Repeat("摘", store.MaxPromptRunes+1)
+	overPreviewVal := strings.Repeat("预", store.MaxSummaryRunes+1)
+
+	postApproval := func(t *testing.T, body map[string]any) (int, []byte) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		resp, err := http.Post(ts.URL+"/api/v1/approvals", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+
+	// 1. Compatible with prior behavior: schedule.create discards caller preview/options
+	//    even when oversized, while preserving authoritative preview.
+	code, raw := postApproval(t, map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "action",
+		"actionType":  "schedule.create",
+		"title":       "自定义定时标题",
+		"summary":     "自定义定时摘要",
+		"preview":     []map[string]any{{"label": overTitle, "value": overPreviewVal}},
+		"options":     []map[string]any{{"label": overTitle, "description": overPreviewVal}},
+		"payload": map[string]any{
+			"name":      "超长伪造预览兼容测试",
+			"cronExpr":  "0 9 * * *",
+			"timezone":  "Asia/Shanghai",
+			"prompt":    "check",
+			"topicMode": "new",
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("schedule.create with discarded oversized preview/options: status=%d want 201 body=%s", code, string(raw))
+	}
+	var schedCreated store.Approval
+	if err := json.Unmarshal(raw, &schedCreated); err != nil {
+		t.Fatal(err)
+	}
+	if schedCreated.Title != "自定义定时标题" || schedCreated.Summary != "自定义定时摘要" {
+		t.Fatalf("schedule.create should preserve valid custom metadata, got title=%q summary=%q", schedCreated.Title, schedCreated.Summary)
+	}
+	if len(schedCreated.Options) != 0 {
+		t.Fatalf("schedule.create must drop caller options, got %+v", schedCreated.Options)
+	}
+	if previewJSON, _ := json.Marshal(schedCreated.Preview); strings.Contains(string(previewJSON), "预") {
+		t.Fatalf("schedule.create leaked caller preview: %s", string(previewJSON))
+	}
+
+	// 2. schedule.create retains caller title/summary/actionLabel, so oversized custom
+	//    metadata must still be rejected with 400.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "oversized_title",
+			body: map[string]any{
+				"topicId":     tp.ID,
+				"fromAgentId": "mock-cat",
+				"kind":        "action",
+				"actionType":  "schedule.create",
+				"title":       overTitle,
+				"payload": map[string]any{
+					"name": "越界标题", "cronExpr": "0 9 * * *", "timezone": "Asia/Shanghai", "prompt": "check", "topicMode": "new",
+				},
+			},
+		},
+		{
+			name: "oversized_summary",
+			body: map[string]any{
+				"topicId":     tp.ID,
+				"fromAgentId": "mock-cat",
+				"kind":        "action",
+				"actionType":  "schedule.create",
+				"summary":     overSummary,
+				"payload": map[string]any{
+					"name": "越界摘要", "cronExpr": "0 9 * * *", "timezone": "Asia/Shanghai", "prompt": "check", "topicMode": "new",
+				},
+			},
+		},
+	} {
+		code, raw := postApproval(t, tc.body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("schedule.create %s: status=%d want 400 body=%s", tc.name, code, string(raw))
+		}
+	}
+
+	// 3. Compatible with prior behavior: migration.import_providers unconditionally
+	//    overrides caller title/summary/actionLabel/preview/options, so oversized
+	//    caller metadata does not fail with 400.
+	code, raw = postApproval(t, map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "decision",
+		"actionType":  "migration.import_providers",
+		"title":       overTitle,
+		"summary":     overSummary,
+		"actionLabel": overTitle,
+		"preview":     []map[string]any{{"label": overTitle, "value": overPreviewVal}},
+		"options":     []map[string]any{{"label": overTitle, "description": overPreviewVal}},
+		"payload":     map[string]any{"sourceDir": legacyRoot},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("migration.import_providers with discarded oversized fields: status=%d want 201 body=%s", code, string(raw))
+	}
+	var migCreated store.Approval
+	if err := json.Unmarshal(raw, &migCreated); err != nil {
+		t.Fatal(err)
+	}
+	if migCreated.Kind != store.ApprovalKindAction || migCreated.Title != "导入旧版 API 服务商" || migCreated.ActionLabel != "搬家导入服务商" {
+		t.Fatalf("migration.import_providers metadata not replaced cleanly: %+v", migCreated)
+	}
+
+	// 4. Decision cards (empty or decision.choice actionType) still enforce all field limits.
+	code, raw = postApproval(t, map[string]any{
+		"topicId":     tp.ID,
+		"fromAgentId": "mock-cat",
+		"kind":        "decision",
+		"actionType":  "decision.choice",
+		"title":       "正常拍板标题",
+		"options":     []map[string]any{{"label": "方案 A"}, {"label": "方案 B"}},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("valid decision.choice: status=%d want 201 body=%s", code, string(raw))
+	}
+
+	beforeCount, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "decision_oversized_title",
+			body: map[string]any{"topicId": tp.ID, "kind": "decision", "title": overTitle},
+		},
+		{
+			name: "decision_oversized_option",
+			body: map[string]any{"topicId": tp.ID, "kind": "decision", "title": "ok", "options": []map[string]any{{"label": overTitle}}},
+		},
+		{
+			name: "decision_oversized_preview",
+			body: map[string]any{"topicId": tp.ID, "kind": "decision", "title": "ok", "preview": []map[string]any{{"label": "k", "value": overPreviewVal}}},
+		},
+	} {
+		code, raw := postApproval(t, tc.body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d want 400 body=%s", tc.name, code, string(raw))
+		}
+	}
+	afterCount, err := st.ListApprovals(ctx, store.ApprovalFilter{TopicID: tp.ID, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterCount) != len(beforeCount) {
+		t.Fatalf("rejected decision cards must not persist: before=%d after=%d", len(beforeCount), len(afterCount))
+	}
 }

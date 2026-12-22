@@ -147,9 +147,9 @@ if p_mb.returncode == 0 and p_mb.stdout.strip():
     merge_base = p_mb.stdout.strip()
 
 files = set()
-files.update(git_nul_paths("diff", "--name-only", "-z", merge_base, "HEAD"))
-files.update(git_nul_paths("diff", "--name-only", "-z", "--cached"))
-files.update(git_nul_paths("diff", "--name-only", "-z"))
+files.update(git_nul_paths("diff", "--no-renames", "--name-only", "-z", merge_base, "HEAD"))
+files.update(git_nul_paths("diff", "--no-renames", "--name-only", "-z", "--cached"))
+files.update(git_nul_paths("diff", "--no-renames", "--name-only", "-z"))
 files.update(git_nul_paths("ls-files", "--others", "--exclude-standard", "-z"))
 
 all_go = False
@@ -169,12 +169,17 @@ for f in sorted(files):
         if os.path.isdir(".") and any(x.endswith(".go") for x in os.listdir(".")):
             go_pkgs.add(".")
         continue
-    if d.startswith(("cmd/", "internal/")) and os.path.isdir(d):
+    if d.startswith(("cmd/", "internal/", "scripts/")) and os.path.isdir(d):
         if any(x.endswith(".go") for x in os.listdir(d)):
             go_pkgs.add("./" + d)
 
 if all_go:
-    pkgs = ["./cmd/clowder", "./internal/..."]
+    merged = {"./cmd/clowder", "./internal/..."}
+    for pkg in go_pkgs:
+        if pkg == "./internal" or pkg.startswith("./internal/"):
+            continue
+        merged.add(pkg)
+    pkgs = sorted(merged)
 else:
     pkgs = sorted(go_pkgs)
 
@@ -242,6 +247,8 @@ case "${BUILD_MODE}" in
     ;;
 esac
 
+ARCHIVE_SPECS=(go.mod go.sum ':(top,glob)*.go' changelog.json cmd internal scripts web/public build/desktop/windows)
+
 if [ "${DRY_RUN}" -eq 1 ]; then
   printf '[dry-run] host=%s jump=%s run_build=%d go test %s\n' "${WIN_HOST:-<unset>}" "${WIN_JUMP:-<none>}" "${RUN_BUILD}" "${GO_TEST_ARGS[*]}"
   exit 0
@@ -279,7 +286,7 @@ if tar --help 2>&1 | grep -q -- '--no-xattrs'; then
   TAR_EXTRA+=(--no-xattrs)
 fi
 
-git ls-files -co --exclude-standard -z -- go.mod go.sum changelog_embed.go changelog.json cmd internal web/public build/desktop/windows \
+git ls-files -co --exclude-standard -z -- "${ARCHIVE_SPECS[@]}" \
   | python3 -c '
 import os, sys
 raw = sys.stdin.buffer.read().split(b"\0")
