@@ -9,6 +9,7 @@ import {
   STATUS_META,
   isAgentReady,
   type Agent,
+  type CatGroupView,
   type CompanionSnapshot,
   type DetectedHarness,
   type Project,
@@ -29,6 +30,13 @@ import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { WorktreePopover, type BrowsingWorktree, type RemoveWorktrees } from "../../ui/WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
 import { TopbarFriendDirectGroup } from "./ChatTopbarFriendDirect";
+import { GroupTopbarLeft, GroupTopbarRight } from "./ChatTopbarGroupHeader";
+
+export interface ChatGroupContext {
+  group: CatGroupView;
+  myDeviceId: string;
+  onOpenInvite: () => void;
+}
 
 interface ChatTopbarProps {
   topic: Topic;
@@ -75,6 +83,8 @@ interface ChatTopbarProps {
   friendTargets?: readonly FriendDirectTarget[];
   activeDirectTarget?: FriendDirectTarget | null;
   onToggleFriendTarget?: (target: FriendDirectTarget) => void;
+  groupCtx?: ChatGroupContext | null;
+  onMentionGroupCat?: (mentionText: string) => void;
 }
 
 type LocalizeFn = (zh: string, en: string) => string;
@@ -669,6 +679,8 @@ export function ChatTopbar({
   friendTargets,
   activeDirectTarget,
   onToggleFriendTarget,
+  groupCtx,
+  onMentionGroupCat,
 }: ChatTopbarProps) {
   const { isEn, L } = useI18n();
   const companionToggleLabel = sceneOpen
@@ -691,6 +703,14 @@ export function ChatTopbar({
             onOpenMemberSettings={onOpenMemberSettings}
             isEn={isEn}
             L={L}
+          />
+        ) : groupCtx ? (
+          <GroupTopbarLeft
+            group={groupCtx.group}
+            pinned={Boolean(topic.pinned)}
+            onRenameGroup={onRenameTopic}
+            onTogglePin={onTogglePin}
+            onOpenInspector={onToggleScene}
           />
         ) : (
           <NormalTopbarCrumb
@@ -724,6 +744,15 @@ export function ChatTopbar({
           >
             <PanelRight size={15} strokeWidth={1.7} />
           </button>
+        ) : groupCtx ? (
+          <GroupTopbarRight
+            group={groupCtx.group}
+            myDeviceId={groupCtx.myDeviceId}
+            sceneOpen={sceneOpen}
+            onMentionCat={(text) => onMentionGroupCat?.(text)}
+            onOpenInvite={groupCtx.onOpenInvite}
+            onToggleScene={onToggleScene}
+          />
         ) : (
           <NormalTopbarRight
             topic={topic}

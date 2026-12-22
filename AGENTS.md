@@ -69,3 +69,4 @@
 | `018` | 主猫日常与活记忆（`internal/companion`） | 零新表文件真源；锁定记忆硬拒 Agent 写回（`423`）；热交接 `SetDraining` 同步停表 |
 | `019` | 成员协作画像（`agents.profile_json`） | 零新表；常规 `PATCH /agents/{id}` 禁覆写 `profile_json`；锁定态硬拒写回（`423`） |
 | `020` | 猫猫好友跨机互联（`internal/friends`） | 零新表 + 独立内网薄口（禁暴露主口）+ 无状态中继盲转；删好友即清公钥；改 `internal/relay/` 发版必跑 `make deploy-relay` |
+| `021` | 无群主 E2EE 猫猫群（`internal/friends` + `internal/relay`） | 中继仅存对话与分块密文文件（工具轨迹禁上传），全退自动销毁；无限猫接力；改 `internal/relay/` 须同步 `make deploy-relay` |

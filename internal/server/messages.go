@@ -344,13 +344,14 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var attachments []store.Attachment
+	tp, tpErr := s.store.GetTopic(r.Context(), topicID)
 	if len(body.AttachmentIDs) > 0 {
-		if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				fail(http.StatusNotFound, err)
+		if tpErr != nil {
+			if errors.Is(tpErr, store.ErrNotFound) {
+				fail(http.StatusNotFound, tpErr)
 				return
 			}
-			fail(http.StatusInternalServerError, err)
+			fail(http.StatusInternalServerError, tpErr)
 			return
 		}
 		var aErr error
@@ -359,6 +360,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusBadRequest, aErr)
 			return
 		}
+	}
+	if tpErr == nil && store.IsGroupTopicExternalKey(tp.ExternalKey) {
+		s.handlePostGroupTopicMessage(w, r, tp, body.SenderName, body.Content, attachments)
+		return
 	}
 	res, err := s.engine.PostUserMessage(r.Context(), engine.PostInput{
 		TopicID:     topicID,

@@ -1,0 +1,184 @@
+import { PanelRight, Pin, UserPlus, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { groupCatToAgent, type CatGroupView } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
+import { isImeComposing } from "../../lib/ime";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
+import "./ChatTopbarGroupHeader.css";
+
+interface GroupTopbarLeftProps {
+  group: CatGroupView;
+  pinned: boolean;
+  onRenameGroup: (name: string) => void;
+  onTogglePin?: () => Promise<void>;
+  onOpenInspector: () => void;
+}
+
+export function GroupTopbarLeft({
+  group,
+  pinned,
+  onRenameGroup,
+  onTogglePin,
+  onOpenInspector,
+}: GroupTopbarLeftProps) {
+  const { L } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(group.name);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDraft(group.name);
+    setEditing(false);
+  }, [group.id, group.name]);
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing]);
+
+  const commit = () => {
+    const clean = draft.trim();
+    setEditing(false);
+    if (clean && clean !== group.name) onRenameGroup(clean);
+    else setDraft(group.name);
+  };
+
+  return (
+    <div className="crumb-wrap">
+      <button
+        type="button"
+        className="crumb-repo-btn"
+        onClick={onOpenInspector}
+        title={L("查看群成员与设置", "Group members & settings")}
+      >
+        <Users size={13.5} strokeWidth={1.8} />
+        <span className="crumb-repo-name">{L("猫猫群", "Cat Group")}</span>
+      </button>
+      <span className="crumb-sep">/</span>
+      {editing ? (
+        <input
+          ref={inputRef}
+          className="title-input is-editing"
+          value={draft}
+          maxLength={48}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              setDraft(group.name);
+              setEditing(false);
+            }
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          className="title-btn"
+          title={L("点击修改群名", "Click to rename group")}
+          onClick={() => setEditing(true)}
+        >
+          {group.name}
+        </button>
+      )}
+      {onTogglePin && (
+        <button
+          type="button"
+          className={`chat-pin-btn${pinned ? " is-pinned" : ""}`}
+          title={pinned ? L("取消置顶", "Unpin") : L("置顶此群", "Pin group")}
+          onClick={() => void onTogglePin()}
+        >
+          <Pin size={13.5} strokeWidth={1.8} fill={pinned ? "currentColor" : "none"} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface GroupTopbarRightProps {
+  group: CatGroupView;
+  myDeviceId: string;
+  sceneOpen: boolean;
+  onMentionCat: (mentionText: string) => void;
+  onOpenInvite: () => void;
+  onToggleScene: () => void;
+}
+
+export function GroupTopbarRight({
+  group,
+  myDeviceId,
+  sceneOpen,
+  onMentionCat,
+  onOpenInvite,
+  onToggleScene,
+}: GroupTopbarRightProps) {
+  const { L } = useI18n();
+  const working = group.working ?? [];
+  const allCats = group.members.flatMap((m) => {
+    const owner = m.displayName || m.deviceId.slice(0, 8);
+    const online = m.online || m.deviceId === myDeviceId;
+    return m.cats.map((c) => ({ cat: c, owner, online }));
+  });
+
+  return (
+    <>
+      {working.length > 0 ? (
+        <span className="grp-topbar-working">
+          <WorkingIndicator size={11} />
+          <span>
+            {working
+              .slice(0, 2)
+              .map((w) => `${w.ownerName} · ${w.catName}`)
+              .join(" / ")}{" "}
+            {L("干活中", "working")}
+          </span>
+        </span>
+      ) : (
+        allCats.length > 0 && (
+          <div
+            className="grp-topbar-stack"
+            title={L("悬停散开 · 点击任意猫头像直接 @", "Hover to expand · click any cat to @mention")}
+          >
+            {allCats.map(({ cat, owner, online }) => (
+              <button
+                key={`${owner}-${cat.id || cat.name}`}
+                type="button"
+                className={`grp-topbar-cat-btn${online ? "" : " is-offline"}`}
+                title={L(
+                  `点击 @${owner}/${cat.name}（${online ? "在线" : "离线"}）`,
+                  `Click to @${owner}/${cat.name} (${online ? "online" : "offline"})`,
+                )}
+                onClick={() => onMentionCat(`@${owner}/${cat.name} `)}
+              >
+                <AgentAvatar agent={groupCatToAgent(cat)} size={AVATAR_SIZE.control} />
+              </button>
+            ))}
+          </div>
+        )
+      )}
+      <span className="topbar-divider" />
+      <button
+        type="button"
+        className="icon-btn"
+        title={L("拉好友进群", "Invite friends")}
+        onClick={onOpenInvite}
+      >
+        <UserPlus size={15} strokeWidth={1.75} />
+      </button>
+      <button
+        type="button"
+        className={`icon-btn${sceneOpen ? " is-active" : ""}`}
+        title={sceneOpen ? L("收起群成员与设置", "Hide members") : L("展开群成员与设置", "Show members")}
+        onClick={onToggleScene}
+      >
+        <PanelRight size={15} strokeWidth={1.7} />
+      </button>
+    </>
+  );
+}

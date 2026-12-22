@@ -263,7 +263,54 @@ const (
 
 	// FriendTopicExternalKeyPrefix namespaces per-friend dedicated conversation topics.
 	FriendTopicExternalKeyPrefix = "clowder:friend:"
+	// GroupTopicExternalKeyPrefix namespaces per-group conversation topics.
+	GroupTopicExternalKeyPrefix = "clowder:group:"
 )
+
+// CatGroupWakePolicy governs who may directly @-wake local cats in a cat group.
+type CatGroupWakePolicy string
+
+const (
+	GroupWakeAll     CatGroupWakePolicy = "all"
+	GroupWakeFriends CatGroupWakePolicy = "friends"
+	GroupWakeConfirm CatGroupWakePolicy = "confirm"
+)
+
+// CatGroupCat describes one cat exposed by a member inside a cat group.
+type CatGroupCat struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Color   string `json:"color,omitempty"`
+	Avatar  string `json:"avatar,omitempty"`
+	Adapter string `json:"adapter,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// CatGroup represents local metadata and sync state for one ownerless E2EE cat group.
+type CatGroup struct {
+	ID            string             `json:"id"`
+	TopicID       string             `json:"topicId"`
+	HubURL        string             `json:"hubUrl"`
+	Name          string             `json:"name"`
+	RoomKeyB64    string             `json:"-"` // never exposed in public JSON
+	Epoch         int                `json:"epoch"`
+	LastSyncedSeq int64              `json:"lastSyncedSeq"`
+	MyCatIDs      []string           `json:"myCatIds"`
+	WakePolicy    CatGroupWakePolicy `json:"wakePolicy"`
+	CreatedAt     time.Time          `json:"createdAt"`
+	UpdatedAt     time.Time          `json:"updatedAt"`
+}
+
+// CatGroupMember represents one member device inside a cat group.
+type CatGroupMember struct {
+	GroupID     string        `json:"groupId"`
+	DeviceID    string        `json:"deviceId"`
+	SignPub     string        `json:"signPub,omitempty"`
+	DisplayName string        `json:"displayName"`
+	Cats        []CatGroupCat `json:"cats"`
+	Online      bool          `json:"online"`
+	JoinedAt    time.Time     `json:"joinedAt"`
+}
 
 type TopicRelationRole string
 
@@ -678,6 +725,25 @@ func FriendTopicExternalKey(deviceID string) string {
 // IsFriendTopicExternalKey reports whether externalKey belongs to a cat-friend dedicated topic.
 func IsFriendTopicExternalKey(externalKey string) bool {
 	return strings.HasPrefix(strings.TrimSpace(externalKey), FriendTopicExternalKeyPrefix)
+}
+
+// GroupTopicExternalKey returns the canonical external key for a cat group's conversation topic.
+func GroupTopicExternalKey(groupID string) string {
+	return GroupTopicExternalKeyPrefix + strings.TrimSpace(groupID)
+}
+
+// IsGroupTopicExternalKey reports whether externalKey belongs to a cat-group topic.
+func IsGroupTopicExternalKey(externalKey string) bool {
+	return strings.HasPrefix(strings.TrimSpace(externalKey), GroupTopicExternalKeyPrefix)
+}
+
+// GroupIDFromExternalKey extracts the group ID from a group topic's externalKey.
+func GroupIDFromExternalKey(externalKey string) string {
+	k := strings.TrimSpace(externalKey)
+	if !strings.HasPrefix(k, GroupTopicExternalKeyPrefix) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(k, GroupTopicExternalKeyPrefix))
 }
 
 // CanRecall reports whether the entry has not yet been materialized into the public

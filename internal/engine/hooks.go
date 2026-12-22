@@ -13,6 +13,7 @@ type promptHooks struct {
 	fallbackInstructions func(adapter string) string
 	companionPrompt      func(agentID, topicID string) string
 	friendsPrompt        func(loc i18n.Locale) string
+	groupPrompt          func(topicID string, loc i18n.Locale) string
 }
 
 // turnHooks groups optional runtime, account-binding, and turn-lifecycle observers
@@ -26,6 +27,8 @@ type turnHooks struct {
 	onTurnSuccess    func(agent store.Agent)
 	publicCompleted  func(string)
 	turnRecorder     func(TurnRecord)
+	groupTurnState   func(topicID string, agent store.Agent, working bool)
+	groupReply       func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message)
 }
 
 // SetBeforeRunHook registers an optional callback invoked right before launching an agent turn
@@ -84,6 +87,42 @@ func (e *Engine) SetFriendsPromptResolver(fn func(loc i18n.Locale) string) {
 	e.hooks.mu.Lock()
 	e.hooks.prompts.friendsPrompt = fn
 	e.hooks.mu.Unlock()
+}
+
+// SetGroupPromptResolver registers an optional callback returning L0 context for cat-group topics.
+func (e *Engine) SetGroupPromptResolver(fn func(topicID string, loc i18n.Locale) string) {
+	e.hooks.mu.Lock()
+	e.hooks.prompts.groupPrompt = fn
+	e.hooks.mu.Unlock()
+}
+
+// SetGroupTurnHooks registers lifecycle callbacks for cat-group turns (transient working status & final text sync).
+func (e *Engine) SetGroupTurnHooks(
+	onState func(topicID string, agent store.Agent, working bool),
+	onReply func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message),
+) {
+	e.hooks.mu.Lock()
+	e.hooks.turns.groupTurnState = onState
+	e.hooks.turns.groupReply = onReply
+	e.hooks.mu.Unlock()
+}
+
+func (e *Engine) notifyGroupTurnState(topicID string, agent store.Agent, working bool) {
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.groupTurnState
+	e.hooks.mu.RUnlock()
+	if fn != nil {
+		go fn(topicID, agent, working)
+	}
+}
+
+func (e *Engine) notifyGroupReply(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message) {
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.groupReply
+	e.hooks.mu.RUnlock()
+	if fn != nil {
+		go fn(ctx, topicID, agent, replyTo, msg)
+	}
 }
 
 // SetAuthFailureObserver registers an optional callback notified when a turn fails with ErrorKindAuth.

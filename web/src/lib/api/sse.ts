@@ -1,6 +1,7 @@
 import type { UpdateChannel, UpdateProgressEvent, UpdateStatus } from "../desktopBridge.ts";
 import { relayClient } from "../relayClient.ts";
 import type { FriendsSnapshot, RelayPairedClient, RelayStatusView } from "./friends.ts";
+import type { CatGroupSnapshot, GroupWorkingEvent } from "./groups.ts";
 import type {
   CLIUpdateSnapshot,
   CompanionSnapshot,
@@ -228,6 +229,8 @@ export interface GlobalSSEHandlers {
   onRelayStatusUpdated?: (st: RelayStatusView) => void;
   onRelayClientPaired?: (c: RelayPairedClient) => void;
   onFriendsUpdated?: (snap: FriendsSnapshot) => void;
+  onGroupsUpdated?: (snap: CatGroupSnapshot) => void;
+  onGroupWorking?: (ev: GroupWorkingEvent) => void;
   onServerHandover?: () => void;
   onResync?: () => void;
   onReconnect?: () => void;
@@ -281,6 +284,8 @@ const GLOBAL_SSE_DISPATCHERS: Record<string, (val: unknown) => void> = {
   relay_status_updated: (v) => dispatchGlobal((s, d) => s.onRelayStatusUpdated?.(d), v as RelayStatusView),
   relay_client_paired: (v) => dispatchGlobal((s, d) => s.onRelayClientPaired?.(d), v as RelayPairedClient),
   friends_updated: (v) => dispatchGlobal((s, d) => s.onFriendsUpdated?.(d), v as FriendsSnapshot),
+  groups_updated: (v) => dispatchGlobal((s, d) => s.onGroupsUpdated?.(d), v as CatGroupSnapshot),
+  group_working: (v) => dispatchGlobal((s, d) => s.onGroupWorking?.(d), v as GroupWorkingEvent),
 };
 
 function handleGlobalSSEEvent(eventName: string, rawData: string): void {
@@ -380,6 +385,8 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "relay_status_updated",
     "relay_client_paired",
     "friends_updated",
+    "groups_updated",
+    "group_working",
     "server_handover",
   ];
   for (const name of eventNames) {

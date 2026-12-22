@@ -34,6 +34,7 @@ const (
 	KindMessage       = "message"
 	KindPing          = "ping"
 	KindReply         = "reply"
+	KindGroupInvite   = "group_invite"
 )
 
 var (
@@ -252,6 +253,10 @@ func SealPacket(senderID *relay.IdentityKey, toDeviceID string, toSignPub []byte
 // OpenPacket verifies signature, recipient binding, timestamp freshness, and optional known peer key,
 // then decrypts and returns the authenticated plaintext payload.
 func OpenPacket(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte) (*OpenedPacket, error) {
+	return openPacketWithSkew(receiverID, raw, expectedPeerPub, maxPacketClockSkew)
+}
+
+func openPacketWithSkew(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte, maxSkew time.Duration) (*OpenedPacket, error) {
 	if receiverID == nil {
 		return nil, errors.New("missing receiver identity")
 	}
@@ -273,7 +278,7 @@ func OpenPacket(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byt
 	if skew < 0 {
 		skew = -skew
 	}
-	if time.Duration(skew)*time.Second > maxPacketClockSkew {
+	if time.Duration(skew)*time.Second > maxSkew {
 		return nil, ErrPacketExpired
 	}
 

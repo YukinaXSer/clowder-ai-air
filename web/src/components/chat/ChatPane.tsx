@@ -50,7 +50,7 @@ import {
   collectWorkingAgents,
 } from "./chatDerived";
 import { ChatTimelineView } from "./ChatTimelineView";
-import { ChatTopbar } from "./ChatTopbar";
+import { ChatTopbar, type ChatGroupContext } from "./ChatTopbar";
 import { useChatDragAndCopy } from "./useChatDragAndCopy";
 import { useChatTimelineScroll } from "./useChatTimelineScroll";
 import { Composer, type ComposerHandle } from "../Composer";
@@ -126,6 +126,7 @@ interface ChatPaneProps {
   onDetachTopic?: () => Promise<void>;
   companionSnapshot?: CompanionSnapshot | null;
   friendsSnapshot?: FriendsSnapshot | null;
+  groupCtx?: ChatGroupContext | null;
   onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
   onMigrationStarted?: (topic: Topic) => void;
   onOpenMemberSettings?: (tab?: "members" | "cli") => void;
@@ -444,6 +445,8 @@ function ChatPaneTopbarSlot({
         friendTargets={friendTargets}
         activeDirectTarget={activeDirectTarget}
         onToggleFriendTarget={friendTargets.length > 0 ? onToggleFriendTarget : undefined}
+        groupCtx={props.groupCtx}
+        onMentionGroupCat={(text) => dragCopy.handleQuoteFile(text)}
       />
       <ChatArchivedBanner
         topicId={topic.id}

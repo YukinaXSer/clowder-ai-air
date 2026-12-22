@@ -118,6 +118,7 @@ export type TopicStatus = "idle" | "working" | "needs_reply" | "error";
 
 export const COMPANION_TOPIC_EXTERNAL_KEY = "clowder:companion:daily";
 export const FRIEND_TOPIC_EXTERNAL_KEY_PREFIX = "clowder:friend:";
+export const GROUP_TOPIC_EXTERNAL_KEY_PREFIX = "clowder:group:";
 
 export interface Topic {
   groupName?: string;

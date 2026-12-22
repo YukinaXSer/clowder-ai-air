@@ -135,6 +135,14 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"DELETE /api/v1/friends/{id}":                             relayPolicyLocalOnly,
 	"POST /api/v1/friends/{id}/probe":                         relayPolicyLocalOnly,
 	"POST /api/v1/friends/{id}/topic":                         relayPolicyLocalOnly,
+	"GET /api/v1/groups":                                      relayPolicyLocalOnly,
+	"POST /api/v1/groups":                                     relayPolicyLocalOnly,
+	"PATCH /api/v1/groups/{id}":                               relayPolicyLocalOnly,
+	"POST /api/v1/groups/{id}/invite":                         relayPolicyLocalOnly,
+	"POST /api/v1/groups/{id}/leave":                          relayPolicyLocalOnly,
+	"POST /api/v1/groups/sync":                                relayPolicyLocalOnly,
+	"POST /api/v1/groups/{id}/messages":                       relayPolicyLocalOnly,
+	"GET /api/v1/groups/{id}/files/{fileId}":                  relayPolicyLocalOnly,
 
 	// --- Workbench Entities (Migration, Agents, Projects, Topics, Search) ---
 	"GET /api/v1/migration/legacy-detect":                    relayPolicyLocalOnly,

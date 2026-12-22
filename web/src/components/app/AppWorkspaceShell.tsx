@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useLayoutEffect, useRef } from "react";
+import React, { Suspense, lazy, useLayoutEffect, useRef, useState } from "react";
 import { DataView } from "../DataView";
 import { LibraryView } from "../LibraryView";
 import { NavRail } from "../NavRail";
@@ -16,6 +16,7 @@ const SchedulesView = lazy(() =>
   import("../SchedulesView").then((m) => ({ default: m.SchedulesView })),
 );
 import { AppModals } from "./AppModals";
+import { GroupCreateModal } from "../groups/GroupCreateModal";
 import { TopicWorkbenchPane } from "./TopicWorkbenchPane";
 import type { useAppModals } from "../../hooks/useAppModals";
 import type { useAppPreferences } from "../../hooks/useAppPreferences";
@@ -148,6 +149,7 @@ function AppSidebarSlot({
   windowState,
 }: SidebarSlotProps) {
   const handlers = buildSidebarHandlers({ nav, workspace, extras });
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const companionTopic = extras.companion?.config.topicId
     ? workspace.topics.find((t) => t.id === extras.companion?.config.topicId) ?? null
     : null;
@@ -174,6 +176,9 @@ function AppSidebarSlot({
         companion={extras.companion}
         companionTopic={companionTopic}
         onOpenCompanion={handlers.onOpenCompanion}
+        catGroups={extras.groupsSnapshot?.groups ?? []}
+        hasFriends={(extras.friendsSnapshot?.friends.length ?? 0) > 0}
+        onOpenCreateGroup={() => setCreateGroupOpen(true)}
         topicPendingCounts={windowState.topicPendingCounts}
         activeScheduleTopicIds={workspace.activeScheduleTopicIds}
         notificationsMuted={prefs.notificationPrefs.muted}
@@ -218,6 +223,19 @@ function AppSidebarSlot({
         onCommit={(finalWidth) => prefs.setSidebarWidthPref(writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, finalWidth))}
         onReset={() => prefs.setSidebarWidthPref(writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, SIDEBAR_WIDTH_SPEC.defaultWidth))}
       />
+      {createGroupOpen && (
+        <GroupCreateModal
+          mode="create"
+          friends={extras.friendsSnapshot?.friends ?? []}
+          agents={workspace.agents}
+          onClose={() => setCreateGroupOpen(false)}
+          onCreated={(created) => {
+            void extras.refreshGroups();
+            void workspace.refreshTopics();
+            if (created.topicId) nav.openTopicById(created.topicId);
+          }}
+        />
+      )}
     </>
   );
 }
