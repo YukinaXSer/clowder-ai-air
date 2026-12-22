@@ -30,6 +30,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.version != "" {
 		resp["version"] = s.version
 	}
+	policy := s.currentHostRelayPolicy()
+	if s.relay != nil {
+		policy = s.relay.Policy()
+	}
+	if policy.DisableRemoteDevices {
+		resp["remoteDevicesDisabled"] = true
+	}
+	if policy.DisablePublicRelay {
+		resp["publicRelayDisabled"] = true
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

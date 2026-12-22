@@ -75,10 +75,11 @@ type SnapshotView struct {
 	DetectedLAN    []string      `json:"detectedLanAddrs"`
 	LANListening   bool          `json:"lanListening"`
 	LANError       string        `json:"lanError,omitempty"`
-	RelayURL       string        `json:"relayUrl"`
-	RelayConnected bool          `json:"relayConnected"`
-	RelayError     string        `json:"relayError,omitempty"`
-	Friends        []FriendView  `json:"friends"`
+	RelayURL            string        `json:"relayUrl"`
+	RelayConnected      bool          `json:"relayConnected"`
+	RelayError          string        `json:"relayError,omitempty"`
+	PublicRelayDisabled bool          `json:"publicRelayDisabled,omitempty"`
+	Friends             []FriendView  `json:"friends"`
 }
 
 // SendRequest describes a local request to send a plain-text message to a friend's cat.
