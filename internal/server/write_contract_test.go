@@ -626,6 +626,47 @@ func TestDeleteAndUninstallNoFalseSuccessContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("active handoff accepts adapter-declared Pi off effort and delivers it to next agent", func(t *testing.T) {
+		env := newWriteContractEnv(t)
+		defer env.eng.Wait()
+		env.eng.SetAgentReadinessResolver(nil)
+		if _, err := env.st.CreateAgent(context.Background(), store.Agent{
+			ID: "agent-pi", Name: "pi-cat", DisplayName: "Pi Cat", Adapter: "pi", Available: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var handoffCode int
+		var handoffBody string
+		var receivedEffort string
+		stub := &runtime.MockRunner{
+			Handler: func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+				if req.AgentID == env.agent.ID {
+					rec := env.do(context.Background(), http.MethodPost, "/api/v1/topics/"+env.topic.ID+"/handoff",
+						`{"fromAgentId":"`+env.agent.ID+`","targets":["agent-pi"],"effort":"off"}`)
+					handoffCode = rec.Code
+					handoffBody = rec.Body.String()
+				} else if req.AgentID == "agent-pi" {
+					receivedEffort = req.ReasoningEffort
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+			},
+		}
+		env.srv.runners.Register("mock", stub)
+		env.srv.runners.Register("pi", stub)
+
+		rec := env.do(context.Background(), http.MethodPost, "/api/v1/topics/"+env.topic.ID+"/messages", `{"content":"@alpha hand off to pi"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("post message: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		env.eng.Wait()
+		if handoffCode != http.StatusOK {
+			t.Fatalf("active handoff Pi off effort: status=%d want 200 body=%s", handoffCode, handoffBody)
+		}
+		if receivedEffort != "off" {
+			t.Fatalf("Pi next agent received effort=%q, want %q", receivedEffort, "off")
+		}
+	})
+
 	t.Run("skill conflict resolve 500 redacts nested backup paths and sync problem errors", func(t *testing.T) {
 		env := newWriteContractEnv(t)
 		srcDir := filepath.Join(env.homeDir, "probe-skill")

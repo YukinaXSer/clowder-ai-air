@@ -559,7 +559,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		}
 	}
 
-	effort, err := normalizeHandoffEffort(in.Effort)
+	effort, err := e.validateHandoffEffort(in.Effort, targets, agents)
 	if err != nil {
 		return QueueHandoffResult{}, err
 	}
@@ -601,14 +601,90 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	}, nil
 }
 
-func normalizeHandoffEffort(raw string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	switch v {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
-		return v, nil
-	default:
-		return "", fmt.Errorf("invalid handoff effort %q (expected none, minimal, low, medium, high, xhigh, max, or ultra)", raw)
+func (e *Engine) supportedEffortLevelsForAgent(ag store.Agent) []string {
+	e.hooks.mu.RLock()
+	resolver := e.hooks.turns.effortLevels
+	e.hooks.mu.RUnlock()
+	if resolver != nil {
+		if levels := resolver(ag); len(levels) > 0 {
+			return levels
+		}
 	}
+	if spec, ok := runtime.FindSpec(ag.Adapter); ok && len(spec.DefaultEffortLevels) > 0 {
+		return spec.DefaultEffortLevels
+	}
+	return nil
+}
+
+func knownBuiltinEffortLevels() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, spec := range runtime.BuiltinSpecs() {
+		for _, lv := range spec.DefaultEffortLevels {
+			norm := strings.ToLower(strings.TrimSpace(lv))
+			if norm == "" || seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func matchAllowedEffort(effort string, allowed []string) (string, bool) {
+	for _, lv := range allowed {
+		if strings.EqualFold(strings.TrimSpace(lv), effort) {
+			return strings.TrimSpace(lv), true
+		}
+	}
+	return "", false
+}
+
+func (e *Engine) validateHandoffEffort(raw string, targetIDs []string, agents []store.Agent) (string, error) {
+	effort := strings.TrimSpace(raw)
+	if effort == "" {
+		return "", nil
+	}
+	byID := make(map[string]store.Agent, len(agents))
+	for _, ag := range agents {
+		byID[ag.ID] = ag
+	}
+	var canonical string
+	builtinUnion := knownBuiltinEffortLevels()
+	for _, tid := range targetIDs {
+		ag, ok := byID[tid]
+		if !ok {
+			continue
+		}
+		levels := e.supportedEffortLevelsForAgent(ag)
+		if len(levels) > 0 {
+			matched, ok := matchAllowedEffort(effort, levels)
+			if !ok {
+				return "", fmt.Errorf("invalid handoff effort %q for agent %q (allowed: %s)", raw, ag.ID, strings.Join(levels, ", "))
+			}
+			if canonical == "" {
+				canonical = matched
+			}
+			continue
+		}
+		if _, isBuiltin := runtime.FindSpec(ag.Adapter); isBuiltin {
+			return "", fmt.Errorf("agent %q (adapter %q) does not support effort overrides", ag.ID, ag.Adapter)
+		}
+		// Non-builtin adapters (e.g. mock test stubs or external plugins) validate against
+		// the union of effort levels declared across runtime.BuiltinSpecs().
+		matched, ok := matchAllowedEffort(effort, builtinUnion)
+		if !ok {
+			return "", fmt.Errorf("invalid handoff effort %q (allowed: %s)", raw, strings.Join(builtinUnion, ", "))
+		}
+		if canonical == "" {
+			canonical = matched
+		}
+	}
+	if canonical == "" {
+		canonical = strings.ToLower(effort)
+	}
+	return canonical, nil
 }
 
 // DismissNeedsReply clears an active `needs_reply` or `error` state back to `idle` (or `working` if busy).

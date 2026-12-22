@@ -269,8 +269,8 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 				return EventResult{}, fmt.Errorf("unknown or unavailable event target(s): %s", strings.Join(invalid, ", "))
 			}
 		} else if mode == store.EventModeWake && len(in.DefaultTargets) > 0 {
-			if _, invalid := resolveNamedTargetsStrict(in.DefaultTargets, agents, false); len(invalid) > 0 {
-				return EventResult{}, fmt.Errorf("unknown default target(s): %s", strings.Join(invalid, ", "))
+			if _, invalid := resolveNamedTargetsStrict(in.DefaultTargets, agents, true); len(invalid) > 0 {
+				return EventResult{}, fmt.Errorf("unknown or unavailable default target(s): %s", strings.Join(invalid, ", "))
 			}
 		}
 	}
@@ -349,6 +349,14 @@ func (e *Engine) persistIncomingEventMessage(
 		if mode == store.EventModeWake {
 			return store.Topic{}, store.Message{}, fmt.Errorf("话题 %q 已归档，无法通过外部事件唤醒，请先恢复话题", tp.ID)
 		}
+		tp.Archived = false
+		tp.ArchivedAt = nil
+		updated, uErr := e.store.UpdateTopic(ctx, tp)
+		if uErr != nil {
+			return store.Topic{}, store.Message{}, uErr
+		}
+		tp = updated
+		e.publishTopicUpdated(tp)
 	}
 
 	meta := &store.EventMeta{

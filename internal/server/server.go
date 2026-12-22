@@ -303,6 +303,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	s.updateState.cliLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
+		eng.SetEffortLevelsResolver(s.supportedAgentEffortLevels)
 		eng.SetAgentReadinessResolver(s.EvaluateAgentsReadiness)
 		eng.SetAuthFailureObserver(s.ReportAgentAuthFailure)
 		eng.SetTurnSuccessObserver(s.ClearAgentAuthFailure)

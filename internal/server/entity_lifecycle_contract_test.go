@@ -607,6 +607,119 @@ func TestEntityLifecycleDeleteScheduleClearsTopicScheduleID(t *testing.T) {
 	}
 }
 
+func TestEntityLifecycleArchiveUnreadNotifyAndDisabledDefaultTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("manual unread clears on archive and stays cleared after restore", func(t *testing.T) {
+		t.Parallel()
+		fix := newFullLifecycleFixture(t, "")
+		defer fix.eng.Wait()
+		topicURL := "/api/v1/topics/" + fix.topic.ID
+
+		recUnread := fix.do(http.MethodPost, topicURL+"/unread", "")
+		if recUnread.Code != http.StatusOK {
+			t.Fatalf("mark unread: status=%d body=%s", recUnread.Code, recUnread.Body.String())
+		}
+		beforeArchive, err := fix.st.GetTopic(ctx, fix.topic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if beforeArchive.UnreadCount != 1 {
+			t.Fatalf("expected unreadCount=1 before archive, got %d", beforeArchive.UnreadCount)
+		}
+
+		recArchive := fix.do(http.MethodPatch, topicURL, `{"archived":true}`)
+		if recArchive.Code != http.StatusOK {
+			t.Fatalf("archive topic: status=%d body=%s", recArchive.Code, recArchive.Body.String())
+		}
+		archivedTopic, err := fix.st.GetTopic(ctx, fix.topic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if archivedTopic.UnreadCount != 0 {
+			t.Fatalf("expected unreadCount=0 when archived, got %d", archivedTopic.UnreadCount)
+		}
+
+		recRestore := fix.do(http.MethodPatch, topicURL, `{"archived":false}`)
+		if recRestore.Code != http.StatusOK {
+			t.Fatalf("restore topic: status=%d body=%s", recRestore.Code, recRestore.Body.String())
+		}
+		restoredTopic, err := fix.st.GetTopic(ctx, fix.topic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restoredTopic.UnreadCount != 0 {
+			t.Fatalf("expected unreadCount=0 after restore, got %d", restoredTopic.UnreadCount)
+		}
+	})
+
+	t.Run("notify event on archived topic unarchives and surfaces in inbox attentionTopics", func(t *testing.T) {
+		t.Parallel()
+		fix := newFullLifecycleFixture(t, "")
+		defer fix.eng.Wait()
+
+		if rec := fix.do(http.MethodPatch, "/api/v1/topics/"+fix.topic.ID, `{"archived":true}`); rec.Code != http.StatusOK {
+			t.Fatalf("archive topic: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		recEv := fix.do(http.MethodPost, "/api/v1/local/events", `{"title":"urgent","mode":"notify","topicId":"`+fix.topic.ID+`"}`)
+		if recEv.Code != http.StatusAccepted {
+			t.Fatalf("notify event on archived topic: status=%d want 202 body=%s", recEv.Code, recEv.Body.String())
+		}
+		tp, err := fix.st.GetTopic(ctx, fix.topic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp.Archived || tp.Status != store.TopicNeedsReply {
+			t.Fatalf("expected unarchived needs_reply topic after notify, got archived=%v status=%q", tp.Archived, tp.Status)
+		}
+		recInbox := fix.do(http.MethodGet, "/api/v1/inbox", "")
+		if recInbox.Code != http.StatusOK {
+			t.Fatalf("GET inbox: status=%d body=%s", recInbox.Code, recInbox.Body.String())
+		}
+		var inbox struct {
+			Attention []store.Topic `json:"attentionTopics"`
+		}
+		if err := json.Unmarshal(recInbox.Body.Bytes(), &inbox); err != nil {
+			t.Fatal(err)
+		}
+		if len(inbox.Attention) != 1 || inbox.Attention[0].ID != fix.topic.ID {
+			t.Fatalf("expected archived->notify topic in inbox attentionTopics, got %+v", inbox.Attention)
+		}
+	})
+
+	t.Run("disabled default target rejects wake event with 400 instead of falling back to another agent", func(t *testing.T) {
+		t.Parallel()
+		fix := newFullLifecycleFixture(t, "")
+		defer fix.eng.Wait()
+
+		if rec := fix.do(http.MethodPatch, "/api/v1/ingress/sources/"+fix.ingress.ID, `{"defaultTargets":["agent-backup"]}`); rec.Code != http.StatusOK {
+			t.Fatalf("patch ingress defaultTargets: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		ag := fix.backupAgent
+		ag.Available = false
+		if _, err := fix.st.UpdateAgent(ctx, ag); err != nil {
+			t.Fatal(err)
+		}
+		beforeMsgs, err := fix.st.ListMessages(ctx, fix.topic.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recEv := fix.do(http.MethodPost, "/api/v1/local/events", `{"source":"lifecycle-hook","title":"test default","mode":"wake"}`)
+		fix.eng.Wait()
+		afterMsgs, err := fix.st.ListMessages(ctx, fix.topic.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recEv.Code != http.StatusBadRequest {
+			t.Fatalf("disabled default target wake: status=%d want 400 body=%s", recEv.Code, recEv.Body.String())
+		}
+		if len(afterMsgs) != len(beforeMsgs) {
+			t.Fatalf("disabled default target wake unexpectedly wrote messages: before=%d after=%d", len(beforeMsgs), len(afterMsgs))
+		}
+	})
+}
+
 func TestEntityLifecyclePauseAndDeleteScheduleCancelsInflightCheck(t *testing.T) {
 	t.Parallel()
 

@@ -312,10 +312,11 @@ func (s *Store) ArchiveTopicTx(ctx context.Context, topicID string, archivedAt t
 		    queue_paused = 0,
 		    queue_pause_reason = '',
 		    queue_revision = queue_revision + 1,
-		    last_read_seq = MAX(last_read_seq, COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ?), 0)),
+		    last_read_seq = COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0),
+		    manual_unread = 0,
 		    updated_at = ?
 		WHERE id = ?`,
-		ts, string(TopicIdle), topicID, ts, topicID,
+		ts, string(TopicIdle), topicID, string(StatusStreaming), ts, topicID,
 	)
 	if err != nil {
 		return Topic{}, nil, err

@@ -21,6 +21,7 @@ type turnHooks struct {
 	beforeRun        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	onQuotaExhausted func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
 	defaultEffort    func(ctx context.Context, adapter, model string) string
+	effortLevels     func(agent store.Agent) []string
 	agentReadiness   func(ctx context.Context, agents []store.Agent) []store.Agent
 	onAuthFailure    func(agent store.Agent, reason string)
 	onTurnSuccess    func(agent store.Agent)
@@ -50,6 +51,14 @@ func (e *Engine) SetOnQuotaExhaustedHook(fn func(ctx context.Context, agent stor
 func (e *Engine) SetDefaultEffortLookup(fn func(ctx context.Context, adapter, model string) string) {
 	e.hooks.mu.Lock()
 	e.hooks.turns.defaultEffort = fn
+	e.hooks.mu.Unlock()
+}
+
+// SetEffortLevelsResolver registers an optional callback that resolves the
+// supported reasoning effort levels for an agent (matching server/topic_validation.go).
+func (e *Engine) SetEffortLevelsResolver(fn func(agent store.Agent) []string) {
+	e.hooks.mu.Lock()
+	e.hooks.turns.effortLevels = fn
 	e.hooks.mu.Unlock()
 }
 
