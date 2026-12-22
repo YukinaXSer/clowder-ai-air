@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -130,22 +132,54 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isWindowsDriveAbsPath(p string) bool {
+	return len(p) >= 3 && isWindowsDrivePath(p) && (p[2] == '/' || p[2] == '\\')
+}
+
 func parseRelativeFSSegments(raw string) ([]string, error) {
-	trimmed := strings.Trim(strings.TrimSpace(raw), "/\\")
-	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+	return parseRelativeFSSegmentsForOS(raw, goruntime.GOOS)
+}
+
+func parseRelativeFSSegmentsForOS(raw, goos string) ([]string, error) {
+	if strings.ContainsRune(raw, 0) || strings.TrimSpace(raw) == "" {
 		return nil, errors.New("invalid file or folder name")
 	}
-	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") ||
-		isWindowsDrivePath(trimmed) || filepath.VolumeName(trimmed) != "" {
-		return nil, errors.New("name must be relative")
+
+	isWin := goos == "windows"
+	var candidate string
+	if isWin {
+		// On Windows, do not TrimSpace the whole input: trailing spaces/dots on any
+		// segment must be rejected rather than silently stripped so API responses
+		// never diverge from the on-disk Win32 name.
+		if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") ||
+			isWindowsDriveAbsPath(raw) {
+			return nil, errors.New("name must be relative")
+		}
+		candidate = strings.TrimRight(raw, "/\\")
+	} else {
+		trimmedSpace := strings.TrimSpace(raw)
+		if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") ||
+			strings.HasPrefix(trimmedSpace, "/") || strings.HasPrefix(trimmedSpace, "\\") {
+			return nil, errors.New("name must be relative")
+		}
+		candidate = strings.Trim(trimmedSpace, "/\\")
 	}
-	segments := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' })
+
+	if candidate == "" {
+		return nil, errors.New("invalid file or folder name")
+	}
+	segments := strings.FieldsFunc(candidate, func(r rune) bool { return r == '/' || r == '\\' })
 	if len(segments) == 0 {
 		return nil, errors.New("invalid file or folder name")
 	}
 	for _, seg := range segments {
 		if seg == "" || seg == "." || seg == ".." {
 			return nil, errors.New("name cannot contain . or ..")
+		}
+		if isWin {
+			if err := validateWindowsFSSegment(seg); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return segments, nil
@@ -200,7 +234,8 @@ func resolveCreateTargetWithinRoot(resolvedParent, rootEval string, segments []s
 			if errors.Is(lerr, os.ErrPermission) {
 				return "", nil, http.StatusForbidden, errors.New("target path escapes workspace root")
 			}
-			return "", nil, http.StatusBadRequest, lerr
+			status, safeErr := classifyFSCreateError(lerr, false)
+			return "", nil, status, safeErr
 		}
 
 		evalNext, eErr := procutil.EvalPath(next)
@@ -219,24 +254,36 @@ func resolveCreateTargetWithinRoot(resolvedParent, rootEval string, segments []s
 	return "", nil, http.StatusConflict, errors.New("file or folder already exists")
 }
 
-func classifyRootCreateErr(err error) int {
+func classifyFSCreateError(err error, isDir bool) (int, error) {
+	if err == nil {
+		return 0, nil
+	}
 	if errors.Is(err, os.ErrExist) {
-		return http.StatusConflict
+		if isDir {
+			return http.StatusConflict, errors.New("file or folder already exists")
+		}
+		return http.StatusConflict, errors.New("file already exists")
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return http.StatusForbidden
+		return http.StatusForbidden, errors.New("permission denied")
 	}
-	if errors.Is(err, os.ErrInvalid) {
-		return http.StatusBadRequest
+	if isOSInvalidFileNameErr(err) {
+		return http.StatusBadRequest, errors.New("invalid file or folder name")
+	}
+	if errors.Is(err, syscall.ENOTDIR) {
+		return http.StatusBadRequest, errors.New("parent path is not a directory")
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "escapes from parent") {
-		return http.StatusForbidden
+		return http.StatusForbidden, errors.New("target path escapes workspace root")
 	}
 	if strings.Contains(msg, "invalid") {
-		return http.StatusBadRequest
+		return http.StatusBadRequest, errors.New("invalid file or folder name")
 	}
-	return http.StatusInternalServerError
+	if isDir {
+		return http.StatusInternalServerError, errors.New("failed to create folder")
+	}
+	return http.StatusInternalServerError, errors.New("failed to create file")
 }
 
 // createFSEntryInRoot creates relSegments beneath baseDir using a handle-pinned
@@ -245,7 +292,8 @@ func classifyRootCreateErr(err error) int {
 func createFSEntryInRoot(baseDir, rootEval string, relSegments []string, isDir bool) (string, int, error) {
 	root, err := os.OpenRoot(baseDir)
 	if err != nil {
-		return "", http.StatusInternalServerError, err
+		status, safeErr := classifyFSCreateError(err, isDir)
+		return "", status, safeErr
 	}
 	defer root.Close()
 
@@ -256,21 +304,21 @@ func createFSEntryInRoot(baseDir, rootEval string, relSegments []string, isDir b
 
 	if isDir {
 		if err := root.MkdirAll(relTarget, 0o755); err != nil {
-			return "", classifyRootCreateErr(err), err
+			status, safeErr := classifyFSCreateError(err, true)
+			return "", status, safeErr
 		}
 	} else {
 		if len(relSegments) > 1 {
 			parentRel := filepath.Join(relSegments[:len(relSegments)-1]...)
 			if err := root.MkdirAll(parentRel, 0o755); err != nil {
-				return "", classifyRootCreateErr(err), err
+				status, safeErr := classifyFSCreateError(err, false)
+				return "", status, safeErr
 			}
 		}
 		f, err := root.OpenFile(relTarget, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
-			if errors.Is(err, os.ErrExist) {
-				return "", http.StatusConflict, errors.New("file already exists")
-			}
-			return "", classifyRootCreateErr(err), err
+			status, safeErr := classifyFSCreateError(err, false)
+			return "", status, safeErr
 		}
 		_ = f.Close()
 	}
