@@ -156,12 +156,8 @@ func resolveIdempotencyKey(r *http.Request, p ingestPayload) string {
 func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 	sourceID := strings.ToLower(strings.TrimSpace(r.PathValue("sourceId")))
 	src, err := s.store.GetIngressSource(r.Context(), sourceID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, fmt.Errorf("ingress source %q not found", sourceID))
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, fmt.Sprintf("ingress source %q not found", sourceID))
 		return
 	}
 	if !src.Enabled {
@@ -237,11 +233,7 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 		DefaultTargets:   src.DefaultTargets,
 	})
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, store.ErrNotFound) {
-			status = http.StatusNotFound
-		}
-		writeErr(w, status, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -320,11 +312,7 @@ func (s *Server) handleLocalEvent(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.engine.IngestEvent(r.Context(), in)
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, store.ErrNotFound) {
-			status = http.StatusNotFound
-		}
-		writeErr(w, status, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	if matchedSourceID != "" {
@@ -404,12 +392,8 @@ func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	existing, err := s.store.GetIngressSource(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -467,12 +451,8 @@ func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleRotateIngressSourceToken(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	existing, err := s.store.GetIngressSource(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	token, prefix, hash, err := generateIngressToken()
@@ -495,11 +475,8 @@ func (s *Server) handleRotateIngressSourceToken(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleDeleteIngressSource(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
-	if err := s.store.DeleteIngressSource(r.Context(), id); errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+	if err := s.store.DeleteIngressSource(r.Context(), id); err != nil {
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.ingestLimiter.Delete(id)

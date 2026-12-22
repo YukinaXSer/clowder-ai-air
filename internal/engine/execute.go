@@ -459,9 +459,9 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 
 func (tr *turnRunner) applyBeforeRunHook() {
 	e := tr.e
-	e.mu.Lock()
-	beforeHook := e.turns.beforeRun
-	e.mu.Unlock()
+	e.hooks.mu.RLock()
+	beforeHook := e.hooks.turns.beforeRun
+	e.hooks.mu.RUnlock()
 	if beforeHook == nil {
 		return
 	}

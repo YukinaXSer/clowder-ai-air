@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -28,11 +27,7 @@ func (s *Server) handleOpenWork(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	work, err := s.store.GetWork(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	var req struct {

@@ -206,7 +206,7 @@ func (s *Server) storageAction(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		fn := s.revealFileFn
+		fn := s.osHooks.revealFile
 		if fn == nil {
 			fn = opener.RevealPath
 		}

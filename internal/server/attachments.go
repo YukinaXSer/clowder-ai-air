@@ -306,11 +306,7 @@ func (s *Server) handleGetTopicAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	dir, err := s.engine.TopicAttachmentsDir(topicID)
@@ -627,11 +623,7 @@ func (s *Server) handleSearchTopicFiles(w http.ResponseWriter, r *http.Request) 
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 

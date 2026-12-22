@@ -31,7 +31,7 @@ func TestAutoGroupEffort(t *testing.T) {
 	}{
 		{nil, "minimal"}, {[]string{"high"}, ""}, {[]string{"off", "medium"}, "off"}, {[]string{"none"}, "none"},
 	} {
-		s.harnessesCache = []runtime.DetectedHarness{{ID: a.Adapter, DefaultEffortLevels: []string{"minimal"}, ModelOptions: []runtime.ModelOption{{ID: a.Model, EffortLevels: tc.levels}}}}
+		s.harnessState.cache = []runtime.DetectedHarness{{ID: a.Adapter, DefaultEffortLevels: []string{"minimal"}, ModelOptions: []runtime.ModelOption{{ID: a.Model, EffortLevels: tc.levels}}}}
 		got, err := s.autoGroupEffort(context.Background(), a)
 		if got != tc.want || errors.Is(err, errAutoEffort) != (tc.want == "") {
 			t.Fatalf("%v: %q %v", tc, got, err)
@@ -40,9 +40,9 @@ func TestAutoGroupEffort(t *testing.T) {
 }
 
 func TestAutoGroupColdProbe(t *testing.T) {
-	s := &Server{detectHarnessesFn: func(context.Context) []runtime.DetectedHarness {
+	s := &Server{harnessState: serverHarnessState{detectFn: func(context.Context) []runtime.DetectedHarness {
 		return []runtime.DetectedHarness{{ID: "deepseek", ModelOptions: []runtime.ModelOption{{ID: "probe", EffortLevels: []string{"low", "high"}}}}}
-	}}
+	}}}
 	got, err := s.autoGroupEffort(context.Background(), store.Agent{Adapter: "deepseek", Model: "probe", ReasoningEffort: "high"})
 	if got != "low" || err != nil {
 		t.Fatal(got, err)
@@ -65,9 +65,9 @@ func TestAutoGroupModel(t *testing.T) {
 	reg.Register("mock", mock)
 	s := New(st, engine.New(st, reg), reg)
 	defer s.Close()
-	s.harnessesMu.Lock()
-	s.harnessesCache = []runtime.DetectedHarness{{ID: "mock", DefaultEffortLevels: []string{"low", "high"}}}
-	s.harnessesMu.Unlock()
+	s.harnessState.mu.Lock()
+	s.harnessState.cache = []runtime.DetectedHarness{{ID: "mock", DefaultEffortLevels: []string{"low", "high"}}}
+	s.harnessState.mu.Unlock()
 	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if req.ReasoningEffort != "low" {
 			t.Errorf("effort %q", req.ReasoningEffort)

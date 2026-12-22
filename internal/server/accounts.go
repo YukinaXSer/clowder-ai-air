@@ -29,9 +29,9 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		if s.store != nil {
 			_ = s.store.ClearUnboundAdapterSessions(context.Background(), adapter)
 		}
-		s.harnessesMu.Lock()
-		s.harnessesCache = nil
-		s.harnessesMu.Unlock()
+		s.harnessState.mu.Lock()
+		s.harnessState.cache = nil
+		s.harnessState.mu.Unlock()
 		if s.quotas != nil {
 			s.quotas.InvalidateProvider(adapter)
 			s.quotas.TriggerBackgroundRefresh(adapter, true)
@@ -261,7 +261,7 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var dir string
-	snap, err := s.loginMgr.StartWithOptions(adp, body.Method, runtime.LoginStartOptions{
+	snap, err := s.harnessState.loginMgr.StartWithOptions(adp, body.Method, runtime.LoginStartOptions{
 		Prepare: func() (map[string]string, []string, error) {
 			d, extra, strip, err := mgr.PrepareIsolatedLoginDir(adp)
 			dir = d

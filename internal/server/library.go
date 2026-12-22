@@ -19,7 +19,7 @@ func writeLibError(w http.ResponseWriter, status int, msg string) {
 func (s *Server) SetLibraryManager(mgr *library.Manager) {
 	if mgr != nil {
 		s.closeMCPRouter()
-		s.library = mgr
+		s.libraryState.mgr = mgr
 		s.wireLibraryLocale(mgr)
 		mgr.SetClowderBin(s.browserBinPath())
 		if s.engine != nil {
@@ -34,12 +34,12 @@ func (s *Server) SetLibraryManager(mgr *library.Manager) {
 }
 
 func (s *Server) libMgr() *library.Manager {
-	if s.library == nil {
-		s.library = library.NewManager(library.DefaultDirForDB(""))
-		s.wireLibraryLocale(s.library)
-		s.library.SetClowderBin(s.browserBinPath())
+	if s.libraryState.mgr == nil {
+		s.libraryState.mgr = library.NewManager(library.DefaultDirForDB(""))
+		s.wireLibraryLocale(s.libraryState.mgr)
+		s.libraryState.mgr.SetClowderBin(s.browserBinPath())
 	}
-	return s.library
+	return s.libraryState.mgr
 }
 
 // wireLibraryLocale makes fresh/restored built-in templates follow the instance locale.
@@ -53,19 +53,19 @@ func (s *Server) wireLibraryLocale(mgr *library.Manager) {
 }
 
 func (s *Server) routerSvc() *mcprouter.Service {
-	s.mcpRouterMu.Lock()
-	defer s.mcpRouterMu.Unlock()
-	if s.mcpRouter == nil {
-		s.mcpRouter = mcprouter.NewService(s.libMgr())
+	s.libraryState.mcpRouterMu.Lock()
+	defer s.libraryState.mcpRouterMu.Unlock()
+	if s.libraryState.mcpRouter == nil {
+		s.libraryState.mcpRouter = mcprouter.NewService(s.libMgr())
 	}
-	return s.mcpRouter
+	return s.libraryState.mcpRouter
 }
 
 func (s *Server) closeMCPRouter() {
-	s.mcpRouterMu.Lock()
-	r := s.mcpRouter
-	s.mcpRouter = nil
-	s.mcpRouterMu.Unlock()
+	s.libraryState.mcpRouterMu.Lock()
+	r := s.libraryState.mcpRouter
+	s.libraryState.mcpRouter = nil
+	s.libraryState.mcpRouterMu.Unlock()
 	if r != nil {
 		r.Close()
 	}
@@ -664,10 +664,10 @@ func (s *Server) writeLibraryMutationResponse(w http.ResponseWriter, res library
 }
 
 func (s *Server) syncNewLibraryTargets() {
-	if s.library == nil {
+	if s.libraryState.mgr == nil {
 		return
 	}
-	ids, res, err := s.library.SyncIfMissingForAllAgents()
+	ids, res, err := s.libraryState.mgr.SyncIfMissingForAllAgents()
 	if s.engine == nil || (len(ids) == 0 && err == nil) {
 		return
 	}

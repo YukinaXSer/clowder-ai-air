@@ -118,13 +118,13 @@ func TestDefaultWorkDownloadsDirCreatesMissingDownloadsOnWindows(t *testing.T) {
 		if !procutil.SamePath(resolvedDir, wantDownloads) {
 			t.Fatalf("defaultWorkDownloadsDir() = %q, want %q", resolvedDir, wantDownloads)
 		}
-		env.srv.workDownloadsFn = defaultWorkDownloadsDir
+		env.srv.osHooks.workDownloads = defaultWorkDownloadsDir
 	} else {
 		// Some Windows machines redirect FOLDERID_Downloads to a fixed path that does
 		// not expand %USERPROFILE%. Exercise the fallback resolver against isolatedHome
 		// so the test never mutates the host's real redirected Downloads folder.
 		t.Logf("host FOLDERID_Downloads (%q) is redirected outside %%USERPROFILE%% (%q); exercising fallback path", resolvedDir, isolatedHome)
-		env.srv.workDownloadsFn = func() (string, error) {
+		env.srv.osHooks.workDownloads = func() (string, error) {
 			return resolveWindowsWorkDownloadsDir(
 				func() (string, error) { return "", windows.ERROR_FILE_NOT_FOUND },
 				userHomeDownloadsDir,
@@ -165,7 +165,7 @@ func TestDefaultWorkDownloadsDirCreatesMissingDownloadsOnWindows(t *testing.T) {
 
 	// Subsequent reveal succeeds and points at the saved file.
 	var revealed string
-	env.srv.revealFileFn = func(path string) error {
+	env.srv.osHooks.revealFile = func(path string) error {
 		revealed = path
 		return nil
 	}

@@ -92,54 +92,98 @@ type TurnAccountBinding struct {
 	Cleanup      func()
 }
 
+type engineCLIEnv struct {
+	mu       sync.RWMutex
+	apiURL   string
+	binPath  string
+	dataPath string
+}
+
+type engineApprovalRegistry struct {
+	mu       sync.RWMutex
+	handlers map[string]ApprovalActionHandler
+}
+
+type engineHooks struct {
+	mu           sync.RWMutex
+	prompts      promptHooks
+	turns        turnHooks
+	topicUpdated []func(store.Topic)
+}
+
+type engineSpawnQuota struct {
+	mu   sync.Mutex
+	used map[string]int
+}
+
+type engineStreamStore struct {
+	mu   sync.RWMutex
+	bufs map[string]*streamBuffer
+}
+
+type engineTopicDrainLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// engineHandoverState groups drain, shutdown, and predecessor-bridge state guarded by Engine.mu.
+type engineHandoverState struct {
+	upstreams      []*upstreamBridge
+	nextUpstreamID int
+	seenDelegates  map[string]struct{}
+	draining       bool
+	shuttingDown   bool
+	resetPending   bool
+	shutdownCh     chan struct{}
+	onSlotDrained  func(topicID, agentID, msgID string)
+	onDelegate     func(topicID, speakerID, replyMsgID string)
+}
+
+// enginePlannedRestartState groups planned-restart state guarded by Engine.mu.
+type enginePlannedRestartState struct {
+	active  bool
+	reason  string
+	stagger time.Duration
+}
+
+// engineEndlessState groups endless-mode tuning and cooldown timers guarded by Engine.mu
+// (shares atomic invariants with Engine.slots and Engine.handover.shuttingDown).
+type engineEndlessState struct {
+	tuning      endlessTuning
+	timers      map[string]endlessTimerEntry
+	cancelEpoch map[string]uint64
+	timerSeq    uint64
+}
+
+// engineSlotCoord groups per-topic stop-epoch and parallel-finalization counters guarded by Engine.mu.
+type engineSlotCoord struct {
+	pendingParallelFinals map[string]int
+	topicStopEpoch        map[string]uint64
+}
+
 type Engine struct {
 	fastNotices sync.Map // [agent ID, CLI session ID]
 	store       *store.Store
 	runners     *runtime.Registry
 	broker      *Broker
 
-	cliMu      sync.RWMutex
-	cliAPIURL  string
-	cliBinPath string
-	dataPath   string
+	cliEnv     engineCLIEnv
+	approvals  engineApprovalRegistry
+	hooks      engineHooks
+	spawnQuota engineSpawnQuota
+	streams    engineStreamStore
+	topicDrain engineTopicDrainLocks
 
-	mu                    sync.Mutex
-	slots                 map[slotKey]*agentSlot
-	remoteSlots           map[slotKey][]*remoteSlot
-	approvalHandlersMu    sync.RWMutex
-	approvalHandlers      map[string]ApprovalActionHandler
-	spawnUsed             map[string]int
-	upstreams             []*upstreamBridge
-	nextUpstreamID        int
-	seenDelegates         map[string]struct{}
-	draining              bool
-	shuttingDown          bool
-	resetPending          bool
-	shutdownCh            chan struct{}
-	plannedRestartActive  bool
-	plannedRestartReason  string
-	plannedRestartStagger time.Duration
-	topicHooksMu          sync.RWMutex
-	topicHooks            []func(store.Topic)
-	onSlotDrained         func(topicID, agentID, msgID string)
-	onDelegate            func(topicID, speakerID, replyMsgID string)
-	transientRetryDelays  []time.Duration
-	endless               endlessTuning
-	endlessTimers         map[string]endlessTimerEntry
-	endlessCancelEpoch    map[string]uint64
-	endlessTimerSeq       uint64
-	pendingParallelFinals map[string]int
-	topicStopEpoch        map[string]uint64
-	prompts               promptHooks
-	turns                 turnHooks
-	wg                    sync.WaitGroup
+	mu                   sync.Mutex
+	slots                map[slotKey]*agentSlot
+	remoteSlots          map[slotKey][]*remoteSlot
+	handover             engineHandoverState
+	plannedRestart       enginePlannedRestartState
+	endless              engineEndlessState
+	slotCoord            engineSlotCoord
+	transientRetryDelays []time.Duration
 
-	streamMu sync.RWMutex
-	streams  map[string]*streamBuffer
-
-	topicDrainMu    sync.Mutex
-	topicDrainLocks map[string]*sync.Mutex
-
+	wg            sync.WaitGroup
 	autoArchiveMu sync.Mutex
 }
 
@@ -198,9 +242,9 @@ func (e *Engine) listResolvedAgents(ctx context.Context) ([]store.Agent, error) 
 	if err != nil {
 		return nil, err
 	}
-	e.mu.Lock()
-	fn := e.turns.agentReadiness
-	e.mu.Unlock()
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.agentReadiness
+	e.hooks.mu.RUnlock()
 	if fn != nil {
 		return fn(ctx, agents), nil
 	}
@@ -212,9 +256,9 @@ func (e *Engine) getResolvedAgent(ctx context.Context, id string) (store.Agent, 
 	if err != nil {
 		return store.Agent{}, err
 	}
-	e.mu.Lock()
-	fn := e.turns.agentReadiness
-	e.mu.Unlock()
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.agentReadiness
+	e.hooks.mu.RUnlock()
 	if fn != nil {
 		if evaluated := fn(ctx, []store.Agent{ag}); len(evaluated) == 1 {
 			return evaluated[0], nil
@@ -233,9 +277,9 @@ func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent st
 	if global := strings.TrimSpace(agent.ReasoningEffort); global != "" {
 		return global, global, global, "agent"
 	}
-	e.mu.Lock()
-	lookup := e.turns.defaultEffort
-	e.mu.Unlock()
+	e.hooks.mu.RLock()
+	lookup := e.hooks.turns.defaultEffort
+	e.hooks.mu.RUnlock()
 	var def string
 	if lookup != nil {
 		def = strings.TrimSpace(lookup(ctx, agent.Adapter, agent.Model))
@@ -251,22 +295,34 @@ func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent st
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
 	return &Engine{
-		store:                 st,
-		runners:               runners,
-		broker:                NewBroker(),
-		slots:                 map[slotKey]*agentSlot{},
-		remoteSlots:           map[slotKey][]*remoteSlot{},
-		seenDelegates:         map[string]struct{}{},
-		shutdownCh:            make(chan struct{}),
-		plannedRestartStagger: defaultPlannedRestartStagger,
-		transientRetryDelays:  append([]time.Duration(nil), defaultTransientRetryDelays...),
-		endless:               defaultEndlessTuning(),
-		endlessTimers:         map[string]endlessTimerEntry{},
-		endlessCancelEpoch:    map[string]uint64{},
-		pendingParallelFinals: map[string]int{},
-		topicStopEpoch:        map[string]uint64{},
-		streams:               map[string]*streamBuffer{},
-		topicDrainLocks:       map[string]*sync.Mutex{},
+		store:       st,
+		runners:     runners,
+		broker:      NewBroker(),
+		slots:       map[slotKey]*agentSlot{},
+		remoteSlots: map[slotKey][]*remoteSlot{},
+		handover: engineHandoverState{
+			seenDelegates: map[string]struct{}{},
+			shutdownCh:    make(chan struct{}),
+		},
+		plannedRestart: enginePlannedRestartState{
+			stagger: defaultPlannedRestartStagger,
+		},
+		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
+		endless: engineEndlessState{
+			tuning:      defaultEndlessTuning(),
+			timers:      map[string]endlessTimerEntry{},
+			cancelEpoch: map[string]uint64{},
+		},
+		slotCoord: engineSlotCoord{
+			pendingParallelFinals: map[string]int{},
+			topicStopEpoch:        map[string]uint64{},
+		},
+		streams: engineStreamStore{
+			bufs: map[string]*streamBuffer{},
+		},
+		topicDrain: engineTopicDrainLocks{
+			locks: map[string]*sync.Mutex{},
+		},
 	}
 }
 
@@ -292,17 +348,17 @@ func (e *Engine) Broker() *Broker {
 
 // SetCLIEnv configures the local CLI and its instance across project directories.
 func (e *Engine) SetCLIEnv(apiURL, binPath, dataPath string) {
-	e.cliMu.Lock()
-	e.cliAPIURL = strings.TrimRight(strings.TrimSpace(apiURL), "/")
-	e.cliBinPath = strings.TrimSpace(binPath)
-	e.dataPath = dataPath
-	e.cliMu.Unlock()
+	e.cliEnv.mu.Lock()
+	e.cliEnv.apiURL = strings.TrimRight(strings.TrimSpace(apiURL), "/")
+	e.cliEnv.binPath = strings.TrimSpace(binPath)
+	e.cliEnv.dataPath = dataPath
+	e.cliEnv.mu.Unlock()
 }
 
 func (e *Engine) getCLIEnv() (apiURL, binPath, dataPath string) {
-	e.cliMu.RLock()
-	apiURL, binPath, dataPath = e.cliAPIURL, e.cliBinPath, e.dataPath
-	e.cliMu.RUnlock()
+	e.cliEnv.mu.RLock()
+	apiURL, binPath, dataPath = e.cliEnv.apiURL, e.cliEnv.binPath, e.cliEnv.dataPath
+	e.cliEnv.mu.RUnlock()
 	return apiURL, binPath, dataPath
 }
 
@@ -352,21 +408,21 @@ func (e *Engine) CancelAllForPlannedRestart(reason string) {
 func (e *Engine) cancelAllWithReason(planned bool, _ string) {
 	var msgReason string
 	e.mu.Lock()
-	isPlanned := planned || e.plannedRestartActive
+	isPlanned := planned || e.plannedRestart.active
 	e.mu.Unlock()
 	if isPlanned {
 		msgReason = plannedRestartCancelMessage(e.resolvedLocale(context.Background()))
 	}
 
 	e.mu.Lock()
-	if !e.shuttingDown {
-		e.shuttingDown = true
-		if e.shutdownCh != nil {
-			close(e.shutdownCh)
+	if !e.handover.shuttingDown {
+		e.handover.shuttingDown = true
+		if e.handover.shutdownCh != nil {
+			close(e.handover.shutdownCh)
 		}
 	}
 	if planned {
-		e.plannedRestartActive = true
+		e.plannedRestart.active = true
 	}
 	for _, s := range e.slots {
 		for _, pending := range s.queue {
@@ -380,12 +436,12 @@ func (e *Engine) cancelAllWithReason(planned bool, _ string) {
 			s.active()
 		}
 	}
-	for topicID, entry := range e.endlessTimers {
-		e.endlessCancelEpoch[topicID]++
+	for topicID, entry := range e.endless.timers {
+		e.endless.cancelEpoch[topicID]++
 		if entry.cancel != nil {
 			entry.cancel()
 		}
-		delete(e.endlessTimers, topicID)
+		delete(e.endless.timers, topicID)
 	}
 	e.mu.Unlock()
 }
@@ -530,9 +586,9 @@ func (e *Engine) AddTopicUpdatedHook(fn func(store.Topic)) {
 	if fn == nil {
 		return
 	}
-	e.topicHooksMu.Lock()
-	e.topicHooks = append(e.topicHooks, fn)
-	e.topicHooksMu.Unlock()
+	e.hooks.mu.Lock()
+	e.hooks.topicUpdated = append(e.hooks.topicUpdated, fn)
+	e.hooks.mu.Unlock()
 }
 
 func (e *Engine) publishTopicUpdated(tp store.Topic) {
@@ -541,10 +597,10 @@ func (e *Engine) publishTopicUpdated(tp store.Topic) {
 	e.broker.Publish(tp.ID, ev)
 	e.broker.Publish(GlobalTopicKey, ev)
 
-	e.topicHooksMu.RLock()
-	hooks := make([]func(store.Topic), len(e.topicHooks))
-	copy(hooks, e.topicHooks)
-	e.topicHooksMu.RUnlock()
+	e.hooks.mu.RLock()
+	hooks := make([]func(store.Topic), len(e.hooks.topicUpdated))
+	copy(hooks, e.hooks.topicUpdated)
+	e.hooks.mu.RUnlock()
 	for _, fn := range hooks {
 		go fn(tp)
 	}

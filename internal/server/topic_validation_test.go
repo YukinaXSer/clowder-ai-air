@@ -202,7 +202,7 @@ func TestTopicAgentEffortsValidation(t *testing.T) {
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	// Populate live per-model effort capabilities for claude while leaving codex on spec fallback.
-	srv.harnessesCache = []runtime.DetectedHarness{
+	srv.harnessState.cache = []runtime.DetectedHarness{
 		{
 			ID:                  "claude",
 			ModelsSource:        "live",

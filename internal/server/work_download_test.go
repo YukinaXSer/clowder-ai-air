@@ -47,7 +47,7 @@ func newWorkDownloadTestEnv(t *testing.T) *workDownloadTestEnv {
 		t.Fatalf("works root: %v", err)
 	}
 	downloads := filepath.Join(tmp, "Downloads")
-	srv.workDownloadsFn = func() (string, error) { return downloads, nil }
+	srv.osHooks.workDownloads = func() (string, error) { return downloads, nil }
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &workDownloadTestEnv{
@@ -245,7 +245,7 @@ func TestWorkDownloadRevealDerivesStoredNameAndIndex(t *testing.T) {
 	}
 
 	var revealed []string
-	env.srv.revealFileFn = func(path string) error {
+	env.srv.osHooks.revealFile = func(path string) error {
 		revealed = append(revealed, path)
 		return nil
 	}
@@ -302,7 +302,7 @@ func TestWorkDownloadRevealDerivesStoredNameAndIndex(t *testing.T) {
 
 	// Reveal failure preserves its cause; unknown work is rejected.
 	sentinel := errors.New("reveal boom")
-	env.srv.revealFileFn = func(path string) error { return sentinel }
+	env.srv.osHooks.revealFile = func(path string) error { return sentinel }
 	rec := reveal(revealURL, `{"index":0}`)
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), sentinel.Error()) {
 		t.Fatalf("expected wrapped reveal error, got %d body=%s", rec.Code, rec.Body.String())
@@ -323,7 +323,7 @@ func TestWorkDownloadSecurityRejectsRemoteCrossSiteAndSandbox(t *testing.T) {
 	revealURL := downloadURL + "/reveal"
 
 	revealCalled := false
-	env.srv.revealFileFn = func(path string) error {
+	env.srv.osHooks.revealFile = func(path string) error {
 		revealCalled = true
 		return nil
 	}
@@ -386,14 +386,14 @@ func TestWorkDownloadErrorsPreserveCauseAndCleanup(t *testing.T) {
 	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
 
 	dirSentinel := errors.New("downloads directory failure")
-	env.srv.workDownloadsFn = func() (string, error) { return "", fmt.Errorf("lookup: %w", dirSentinel) }
+	env.srv.osHooks.workDownloads = func() (string, error) { return "", fmt.Errorf("lookup: %w", dirSentinel) }
 	rec := doLocalRequest(t, env.handler, http.MethodPost, downloadURL, "", nil)
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), dirSentinel.Error()) {
 		t.Fatalf("expected wrapped dir error, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	env.downloads = filepath.Join(t.TempDir(), "Downloads")
-	env.srv.workDownloadsFn = func() (string, error) { return env.downloads, nil }
+	env.srv.osHooks.workDownloads = func() (string, error) { return env.downloads, nil }
 	dir, err := env.srv.resolveWorkDownloadRoot(true)
 	if err != nil {
 		t.Fatal(err)
@@ -410,13 +410,13 @@ func TestWorkDownloadErrorsPreserveCauseAndCleanup(t *testing.T) {
 	if err := os.WriteFile(notDirPath, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env.srv.workDownloadsFn = func() (string, error) { return notDirPath, nil }
+	env.srv.osHooks.workDownloads = func() (string, error) { return notDirPath, nil }
 	rec = doLocalRequest(t, env.handler, http.MethodPost, downloadURL, "", nil)
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "not-a-dir") {
 		t.Fatalf("expected create downloads dir error with path, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	env.srv.workDownloadsFn = func() (string, error) { return env.downloads, nil }
+	env.srv.osHooks.workDownloads = func() (string, error) { return env.downloads, nil }
 	workMissing, _ := publishWorkForDownloadTest(t, env.ts.URL, "missing-snap", "missing.html", []byte("<h1>missing</h1>"))
 	if err := os.RemoveAll(filepath.Join(env.worksRoot, workMissing.ID)); err != nil {
 		t.Fatal(err)
@@ -447,7 +447,7 @@ func TestWorkDownloadMissingDownloadsDirCreateAndRevealSemantics(t *testing.T) {
 	env := newWorkDownloadTestEnv(t)
 	missingRoot := filepath.Join(t.TempDir(), "isolated-home", "Downloads")
 	env.downloads = missingRoot
-	env.srv.workDownloadsFn = func() (string, error) { return missingRoot, nil }
+	env.srv.osHooks.workDownloads = func() (string, error) { return missingRoot, nil }
 
 	work, _ := publishWorkForDownloadTest(t, env.ts.URL, "missing-dir-board", "note.md", []byte("# hello"))
 	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
@@ -461,7 +461,7 @@ func TestWorkDownloadMissingDownloadsDirCreateAndRevealSemantics(t *testing.T) {
 	}
 
 	var revealed []string
-	env.srv.revealFileFn = func(path string) error {
+	env.srv.osHooks.revealFile = func(path string) error {
 		revealed = append(revealed, path)
 		return nil
 	}

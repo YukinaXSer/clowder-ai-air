@@ -215,7 +215,7 @@ func TestSuggestBatches(t *testing.T) {
 	reg.Register("mock", mock)
 	srv := New(st, engine.New(st, reg), reg)
 	defer srv.Close()
-	srv.harnessesCache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "test", EffortLevels: []string{"minimal", "high"}}}}}
+	srv.harnessState.cache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "test", EffortLevels: []string{"minimal", "high"}}}}}
 	started, stopped := make(chan struct{}, 3), make(chan struct{}, 3)
 	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		var in struct {

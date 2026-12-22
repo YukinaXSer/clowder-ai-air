@@ -26,7 +26,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	}
 	missing := filepath.Join(root, "does-not-exist.parquet")
 
-	srv.readClipboardPathsFn = func(_ context.Context) ([]string, error) {
+	srv.osHooks.readClipboardPaths = func(_ context.Context) ([]string, error) {
 		return []string{bigFile, subDir, bigFile, missing, ""}, nil
 	}
 
@@ -61,7 +61,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 
 	// 2. Non-loopback client must never read host clipboard.
 	calledRemote := false
-	srv.readClipboardPathsFn = func(_ context.Context) ([]string, error) {
+	srv.osHooks.readClipboardPaths = func(_ context.Context) ([]string, error) {
 		calledRemote = true
 		return []string{bigFile}, nil
 	}
@@ -84,7 +84,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	}
 
 	// 3. Pick files: picked, canceled, unsupported, remote blocked.
-	srv.pickFilesFn = func(_ context.Context) ([]string, error) {
+	srv.osHooks.pickFiles = func(_ context.Context) ([]string, error) {
 		return []string{bigFile, subDir}, nil
 	}
 	pickReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
@@ -105,7 +105,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 		t.Fatalf("unexpected picked items: %+v", pickResp.Paths)
 	}
 
-	srv.pickFilesFn = func(_ context.Context) ([]string, error) { return nil, errLocalPickerCanceled }
+	srv.osHooks.pickFiles = func(_ context.Context) ([]string, error) { return nil, errLocalPickerCanceled }
 	cancelReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
 	cancelReq.Host = "127.0.0.1:3030"
 	cancelReq.RemoteAddr = "127.0.0.1:54321"
@@ -117,7 +117,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 		t.Fatalf("expected canceled=true, got %#v", cancelResp)
 	}
 
-	srv.pickFilesFn = func(_ context.Context) ([]string, error) { return nil, errLocalPickerUnsupported }
+	srv.osHooks.pickFiles = func(_ context.Context) ([]string, error) { return nil, errLocalPickerUnsupported }
 	unsupReq := httptest.NewRequest(http.MethodPost, "/api/v1/fs/pick-files", nil)
 	unsupReq.Host = "127.0.0.1:3030"
 	unsupReq.RemoteAddr = "127.0.0.1:54321"
@@ -130,7 +130,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 	}
 
 	remotePickCalled := false
-	srv.pickFilesFn = func(_ context.Context) ([]string, error) {
+	srv.osHooks.pickFiles = func(_ context.Context) ([]string, error) {
 		remotePickCalled = true
 		return []string{bigFile}, nil
 	}

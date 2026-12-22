@@ -29,16 +29,16 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 	pm.OnReload(func() {
 		syncHostFeedbackPrompt(pm)
 		s.syncHostRelayPolicy()
-		s.harnessesMu.Lock()
-		s.harnessesCache = nil
-		s.harnessesMu.Unlock()
+		s.harnessState.mu.Lock()
+		s.harnessState.cache = nil
+		s.harnessState.mu.Unlock()
 
-		s.cliUpdateMu.Lock()
-		cliMgr := s.cliUpdateMgr
+		s.updateState.cliMu.Lock()
+		cliMgr := s.updateState.cliMgr
 		if cliMgr != nil {
 			cliMgr.ReloadSpecs()
 		}
-		s.cliUpdateMu.Unlock()
+		s.updateState.cliMu.Unlock()
 		if cliMgr != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -65,10 +65,10 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 }
 
 func (s *Server) attachPluginLibrarySyncer() {
-	if s.plugins == nil || s.library == nil {
+	if s.plugins == nil || s.libraryState.mgr == nil {
 		return
 	}
-	lib := s.library
+	lib := s.libraryState.mgr
 	s.plugins.SetLibrarySyncer(func(bundled plugins.BundledLibrary) {
 		if _, err := lib.SyncPluginResources(mapBundledLibraryResources(bundled)); err != nil {
 			log.Printf("warn: sync plugin bundled library resources failed: %v", err)

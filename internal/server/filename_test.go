@@ -289,7 +289,7 @@ func TestWorkPublishFailureCleansUpEmptyDirsAndPreservesHistory(t *testing.T) {
 	defer ts.Close()
 
 	// 1. Rename failure on brand-new work (v1): returns sanitized error and leaves no empty wk_<id>/v1/ or temp files.
-	srv.workSnapshotRenameFn = func(oldPath, newPath string) error {
+	srv.osHooks.workSnapshotRename = func(oldPath, newPath string) error {
 		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EINVAL}
 	}
 	resp := uploadMultipartWork(t, ts.URL, map[string]string{"slug": "fail-v1", "silent": "1"}, "report.txt", []byte("v1"))
@@ -308,14 +308,14 @@ func TestWorkPublishFailureCleansUpEmptyDirsAndPreservesHistory(t *testing.T) {
 	}
 
 	// 2. Publish healthy v1, then inject rename failure on v2: empty v2/ is cleaned up while v1/ stays intact.
-	srv.workSnapshotRenameFn = nil
+	srv.osHooks.workSnapshotRename = nil
 	work, _ := publishWorkForDownloadTest(t, ts.URL, "keep-history", "report.txt", []byte("v1-good"))
 	v1File := filepath.Join(worksRoot, work.ID, "v1", "report.txt")
 	if got, err := os.ReadFile(v1File); err != nil || string(got) != "v1-good" {
 		t.Fatalf("expected v1 file intact: %q err=%v", string(got), err)
 	}
 
-	srv.workSnapshotRenameFn = func(oldPath, newPath string) error {
+	srv.osHooks.workSnapshotRename = func(oldPath, newPath string) error {
 		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: errors.New("simulated io failure")}
 	}
 	respV2 := uploadMultipartWork(t, ts.URL, map[string]string{"slug": "keep-history", "silent": "1"}, "report-v2.txt", []byte("v2-bad"))
@@ -333,7 +333,7 @@ func TestWorkPublishFailureCleansUpEmptyDirsAndPreservesHistory(t *testing.T) {
 	}
 
 	// 3. DB insert failure after snapshot file move: cleans up moved file + empty dirs for both new work and v2.
-	srv.workSnapshotRenameFn = nil
+	srv.osHooks.workSnapshotRename = nil
 	rawDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)

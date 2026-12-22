@@ -18,7 +18,7 @@ const (
 func (e *Engine) isShuttingDownOrPlannedRestart() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.shuttingDown || e.plannedRestartActive
+	return e.handover.shuttingDown || e.plannedRestart.active
 }
 
 func (e *Engine) canConsumeSpawnReturn(ctx context.Context, tp store.Topic, excludeAgentID string) bool {
@@ -29,7 +29,7 @@ func (e *Engine) canConsumeSpawnReturn(ctx context.Context, tp store.Topic, excl
 		return false
 	}
 	e.mu.Lock()
-	_, timerPending := e.endlessTimers[tp.ID]
+	_, timerPending := e.endless.timers[tp.ID]
 	stillBusy := e.topicHasBusyLocked(tp.ID, excludeAgentID) || timerPending
 	e.mu.Unlock()
 	if stillBusy {

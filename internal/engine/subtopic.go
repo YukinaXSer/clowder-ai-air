@@ -65,24 +65,24 @@ func (e *Engine) resetSpawnQuota(topicID string) {
 	if topicID == "" {
 		return
 	}
-	e.mu.Lock()
-	if e.spawnUsed != nil {
-		delete(e.spawnUsed, topicID)
+	e.spawnQuota.mu.Lock()
+	if e.spawnQuota.used != nil {
+		delete(e.spawnQuota.used, topicID)
 	}
-	e.mu.Unlock()
+	e.spawnQuota.mu.Unlock()
 }
 
 func (e *Engine) consumeSpawnQuota(topicID string) (int, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.spawnUsed == nil {
-		e.spawnUsed = make(map[string]int)
+	e.spawnQuota.mu.Lock()
+	defer e.spawnQuota.mu.Unlock()
+	if e.spawnQuota.used == nil {
+		e.spawnQuota.used = make(map[string]int)
 	}
-	used := e.spawnUsed[topicID]
+	used := e.spawnQuota.used[topicID]
 	if used >= MaxAgentSpawnPerRound {
 		return used, fmt.Errorf("本轮自动派生子话题已达上限（%d 个），请先收拢现有支线或等待人类下一轮指示", MaxAgentSpawnPerRound)
 	}
-	e.spawnUsed[topicID] = used + 1
+	e.spawnQuota.used[topicID] = used + 1
 	return used + 1, nil
 }
 

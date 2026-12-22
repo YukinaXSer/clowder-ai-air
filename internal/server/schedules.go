@@ -299,11 +299,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	cur, err := s.store.GetSchedule(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, "定时任务不存在")
 		return
 	}
 
@@ -477,11 +473,7 @@ func recomputeScheduleNextRun(cur *store.Schedule, recomputeNext bool) error {
 func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.store.DeleteSchedule(r.Context(), id); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, "定时任务不存在")
 		return
 	}
 	if s.scheduler != nil {
@@ -506,11 +498,7 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 	}
 	outcome, err := s.scheduler.RunNowWithOptions(context.Background(), id, body.SkipCheck)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFoundMsg(w, http.StatusBadRequest, err, "定时任务不存在")
 		return
 	}
 	var schedPtr *store.Schedule
@@ -532,11 +520,7 @@ func (s *Server) handleTestScheduleCheck(w http.ResponseWriter, r *http.Request)
 	if id != "" {
 		existing, err := s.store.GetSchedule(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
-				return
-			}
-			writeErr(w, http.StatusInternalServerError, err)
+			writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, "定时任务不存在")
 			return
 		}
 		target = existing
@@ -637,11 +621,7 @@ func (s *Server) handlePreviewSchedule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, err := s.store.GetSchedule(r.Context(), id); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, "定时任务不存在")
 		return
 	}
 	runs, err := s.store.ListScheduleRuns(r.Context(), id, 15)

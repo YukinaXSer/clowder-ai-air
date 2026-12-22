@@ -26,12 +26,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"adapters": adapters,
 		"os":       goruntime.GOOS,
 	}
-	if s.version != "" {
-		resp["version"] = s.version
+	if ver := s.serverVersion(); ver != "" {
+		resp["version"] = ver
 	}
 	policy := s.currentHostRelayPolicy()
-	if s.relay != nil {
-		policy = s.relay.Policy()
+	if s.remoteState.relay != nil {
+		policy = s.remoteState.relay.Policy()
 	}
 	if policy.DisableRemoteDevices {
 		resp["remoteDevicesDisabled"] = true
@@ -69,17 +69,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 // triggerAsyncHarnessRefresh schedules a tracked background harness refresh that is
 // cancelled and reaped when Server.Close() runs.
 func (s *Server) triggerAsyncHarnessRefresh(refresh bool, timeout time.Duration) {
-	s.lifeMu.Lock()
-	if s.lifeClosed {
-		s.lifeMu.Unlock()
+	s.lifecycle.mu.Lock()
+	if s.lifecycle.closed {
+		s.lifecycle.mu.Unlock()
 		return
 	}
-	parent := s.lifeCtx
-	s.bgWG.Add(1)
-	s.lifeMu.Unlock()
+	parent := s.lifecycle.ctx
+	s.lifecycle.bgWG.Add(1)
+	s.lifecycle.mu.Unlock()
 
 	go func() {
-		defer s.bgWG.Done()
+		defer s.lifecycle.bgWG.Done()
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		_, _ = s.getHarnesses(ctx, refresh)
@@ -88,17 +88,17 @@ func (s *Server) triggerAsyncHarnessRefresh(refresh bool, timeout time.Duration)
 
 // WarmHarnesses asynchronously primes the local harness & model cache after startup.
 func (s *Server) WarmHarnesses(ctx context.Context) {
-	s.lifeMu.Lock()
-	if s.lifeClosed {
-		s.lifeMu.Unlock()
+	s.lifecycle.mu.Lock()
+	if s.lifecycle.closed {
+		s.lifecycle.mu.Unlock()
 		return
 	}
-	lifeCtx := s.lifeCtx
-	s.bgWG.Add(1)
-	s.lifeMu.Unlock()
+	lifeCtx := s.lifecycle.ctx
+	s.lifecycle.bgWG.Add(1)
+	s.lifecycle.mu.Unlock()
 
 	go func() {
-		defer s.bgWG.Done()
+		defer s.lifecycle.bgWG.Done()
 		if ctx == nil {
 			ctx = lifeCtx
 		} else {
@@ -114,14 +114,14 @@ func (s *Server) WarmHarnesses(ctx context.Context) {
 
 func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.DetectedHarness, error) {
 	for {
-		s.harnessesMu.Lock()
-		if !refresh && len(s.harnessesCache) > 0 {
-			cached := s.harnessesCache
-			s.harnessesMu.Unlock()
+		s.harnessState.mu.Lock()
+		if !refresh && len(s.harnessState.cache) > 0 {
+			cached := s.harnessState.cache
+			s.harnessState.mu.Unlock()
 			return cached, nil
 		}
-		if ch := s.harnessesInFlight; ch != nil {
-			s.harnessesMu.Unlock()
+		if ch := s.harnessState.inFlight; ch != nil {
+			s.harnessState.mu.Unlock()
 			select {
 			case <-ch:
 				// Another caller finished probing; re-check cache.
@@ -132,8 +132,8 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 			}
 		}
 		ch := make(chan struct{})
-		s.harnessesInFlight = ch
-		s.harnessesMu.Unlock()
+		s.harnessState.inFlight = ch
+		s.harnessState.mu.Unlock()
 
 		return s.probeAndCacheHarnesses(refresh, ch)
 	}
@@ -141,7 +141,7 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 
 func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
 	finishInFlight := func() {
-		s.harnessesInFlight = nil
+		s.harnessState.inFlight = nil
 		close(inFlightCh)
 	}
 	if refresh {
@@ -152,35 +152,35 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 	}
 	// Use a server-scoped bounded context so one cancelled HTTP tab does not abort shared warmup,
 	// while Server.Close() cancels and reaps in-flight CLI probe subprocesses promptly.
-	baseCtx := s.lifeCtx
+	baseCtx := s.lifecycle.ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 	if err := baseCtx.Err(); err != nil {
-		s.harnessesMu.Lock()
+		s.harnessState.mu.Lock()
 		finishInFlight()
-		s.harnessesMu.Unlock()
+		s.harnessState.mu.Unlock()
 		return nil, err
 	}
 	probeCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
 	detect := runtime.DetectLocalHarnesses
-	if s.detectHarnessesFn != nil {
-		detect = s.detectHarnessesFn
+	if s.harnessState.detectFn != nil {
+		detect = s.harnessState.detectFn
 	}
 	detected := detect(probeCtx)
 	cancel()
 	if err := baseCtx.Err(); err != nil {
-		s.harnessesMu.Lock()
+		s.harnessState.mu.Lock()
 		finishInFlight()
-		s.harnessesMu.Unlock()
+		s.harnessState.mu.Unlock()
 		return nil, err
 	}
 
-	s.harnessesMu.Lock()
-	preserveCachedLiveModels(detected, s.harnessesCache)
-	s.harnessesCache = detected
+	s.harnessState.mu.Lock()
+	preserveCachedLiveModels(detected, s.harnessState.cache)
+	s.harnessState.cache = detected
 	finishInFlight()
-	s.harnessesMu.Unlock()
+	s.harnessState.mu.Unlock()
 	for _, h := range detected {
 		if h.Installed && h.AuthStatus == runtime.AuthStateLoggedIn {
 			s.ClearAdapterAuthFailures(h.ID)
@@ -193,8 +193,8 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 }
 
 func (s *Server) lifeCtxOrBg() context.Context {
-	if s != nil && s.lifeCtx != nil {
-		return s.lifeCtx
+	if s != nil && s.lifecycle.ctx != nil {
+		return s.lifecycle.ctx
 	}
 	return context.Background()
 }
@@ -250,8 +250,8 @@ func (s *Server) maybeAutoProvisionAgentsWithAccounts(ctx context.Context, ready
 	if ctx.Err() != nil {
 		return 0
 	}
-	s.autoProvisionMu.Lock()
-	defer s.autoProvisionMu.Unlock()
+	s.harnessState.autoProvisionMu.Lock()
+	defer s.harnessState.autoProvisionMu.Unlock()
 	created, err := s.store.AutoProvisionAgentsWithAccounts(ctx, readyAdapters, accountByAdapter)
 	if err != nil {
 		log.Printf("warn: auto-provision agents: %v", err)
@@ -334,9 +334,9 @@ func (s *Server) lookupDefaultEffort(_ context.Context, adapter, model string) s
 	if adapter == "" || strings.EqualFold(adapter, "mock") {
 		return ""
 	}
-	s.harnessesMu.Lock()
-	cached := s.harnessesCache
-	s.harnessesMu.Unlock()
+	s.harnessState.mu.Lock()
+	cached := s.harnessState.cache
+	s.harnessState.mu.Unlock()
 	for _, h := range cached {
 		if !strings.EqualFold(h.ID, adapter) {
 			continue
@@ -369,7 +369,7 @@ func (s *Server) handleStartHarnessLogin(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	snap, err := s.loginMgr.Start(id, body.Method)
+	snap, err := s.harnessState.loginMgr.Start(id, body.Method)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -379,7 +379,7 @@ func (s *Server) handleStartHarnessLogin(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleGetHarnessLogin(w http.ResponseWriter, r *http.Request) {
 	flowID := strings.TrimSpace(r.PathValue("flowId"))
-	snap, ok := s.loginMgr.Get(flowID)
+	snap, ok := s.harnessState.loginMgr.Get(flowID)
 	if !ok {
 		writeErr(w, http.StatusNotFound, errors.New("login flow not found"))
 		return
@@ -400,7 +400,7 @@ func (s *Server) handleHarnessLoginInput(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, errors.New("input text is required"))
 		return
 	}
-	snap, err := s.loginMgr.SendInput(flowID, body.Text)
+	snap, err := s.harnessState.loginMgr.SendInput(flowID, body.Text)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -410,7 +410,7 @@ func (s *Server) handleHarnessLoginInput(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleCancelHarnessLogin(w http.ResponseWriter, r *http.Request) {
 	flowID := strings.TrimSpace(r.PathValue("flowId"))
-	snap, ok := s.loginMgr.Cancel(flowID)
+	snap, ok := s.harnessState.loginMgr.Cancel(flowID)
 	if !ok {
 		writeErr(w, http.StatusNotFound, errors.New("login flow not found"))
 		return
@@ -428,11 +428,7 @@ func (s *Server) handleRetryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.RetryAgent(r.Context(), topicID, body.AgentID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

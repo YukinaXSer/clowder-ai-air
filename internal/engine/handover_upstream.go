@@ -41,9 +41,9 @@ func (e *Engine) attachBridge(ctx context.Context, slots []handoff.ActiveSlot, s
 	if e.remoteSlots == nil {
 		e.remoteSlots = map[slotKey][]*remoteSlot{}
 	}
-	e.nextUpstreamID++
+	e.handover.nextUpstreamID++
 	up := &upstreamBridge{
-		id:     e.nextUpstreamID,
+		id:     e.handover.nextUpstreamID,
 		sock:   sock,
 		client: client,
 		slots:  map[slotKey]*remoteSlot{},
@@ -63,7 +63,7 @@ func (e *Engine) attachBridge(ctx context.Context, slots []handoff.ActiveSlot, s
 		up.slots[key] = rs
 		e.remoteSlots[key] = append(e.remoteSlots[key], rs)
 	}
-	e.upstreams = append(e.upstreams, up)
+	e.handover.upstreams = append(e.handover.upstreams, up)
 	e.mu.Unlock()
 
 	for _, sl := range slots {
@@ -170,7 +170,7 @@ func (e *Engine) removeUpstreamSlot(up *upstreamBridge, key slotKey, msgID strin
 	// If a slot_drained relay arrives from a direct predecessor while the slot is tracked
 	// under an older upstream bridge, match it by (key, msgID) across upstreams.
 	if target == nil && msgID != "" {
-		for _, other := range e.upstreams {
+		for _, other := range e.handover.upstreams {
 			if other == nil {
 				continue
 			}
@@ -211,16 +211,16 @@ func (e *Engine) markDelegateSeen(replyMsgID string) bool {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.seenDelegates == nil {
-		e.seenDelegates = map[string]struct{}{}
+	if e.handover.seenDelegates == nil {
+		e.handover.seenDelegates = map[string]struct{}{}
 	}
-	if _, seen := e.seenDelegates[replyMsgID]; seen {
+	if _, seen := e.handover.seenDelegates[replyMsgID]; seen {
 		return false
 	}
-	if len(e.seenDelegates) >= 256 {
-		e.seenDelegates = map[string]struct{}{}
+	if len(e.handover.seenDelegates) >= 256 {
+		e.handover.seenDelegates = map[string]struct{}{}
 	}
-	e.seenDelegates[replyMsgID] = struct{}{}
+	e.handover.seenDelegates[replyMsgID] = struct{}{}
 	return true
 }
 
@@ -311,13 +311,13 @@ func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedSlots []store.Inter
 		}
 		delete(up.slots, k)
 	}
-	nextUpstreams := e.upstreams[:0]
-	for _, item := range e.upstreams {
+	nextUpstreams := e.handover.upstreams[:0]
+	for _, item := range e.handover.upstreams {
 		if item != up {
 			nextUpstreams = append(nextUpstreams, item)
 		}
 	}
-	e.upstreams = nextUpstreams
+	e.handover.upstreams = nextUpstreams
 	e.mu.Unlock()
 
 	for _, rs := range toClose {
@@ -340,14 +340,14 @@ func (e *Engine) seedRemoteStream(messageID string) {
 		return
 	}
 	sb := newRemoteStreamBuffer(msg)
-	e.streamMu.Lock()
-	if e.streams == nil {
-		e.streams = map[string]*streamBuffer{}
+	e.streams.mu.Lock()
+	if e.streams.bufs == nil {
+		e.streams.bufs = map[string]*streamBuffer{}
 	}
-	if _, exists := e.streams[messageID]; !exists {
-		e.streams[messageID] = sb
+	if _, exists := e.streams.bufs[messageID]; !exists {
+		e.streams.bufs[messageID] = sb
 	}
-	e.streamMu.Unlock()
+	e.streams.mu.Unlock()
 }
 
 func (e *Engine) applyBridgedSSEEvent(topicID, eventType string, raw json.RawMessage) {
@@ -362,12 +362,12 @@ func (e *Engine) applyBridgedSSEEvent(topicID, eventType string, raw json.RawMes
 				msg.TopicID = topicID
 			}
 			sb := newRemoteStreamBuffer(msg)
-			e.streamMu.Lock()
-			if e.streams == nil {
-				e.streams = map[string]*streamBuffer{}
+			e.streams.mu.Lock()
+			if e.streams.bufs == nil {
+				e.streams.bufs = map[string]*streamBuffer{}
 			}
-			e.streams[msg.ID] = sb
-			e.streamMu.Unlock()
+			e.streams.bufs[msg.ID] = sb
+			e.streams.mu.Unlock()
 		}
 	case "message_done", "message_deleted":
 		var ev struct {

@@ -154,7 +154,7 @@ func TestLibraryDetectionBeforeInjection(t *testing.T) {
 	t.Parallel()
 	s := &Server{}
 	s.syncNewLibraryTargets()
-	if s.library != nil {
+	if s.libraryState.mgr != nil {
 		t.Fatal("detection created a default library")
 	}
 }

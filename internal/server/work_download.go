@@ -31,7 +31,7 @@ func userHomeDownloadsDir() (string, error) {
 }
 
 func (s *Server) resolveWorkDownloadRoot(create bool) (string, error) {
-	fn := s.workDownloadsFn
+	fn := s.osHooks.workDownloads
 	if fn == nil {
 		fn = defaultWorkDownloadsDir
 	}
@@ -221,7 +221,7 @@ func (s *Server) handleRevealWorkDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	fn := s.revealFileFn
+	fn := s.osHooks.revealFile
 	if fn == nil {
 		fn = opener.RevealPath
 	}

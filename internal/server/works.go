@@ -180,11 +180,7 @@ func (s *Server) handleGetWork(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	work, err := s.store.GetWork(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.decorateWork(&work)
@@ -315,7 +311,7 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		}
 		relPath := filepath.Join(relDir, fileName)
 		destPath := filepath.Join(in.Root, relPath)
-		renameFn := s.workSnapshotRenameFn
+		renameFn := s.osHooks.workSnapshotRename
 		if renameFn == nil {
 			renameFn = procutil.RenameWithRetry
 		}
@@ -537,11 +533,7 @@ func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.UpdateWorkTitle(r.Context(), id, req.Title)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	s.decorateWork(&updated)
@@ -558,11 +550,7 @@ func (s *Server) handleDeleteWork(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	deleted, err := s.deleteWork(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": deleted.ID})

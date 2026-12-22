@@ -79,7 +79,7 @@ func (s *Server) handleRevealTopicFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fn := s.revealFileFn
+	fn := s.osHooks.revealFile
 	if fn == nil {
 		fn = opener.RevealPath
 	}
@@ -148,7 +148,7 @@ func (s *Server) handleOpenTopicFileDefault(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	fn := s.openFileFn
+	fn := s.osHooks.openFile
 	if fn == nil {
 		fn = opener.OpenFile
 	}
@@ -184,7 +184,7 @@ func (s *Server) handleLocalOpenURL(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	fn := s.openURLFn
+	fn := s.osHooks.openURL
 	if fn == nil {
 		fn = openExternalURLOS
 	}

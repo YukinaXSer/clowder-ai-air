@@ -195,11 +195,11 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 
 	var revealed []string
 	var opened []string
-	srv.revealFileFn = func(p string) error {
+	srv.osHooks.revealFile = func(p string) error {
 		revealed = append(revealed, p)
 		return nil
 	}
-	srv.openFileFn = func(p string) error {
+	srv.osHooks.openFile = func(p string) error {
 		opened = append(opened, p)
 		return nil
 	}
@@ -394,7 +394,7 @@ func TestLocalOpenURLEndpoint(t *testing.T) {
 	defer srv.Close()
 
 	var opened []string
-	srv.openURLFn = func(u string) error {
+	srv.osHooks.openURL = func(u string) error {
 		if u == "https://example.org/busy" {
 			return opener.ErrBrowserProfileInUse
 		}
@@ -527,11 +527,11 @@ func TestTopicFileOpenSecurityGuards(t *testing.T) {
 
 	var opened []string
 	var revealed []string
-	srv.openFileFn = func(p string) error {
+	srv.osHooks.openFile = func(p string) error {
 		opened = append(opened, p)
 		return nil
 	}
-	srv.revealFileFn = func(p string) error {
+	srv.osHooks.revealFile = func(p string) error {
 		revealed = append(revealed, p)
 		return nil
 	}

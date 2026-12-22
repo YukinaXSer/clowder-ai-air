@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 
@@ -47,12 +46,8 @@ func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {
 	}
 	body.SourceTopicID = sourceTopicID
 	res, err := s.engine.SpawnSubtopic(r.Context(), body.SpawnSubtopicRequest)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
@@ -61,12 +56,8 @@ func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListTopicRelations(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	rels, err := s.engine.ListSubtopicRelations(r.Context(), topicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if rels == nil {
@@ -85,12 +76,8 @@ func (s *Server) handleSetTopicParent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.engine.SetTopicParent(r.Context(), topicID, body.ParentTopicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -99,12 +86,8 @@ func (s *Server) handleSetTopicParent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleArchiveTopicSubtree(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	res, err := s.engine.ArchiveTopicSubtree(r.Context(), topicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

@@ -19,9 +19,9 @@ import (
 const commonsWatchDebounce = 250 * time.Millisecond
 
 func (s *Server) commonsDataPath() string {
-	s.commonsMu.Lock()
-	p := s.commonsPathOverride
-	s.commonsMu.Unlock()
+	s.commonsState.mu.Lock()
+	p := s.commonsState.pathOverride
+	s.commonsState.mu.Unlock()
 	if p != "" {
 		return p
 	}
@@ -34,11 +34,11 @@ func (s *Server) commonsDataPath() string {
 // SetCommonsDataPath overrides the instance database path used by the read-only
 // commons API and watcher (primarily useful in tests).
 func (s *Server) SetCommonsDataPath(dataPath string) {
-	s.commonsMu.Lock()
-	s.commonsPathOverride = strings.TrimSpace(dataPath)
-	old := s.commonsWatcher
-	s.commonsWatcher = nil
-	s.commonsMu.Unlock()
+	s.commonsState.mu.Lock()
+	s.commonsState.pathOverride = strings.TrimSpace(dataPath)
+	old := s.commonsState.watcher
+	s.commonsState.watcher = nil
+	s.commonsState.mu.Unlock()
 
 	if old != nil {
 		_ = old.Close()
@@ -51,15 +51,15 @@ func (s *Server) ensureCommonsWatcher() {
 	if dataPath == "" || s.engine == nil {
 		return
 	}
-	s.commonsMu.Lock()
-	defer s.commonsMu.Unlock()
-	if s.commonsWatcher != nil {
+	s.commonsState.mu.Lock()
+	defer s.commonsState.mu.Unlock()
+	if s.commonsState.watcher != nil {
 		return
 	}
 	w := newCommonsWatcher(dataPath, commonsWatchDebounce, func(ev engine.SSEEvent) {
 		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	})
-	s.commonsWatcher = w
+	s.commonsState.watcher = w
 }
 
 func (s *Server) handleCommonsOverview(w http.ResponseWriter, r *http.Request) {
@@ -87,11 +87,7 @@ func (s *Server) handleCommonsTableRows(w http.ResponseWriter, r *http.Request) 
 		Offset:  offset,
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("table not found"))
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, "table not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
@@ -109,11 +105,7 @@ func (s *Server) handleCommonsTableRow(w http.ResponseWriter, r *http.Request) {
 
 	detail, err := store.ReadCommonsTableRow(r.Context(), s.commonsDataPath(), tableName, rowID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("row not found"))
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFoundMsg(w, http.StatusInternalServerError, err, "row not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)

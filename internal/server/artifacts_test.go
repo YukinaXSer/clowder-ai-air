@@ -168,7 +168,7 @@ func TestArtifactsMCP(t *testing.T) {
 		t.Fatal("no truncation")
 	}
 	opened := ""
-	srv.openURLFn = func(target string) error { opened = target; return nil }
+	srv.osHooks.openURL = func(target string) error { opened = target; return nil }
 	call("open_artifact", obj{"id": first["id"], "version": 99}, true)
 	if opened != "" {
 		t.Fatal(opened)

@@ -223,7 +223,7 @@ func (s *Server) callArtifact(r *http.Request, name string, a artifactArgs) (any
 		if err != nil || !netproxy.IsLoopbackTarget(u) {
 			return nil, errors.New("expected local preview URL")
 		}
-		return out, s.openURLFn(target)
+		return out, s.osHooks.openURL(target)
 	}
 	decorateWorkURLs(&work)
 	out["versions"] = work.Versions

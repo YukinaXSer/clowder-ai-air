@@ -142,12 +142,8 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	err := s.store.DeleteProject(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.forgetProject(id)
@@ -347,12 +343,8 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 	tp, err := s.store.GetTopic(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	activeAgents := s.engine.ActiveAgents(tp.ID)
@@ -381,12 +373,8 @@ type topicUpdatePayload struct {
 func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	existing, err := s.store.GetTopic(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -586,12 +574,8 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updated, err := s.store.SetTopicProjects(r.Context(), id, pids)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.forgetTopic(updated.ID)
@@ -604,12 +588,8 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tp, err := s.store.GetTopic(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if strings.TrimSpace(tp.ExternalKey) == store.CompanionTopicExternalKey {
@@ -629,12 +609,8 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		s.engine.CancelEndlessTimer(id)
 	}
 	err = s.store.DeleteTopic(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.forgetTopic(id)

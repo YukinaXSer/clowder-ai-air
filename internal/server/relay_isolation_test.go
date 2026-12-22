@@ -302,10 +302,10 @@ func TestRemoteTunnelIsolationEndToEnd(t *testing.T) {
 	srv, tp, repoDir, otherProjDir, outsideDir, outsideFile, visualFile, attachFile, workID := setupRelayIsolationServer(t)
 
 	var openCalled, revealCalled int
-	srv.openFileFn = func(string) error { openCalled++; return nil }
-	srv.revealFileFn = func(string) error { revealCalled++; return nil }
+	srv.osHooks.openFile = func(string) error { openCalled++; return nil }
+	srv.osHooks.revealFile = func(string) error { revealCalled++; return nil }
 	downloadsDir := filepath.Join(t.TempDir(), "Downloads")
-	srv.workDownloadsFn = func() (string, error) { return downloadsDir, nil }
+	srv.osHooks.workDownloads = func() (string, error) { return downloadsDir, nil }
 
 	send := dialPairedTestTunnel(t, srv.Handler())
 

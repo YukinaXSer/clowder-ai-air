@@ -25,16 +25,16 @@ type clientErrorPayload struct {
 }
 
 func (s *Server) allowClientErrorLog(now time.Time) bool {
-	s.clientErrMu.Lock()
-	defer s.clientErrMu.Unlock()
-	if s.clientErrWindowStart.IsZero() || now.Sub(s.clientErrWindowStart) >= time.Minute {
-		s.clientErrWindowStart = now
-		s.clientErrCount = 0
+	s.diagnostics.clientErr.mu.Lock()
+	defer s.diagnostics.clientErr.mu.Unlock()
+	if s.diagnostics.clientErr.windowStart.IsZero() || now.Sub(s.diagnostics.clientErr.windowStart) >= time.Minute {
+		s.diagnostics.clientErr.windowStart = now
+		s.diagnostics.clientErr.count = 0
 	}
-	if s.clientErrCount >= maxClientErrorsPerMinute {
+	if s.diagnostics.clientErr.count >= maxClientErrorsPerMinute {
 		return false
 	}
-	s.clientErrCount++
+	s.diagnostics.clientErr.count++
 	return true
 }
 
@@ -105,8 +105,8 @@ func (s *Server) handleClientError(w http.ResponseWriter, r *http.Request) {
 		line += "\n  componentStack: " + strings.ReplaceAll(compStack, "\n", "\n    ")
 	}
 
-	if s.clientErrLogFn != nil {
-		s.clientErrLogFn(line)
+	if s.diagnostics.clientErr.logFn != nil {
+		s.diagnostics.clientErr.logFn(line)
 	} else {
 		log.Println(line)
 	}

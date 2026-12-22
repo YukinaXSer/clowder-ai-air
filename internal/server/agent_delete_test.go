@@ -61,7 +61,7 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := srv.memory.SetConfig(ctx, memory.Config{
+	if _, err := srv.memoryState.svc.SetConfig(ctx, memory.Config{
 		Enabled:              true,
 		DreamEnabled:         true,
 		DreamIntervalMinutes: 60,
@@ -375,7 +375,7 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 			t.Fatalf("expected lead-cat removed from friends exposedCatIds, got %v", frSnap.Profile.ExposedCatIDs)
 		}
 	}
-	memSt, err := srv.memory.Status(ctx)
+	memSt, err := srv.memoryState.svc.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

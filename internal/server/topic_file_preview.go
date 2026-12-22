@@ -40,11 +40,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 

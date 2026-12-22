@@ -17,23 +17,23 @@ const browserConfigSettingKey = "clowder_browser_config"
 // SetBrowserEnv configures the local server URL and executable path used when
 // installing the Chrome extension and registering the clowder-browser MCP server.
 func (s *Server) SetBrowserEnv(serverURL, binPath string) {
-	s.browserURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	s.browserBin = strings.TrimSpace(binPath)
-	if s.browserURL != "" {
-		browser.Refresh(s.browserURL)
+	s.browserState.url = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	s.browserState.bin = strings.TrimSpace(binPath)
+	if s.browserState.url != "" {
+		browser.Refresh(s.browserState.url)
 	}
 }
 
 func (s *Server) browserServerURL() string {
-	if s.browserURL != "" {
-		return s.browserURL
+	if s.browserState.url != "" {
+		return s.browserState.url
 	}
 	return "http://127.0.0.1:3030"
 }
 
 func (s *Server) browserBinPath() string {
-	if s.browserBin != "" {
-		return s.browserBin
+	if s.browserState.bin != "" {
+		return s.browserState.bin
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		return exe
@@ -42,7 +42,7 @@ func (s *Server) browserBinPath() string {
 }
 
 func (s *Server) loadBrowserConfig() {
-	if s.store == nil || s.browser == nil {
+	if s.store == nil || s.browserState.relay == nil {
 		return
 	}
 	raw, err := s.store.GetSetting(context.Background(), browserConfigSettingKey)
@@ -51,21 +51,21 @@ func (s *Server) loadBrowserConfig() {
 	}
 	var cfg browser.Config
 	if json.Unmarshal([]byte(raw), &cfg) == nil {
-		s.browser.SetConfig(cfg)
+		s.browserState.relay.SetConfig(cfg)
 	}
 }
 
 func (s *Server) handleBrowserWS(w http.ResponseWriter, r *http.Request) {
-	s.browser.ServeWS(w, r)
+	s.browserState.relay.ServeWS(w, r)
 }
 
 func (s *Server) handleBrowserMCP(w http.ResponseWriter, r *http.Request) {
-	s.browser.ServeMCP(w, r)
+	s.browserState.relay.ServeMCP(w, r)
 }
 
 func (s *Server) handleBrowserCloseSession(w http.ResponseWriter, r *http.Request) {
 	sid := strings.TrimSpace(r.PathValue("id"))
-	closed := s.browser.CloseSession(r.Context(), sid)
+	closed := s.browserState.relay.CloseSession(r.Context(), sid)
 	writeJSON(w, http.StatusOK, map[string]any{"closed": closed})
 }
 
@@ -74,29 +74,29 @@ func (s *Server) handleBrowserStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cachedDetectedBrowsers() []browser.BrowserInfo {
-	if s.detectBrowsersFn == nil {
+	if s.osHooks.detectBrowsers == nil {
 		return []browser.BrowserInfo{}
 	}
-	s.detectedBrowsersMu.Lock()
-	defer s.detectedBrowsersMu.Unlock()
-	if time.Since(s.detectedBrowsersAt) < 30*time.Second && s.detectedBrowsersCache != nil {
-		out := make([]browser.BrowserInfo, len(s.detectedBrowsersCache))
-		copy(out, s.detectedBrowsersCache)
+	s.browserState.detectedMu.Lock()
+	defer s.browserState.detectedMu.Unlock()
+	if time.Since(s.browserState.detectedAt) < 30*time.Second && s.browserState.detectedCache != nil {
+		out := make([]browser.BrowserInfo, len(s.browserState.detectedCache))
+		copy(out, s.browserState.detectedCache)
 		return out
 	}
-	detected := s.detectBrowsersFn()
+	detected := s.osHooks.detectBrowsers()
 	if detected == nil {
 		detected = []browser.BrowserInfo{}
 	}
-	s.detectedBrowsersCache = detected
-	s.detectedBrowsersAt = time.Now()
+	s.browserState.detectedCache = detected
+	s.browserState.detectedAt = time.Now()
 	out := make([]browser.BrowserInfo, len(detected))
 	copy(out, detected)
 	return out
 }
 
 func (s *Server) browserStatusPayload() map[string]any {
-	st := s.browser.Status()
+	st := s.browserState.relay.Status()
 	return map[string]any{
 		"connected":        st.Connected,
 		"browsers":         st.Browsers,
@@ -133,7 +133,7 @@ func (s *Server) handleBrowserInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBrowserClean(w http.ResponseWriter, r *http.Request) {
-	closed := s.browser.CleanAll(r.Context())
+	closed := s.browserState.relay.CleanAll(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"closed": closed,
 		"status": s.browserStatusPayload(),
@@ -146,7 +146,7 @@ func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	applied := s.browser.SetConfig(cfg)
+	applied := s.browserState.relay.SetConfig(cfg)
 	if s.store != nil {
 		if b, err := json.Marshal(applied); err == nil {
 			_ = s.store.SetSetting(r.Context(), browserConfigSettingKey, string(b))
@@ -199,12 +199,12 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 	// open the extensions page in the user's active/preferred Chromium browser.
 	// Only pop Finder automatically when direct navigation succeeded; otherwise keep
 	// focus on the Clowder guide modal with the exact URL already copied to clipboard.
-	st := s.browser.Status()
+	st := s.browserState.relay.Status()
 	var openRes browser.OpenResult
 	launchedChrome := false
 	if body.OpenGuide && !st.Connected {
-		if s.openExtensionsFn != nil {
-			resOpen, oerr := s.openExtensionsFn(browser.OpenOptions{
+		if s.osHooks.openExtensions != nil {
+			resOpen, oerr := s.osHooks.openExtensions(browser.OpenOptions{
 				BrowserID:          body.BrowserID,
 				BrowserHint:        body.BrowserHint,
 				ActivateOnFallback: false,
@@ -214,8 +214,8 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 				launchedChrome = true
 			}
 		}
-		if openRes.OpenedExtensionsPage && s.revealDirFn != nil {
-			if s.revealDirFn(extDir) == nil {
+		if openRes.OpenedExtensionsPage && s.osHooks.revealDir != nil {
+			if s.osHooks.revealDir(extDir) == nil {
 				openRes.RevealedFolder = true
 			}
 		}
@@ -249,7 +249,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 
 	wantRemoveFolder := body.RemoveFolder
 
-	closedTabs := s.browser.CleanAll(r.Context())
+	closedTabs := s.browserState.relay.CleanAll(r.Context())
 
 	mgr := s.libMgr()
 	var syncRes library.SyncResult
@@ -271,7 +271,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		if dir == "" {
 			dir = browser.DefaultDir()
 		}
-		removeFn := s.removeBrowserDirFn
+		removeFn := s.osHooks.removeBrowserDir
 		if removeFn == nil {
 			removeFn = browser.Remove
 		}
@@ -284,8 +284,8 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 
 	launchedChrome := false
 	var openRes browser.OpenResult
-	if body.OpenChrome && s.openExtensionsFn != nil {
-		if resOpen, oerr := s.openExtensionsFn(browser.OpenOptions{
+	if body.OpenChrome && s.osHooks.openExtensions != nil {
+		if resOpen, oerr := s.osHooks.openExtensions(browser.OpenOptions{
 			BrowserID:          body.BrowserID,
 			BrowserHint:        body.BrowserHint,
 			ExtensionID:        browser.ExtensionID,
@@ -350,8 +350,8 @@ func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request)
 		openRes browser.OpenResult
 		openErr error
 	)
-	if wantBrowser && s.openExtensionsFn != nil {
-		openRes, openErr = s.openExtensionsFn(browser.OpenOptions{
+	if wantBrowser && s.osHooks.openExtensions != nil {
+		openRes, openErr = s.osHooks.openExtensions(browser.OpenOptions{
 			BrowserID:          body.BrowserID,
 			BrowserHint:        body.BrowserHint,
 			ExtensionID:        extID,
@@ -361,8 +361,8 @@ func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request)
 
 	if body.RevealFolder {
 		_ = browser.Write(extDir, s.browserServerURL())
-		if s.revealDirFn != nil && (openRes.OpenedExtensionsPage || activateOnFallback || !wantBrowser) {
-			if s.revealDirFn(extDir) == nil {
+		if s.osHooks.revealDir != nil && (openRes.OpenedExtensionsPage || activateOnFallback || !wantBrowser) {
+			if s.osHooks.revealDir(extDir) == nil {
 				openRes.RevealedFolder = true
 			}
 		}

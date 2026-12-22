@@ -61,14 +61,14 @@ func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
 	}
 
 	// Inject deterministic harness detection snapshot.
-	srv.harnessesMu.Lock()
-	srv.harnessesCache = []runtime.DetectedHarness{
+	srv.harnessState.mu.Lock()
+	srv.harnessState.cache = []runtime.DetectedHarness{
 		{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 		{ID: "codex", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 		{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut, AuthDetail: "未配置 DEEPSEEK_API_KEY"},
 		{ID: "grok", Installed: false},
 	}
-	srv.harnessesMu.Unlock()
+	srv.harnessState.mu.Unlock()
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -148,9 +148,9 @@ func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
 		}
 	}
 
-	srv.harnessesMu.Lock()
-	srv.harnessesCache = []runtime.DetectedHarness{{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedIn}}
-	srv.harnessesMu.Unlock()
+	srv.harnessState.mu.Lock()
+	srv.harnessState.cache = []runtime.DetectedHarness{{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedIn}}
+	srv.harnessState.mu.Unlock()
 	a := store.Agent{ID: "local", Adapter: "deepseek", Model: `["local","a"]`}
 	b := store.Agent{ID: "remote", Adapter: "deepseek", Model: `["remote","b"]`}
 	srv.ReportAgentAuthFailure(a, "expired")

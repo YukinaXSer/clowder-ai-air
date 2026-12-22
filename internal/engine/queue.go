@@ -97,15 +97,15 @@ type DeleteQueueResult struct {
 }
 
 func (e *Engine) topicDrainLock(topicID string) *sync.Mutex {
-	e.topicDrainMu.Lock()
-	defer e.topicDrainMu.Unlock()
-	if e.topicDrainLocks == nil {
-		e.topicDrainLocks = map[string]*sync.Mutex{}
+	e.topicDrain.mu.Lock()
+	defer e.topicDrain.mu.Unlock()
+	if e.topicDrain.locks == nil {
+		e.topicDrain.locks = map[string]*sync.Mutex{}
 	}
-	m := e.topicDrainLocks[topicID]
+	m := e.topicDrain.locks[topicID]
 	if m == nil {
 		m = &sync.Mutex{}
-		e.topicDrainLocks[topicID] = m
+		e.topicDrain.locks[topicID] = m
 	}
 	return m
 }
@@ -247,7 +247,7 @@ func (e *Engine) scheduleDrainTopic(topicID string) {
 		return
 	}
 	e.mu.Lock()
-	if e.shuttingDown || e.draining {
+	if e.handover.shuttingDown || e.handover.draining {
 		e.mu.Unlock()
 		return
 	}
@@ -556,14 +556,14 @@ func (e *Engine) finalizeDispatchedQueueEntry(
 
 func (e *Engine) isStopping() bool {
 	e.mu.Lock()
-	stopping := e.shuttingDown || e.draining
+	stopping := e.handover.shuttingDown || e.handover.draining
 	e.mu.Unlock()
 	return stopping
 }
 
 func (e *Engine) topicDrainStopped(topicID string, stopEpoch uint64) bool {
 	e.mu.Lock()
-	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != stopEpoch
+	stopped := e.handover.shuttingDown || e.handover.draining || e.slotCoord.topicStopEpoch[topicID] != stopEpoch
 	e.mu.Unlock()
 	return stopped
 }
@@ -580,8 +580,8 @@ func (e *Engine) tryDrainTopic(topicID string) {
 	defer mu.Unlock()
 
 	e.mu.Lock()
-	stopping := e.shuttingDown || e.draining
-	stopEpoch := e.topicStopEpoch[topicID]
+	stopping := e.handover.shuttingDown || e.handover.draining
+	stopEpoch := e.slotCoord.topicStopEpoch[topicID]
 	e.mu.Unlock()
 	if stopping {
 		return

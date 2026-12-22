@@ -93,12 +93,12 @@ func TestStorageEndpoints(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	called := false
-	s.revealFileFn = func(p string) error { called = p == db; return nil }
+	s.osHooks.revealFile = func(p string) error { called = p == db; return nil }
 	body, _ := json.Marshal(map[string]string{"path": db})
 	if request("POST", "reveal", string(body), local) != 200 || !called {
 		t.Fatal(s.storage.Snapshot().Status)
 	}
-	s.revealFileFn = func(string) error { return os.ErrPermission }
+	s.osHooks.revealFile = func(string) error { return os.ErrPermission }
 	if request("POST", "reveal", string(body), local) != 500 {
 		t.Fatal("OS error")
 	}

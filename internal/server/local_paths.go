@@ -44,7 +44,7 @@ func (s *Server) handleReadClipboardPaths(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	reader := s.readClipboardPathsFn
+	reader := s.osHooks.readClipboardPaths
 	if reader == nil {
 		reader = readClipboardPathsOS
 	}
@@ -78,7 +78,7 @@ func (s *Server) handlePickFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	picker := s.pickFilesFn
+	picker := s.osHooks.pickFiles
 	if picker == nil {
 		picker = pickLocalFilesOS
 	}

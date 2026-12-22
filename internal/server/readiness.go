@@ -61,26 +61,26 @@ func (s *Server) EvaluateAgentsReadiness(ctx context.Context, agents []store.Age
 }
 
 func (s *Server) snapshotHarnessesMap() map[string]runtime.DetectedHarness {
-	s.harnessesMu.Lock()
-	defer s.harnessesMu.Unlock()
-	if len(s.harnessesCache) == 0 {
+	s.harnessState.mu.Lock()
+	defer s.harnessState.mu.Unlock()
+	if len(s.harnessState.cache) == 0 {
 		return nil
 	}
-	m := make(map[string]runtime.DetectedHarness, len(s.harnessesCache))
-	for _, h := range s.harnessesCache {
+	m := make(map[string]runtime.DetectedHarness, len(s.harnessState.cache))
+	for _, h := range s.harnessState.cache {
 		m[strings.ToLower(strings.TrimSpace(h.ID))] = h
 	}
 	return m
 }
 
 func (s *Server) snapshotAuthFailures() map[agentAuthFailureKey]string {
-	s.authFailureMu.RLock()
-	defer s.authFailureMu.RUnlock()
-	if len(s.runtimeAuthFailures) == 0 {
+	s.harnessState.authFailureMu.RLock()
+	defer s.harnessState.authFailureMu.RUnlock()
+	if len(s.harnessState.authFailures) == 0 {
 		return nil
 	}
-	m := make(map[agentAuthFailureKey]string, len(s.runtimeAuthFailures))
-	for k, v := range s.runtimeAuthFailures {
+	m := make(map[agentAuthFailureKey]string, len(s.harnessState.authFailures))
+	for k, v := range s.harnessState.authFailures {
 		m[k] = v
 	}
 	return m
@@ -169,13 +169,13 @@ func (s *Server) ReportAgentAuthFailure(agent store.Agent, reason string) {
 		reason = i18n.Pick(loc, "未登录或凭证无效", "Not signed in or invalid credentials")
 	}
 	key := memberFailureKey(agent)
-	s.authFailureMu.Lock()
-	if s.runtimeAuthFailures == nil {
-		s.runtimeAuthFailures = map[agentAuthFailureKey]string{}
+	s.harnessState.authFailureMu.Lock()
+	if s.harnessState.authFailures == nil {
+		s.harnessState.authFailures = map[agentAuthFailureKey]string{}
 	}
-	prev, existed := s.runtimeAuthFailures[key]
-	s.runtimeAuthFailures[key] = reason
-	s.authFailureMu.Unlock()
+	prev, existed := s.harnessState.authFailures[key]
+	s.harnessState.authFailures[key] = reason
+	s.harnessState.authFailureMu.Unlock()
 
 	if !existed || prev != reason {
 		s.publishAgentsChanged(context.Background(), nil)
@@ -188,12 +188,12 @@ func (s *Server) ClearAgentAuthFailure(agent store.Agent) {
 		return
 	}
 	key := memberFailureKey(agent)
-	s.authFailureMu.Lock()
-	_, existed := s.runtimeAuthFailures[key]
+	s.harnessState.authFailureMu.Lock()
+	_, existed := s.harnessState.authFailures[key]
 	if existed {
-		delete(s.runtimeAuthFailures, key)
+		delete(s.harnessState.authFailures, key)
 	}
-	s.authFailureMu.Unlock()
+	s.harnessState.authFailureMu.Unlock()
 
 	if existed {
 		s.publishAgentsChanged(context.Background(), nil)
@@ -207,15 +207,15 @@ func (s *Server) ClearAdapterAuthFailures(adapter string) bool {
 		return false
 	}
 	needle := strings.ToLower(strings.TrimSpace(adapter))
-	s.authFailureMu.Lock()
+	s.harnessState.authFailureMu.Lock()
 	changed := false
-	for k := range s.runtimeAuthFailures {
+	for k := range s.harnessState.authFailures {
 		if needle == "" || k.adapter == needle {
-			delete(s.runtimeAuthFailures, k)
+			delete(s.harnessState.authFailures, k)
 			changed = true
 		}
 	}
-	s.authFailureMu.Unlock()
+	s.harnessState.authFailureMu.Unlock()
 	return changed
 }
 

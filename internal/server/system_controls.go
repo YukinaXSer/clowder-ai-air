@@ -61,9 +61,9 @@ type SystemOpenResult struct {
 }
 
 func (s *Server) systemDataAndLogPaths() (dataDir, logPath string) {
-	s.feedbackMu.Lock()
-	dbPath := strings.TrimSpace(s.feedbackDataPath)
-	s.feedbackMu.Unlock()
+	s.diagnostics.feedback.mu.Lock()
+	dbPath := strings.TrimSpace(s.diagnostics.feedback.dataPath)
+	s.diagnostics.feedback.mu.Unlock()
 	if dbPath == "" {
 		return "", ""
 	}
@@ -94,24 +94,24 @@ func (s *Server) activeWorkingTopicTitles(ctx context.Context) []string {
 
 func (s *Server) handleGetSystemRuntime(w http.ResponseWriter, r *http.Request) {
 	local := localStorageRequest(r)
-	s.handoverMu.RLock()
-	hoFn := s.handoverFn
-	deferFn := s.deferRestartFn
-	coldFn := s.coldRestartFn
-	startedAt := s.startedAt
-	s.handoverMu.RUnlock()
+	s.lifecycle.handoverMu.RLock()
+	hoFn := s.lifecycle.handoverFn
+	deferFn := s.lifecycle.deferRestartFn
+	coldFn := s.lifecycle.coldRestartFn
+	startedAt := s.lifecycle.startedAt
+	s.lifecycle.handoverMu.RUnlock()
 
 	dataDir, logPath := s.systemDataAndLogPaths()
 	supportsHot := hoFn != nil && handoff.Supported()
 	info := SystemRuntimeInfo{
-		Version:             s.version,
+		Version:             s.serverVersion(),
 		OS:                  goruntime.GOOS,
 		PID:                 os.Getpid(),
-		ListenURL:           strings.TrimSpace(s.browserURL),
+		ListenURL:           strings.TrimSpace(s.browserState.url),
 		SupportsHotHandover: supportsHot,
 		CanRestart:          local && (hoFn != nil || coldFn != nil || deferFn != nil),
 		CanOpenLocalPaths:   local && dataDir != "",
-		PendingIdleRestart:  s.idleRestartPending.Load(),
+		PendingIdleRestart:  s.lifecycle.idleRestartPending.Load(),
 		WorkingTopics:       s.activeWorkingTopicTitles(r.Context()),
 	}
 	if !startedAt.IsZero() {
@@ -147,18 +147,18 @@ func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
 		reason = "ui manual restart"
 	}
 
-	s.handoverMu.RLock()
-	hoFn := s.handoverFn
-	plannedFn := s.plannedRestartFn
-	deferFn := s.deferRestartFn
-	coldFn := s.coldRestartFn
-	s.handoverMu.RUnlock()
+	s.lifecycle.handoverMu.RLock()
+	hoFn := s.lifecycle.handoverFn
+	plannedFn := s.lifecycle.plannedRestartFn
+	deferFn := s.lifecycle.deferRestartFn
+	coldFn := s.lifecycle.coldRestartFn
+	s.lifecycle.handoverMu.RUnlock()
 
 	working := s.activeWorkingTopicTitles(r.Context())
 
 	// 1. Hot handover path (Unix): seamless zero-downtime restart unless caller explicitly asked to wait for idle.
 	if hoFn != nil && mode != "when_idle" {
-		if !s.restartInFlight.CompareAndSwap(false, true) {
+		if !s.lifecycle.restartInFlight.CompareAndSwap(false, true) {
 			writeJSON(w, http.StatusAccepted, SystemRestartResult{
 				Status:        "restarting",
 				Strategy:      "hot_handover",
@@ -171,7 +171,7 @@ func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			if _, err := hoFn(ctx, HandoverRequest{Reason: reason}); err != nil {
-				s.restartInFlight.Store(false)
+				s.lifecycle.restartInFlight.Store(false)
 				log.Printf("warn: manual hot handover restart failed: %v", err)
 			}
 		}()
@@ -199,14 +199,14 @@ func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res, err := deferFn(r.Context(), DeferRestartRequest{
-			TargetVersion: s.version,
+			TargetVersion: s.serverVersion(),
 			Reason:        reason,
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		s.idleRestartPending.Store(res.Armed)
+		s.lifecycle.idleRestartPending.Store(res.Armed)
 		wt := res.WorkingTopics
 		if len(wt) == 0 {
 			wt = working
@@ -224,7 +224,7 @@ func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, errors.New("restart is not enabled on this instance"))
 		return
 	}
-	if !s.restartInFlight.CompareAndSwap(false, true) {
+	if !s.lifecycle.restartInFlight.CompareAndSwap(false, true) {
 		writeJSON(w, http.StatusAccepted, SystemRestartResult{
 			Status:        "restarting",
 			Strategy:      "planned_restart",
@@ -245,10 +245,10 @@ func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
 		if coldFn != nil {
 			err = coldFn(ctx, reason)
 		} else if deferFn != nil {
-			_, err = deferFn(ctx, DeferRestartRequest{TargetVersion: s.version, Reason: reason})
+			_, err = deferFn(ctx, DeferRestartRequest{TargetVersion: s.serverVersion(), Reason: reason})
 		}
 		if err != nil {
-			s.restartInFlight.Store(false)
+			s.lifecycle.restartInFlight.Store(false)
 			log.Printf("warn: manual cold restart failed: %v", err)
 		}
 	}()
@@ -280,7 +280,7 @@ func (s *Server) handleSystemOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	openFn := s.openFileFn
+	openFn := s.osHooks.openFile
 	if openFn == nil {
 		openFn = opener.OpenFile
 	}

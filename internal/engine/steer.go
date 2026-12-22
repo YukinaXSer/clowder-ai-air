@@ -47,7 +47,7 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, s
 func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
-	if e.shuttingDown {
+	if e.handover.shuttingDown {
 		e.mu.Unlock()
 		return false, errors.New("engine is shutting down")
 	}
@@ -164,10 +164,10 @@ func (e *Engine) cancelSlots(topicID, agentID string) bool {
 	matched := false
 	e.mu.Lock()
 	if agentID == "" {
-		if e.topicStopEpoch == nil {
-			e.topicStopEpoch = map[string]uint64{}
+		if e.slotCoord.topicStopEpoch == nil {
+			e.slotCoord.topicStopEpoch = map[string]uint64{}
 		}
-		e.topicStopEpoch[topicID]++
+		e.slotCoord.topicStopEpoch[topicID]++
 	}
 	for k, s := range e.slots {
 		if k.topicID != topicID {

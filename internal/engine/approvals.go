@@ -72,26 +72,26 @@ func (e *Engine) RegisterApprovalHandler(h ApprovalActionHandler) {
 	if h == nil || strings.TrimSpace(h.ActionType()) == "" {
 		return
 	}
-	e.approvalHandlersMu.Lock()
-	if e.approvalHandlers == nil {
-		e.approvalHandlers = map[string]ApprovalActionHandler{}
+	e.approvals.mu.Lock()
+	if e.approvals.handlers == nil {
+		e.approvals.handlers = map[string]ApprovalActionHandler{}
 	}
-	e.approvalHandlers[strings.TrimSpace(h.ActionType())] = h
-	e.approvalHandlersMu.Unlock()
+	e.approvals.handlers[strings.TrimSpace(h.ActionType())] = h
+	e.approvals.mu.Unlock()
 }
 
 func (e *Engine) lookupApprovalHandler(actionType string) (ApprovalActionHandler, bool) {
-	e.approvalHandlersMu.RLock()
-	defer e.approvalHandlersMu.RUnlock()
-	h, ok := e.approvalHandlers[strings.TrimSpace(actionType)]
+	e.approvals.mu.RLock()
+	defer e.approvals.mu.RUnlock()
+	h, ok := e.approvals.handlers[strings.TrimSpace(actionType)]
 	return h, ok
 }
 
 func (e *Engine) registeredApprovalActionTypes() []string {
-	e.approvalHandlersMu.RLock()
-	defer e.approvalHandlersMu.RUnlock()
-	types := make([]string, 0, len(e.approvalHandlers))
-	for k := range e.approvalHandlers {
+	e.approvals.mu.RLock()
+	defer e.approvals.mu.RUnlock()
+	types := make([]string, 0, len(e.approvals.handlers))
+	for k := range e.approvals.handlers {
 		types = append(types, k)
 	}
 	sort.Strings(types)

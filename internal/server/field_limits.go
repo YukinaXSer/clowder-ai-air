@@ -1,23 +1,8 @@
 package server
 
 import (
-	"errors"
-	"net/http"
-
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
-
-func writeStoreErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrFieldTooLong) || errors.Is(err, store.ErrInvalidTopicStatus) {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	writeErr(w, http.StatusInternalServerError, err)
-}
 
 func clipProjectForRead(p *store.Project) {
 	if v, ok := store.ClipRunes(p.Name, store.MaxTitleRunes); ok {

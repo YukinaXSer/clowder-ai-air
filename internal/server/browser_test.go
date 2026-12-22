@@ -45,17 +45,17 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 		OpenedExtensionsPage: true,
 		ActivatedBrowser:     true,
 	}
-	srv.detectBrowsersFn = func() []browser.BrowserInfo {
+	srv.osHooks.detectBrowsers = func() []browser.BrowserInfo {
 		return []browser.BrowserInfo{
 			{ID: "brave", Name: "Brave Browser", ExtensionsURL: "brave://extensions", Running: true, IsDefault: true},
 			{ID: "chrome", Name: "Google Chrome", ExtensionsURL: "chrome://extensions", Running: false, IsDefault: false},
 		}
 	}
-	srv.openExtensionsFn = func(opts browser.OpenOptions) (browser.OpenResult, error) {
+	srv.osHooks.openExtensions = func(opts browser.OpenOptions) (browser.OpenResult, error) {
 		openedOpts = append(openedOpts, opts)
 		return nextOpenResult, nil
 	}
-	srv.revealDirFn = func(dir string) error {
+	srv.osHooks.revealDir = func(dir string) error {
 		revealedDirs = append(revealedDirs, dir)
 		return nil
 	}
@@ -107,7 +107,7 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	}
 	srv2 := New(st, nil, runtime.NewDefaultRegistry())
 	defer srv2.Close()
-	if got := srv2.browser.Config(); got.IdleTimeoutSec != 240 || got.MaxTabsPerSession != 8 {
+	if got := srv2.browserState.relay.Config(); got.IdleTimeoutSec != 240 || got.MaxTabsPerSession != 8 {
 		t.Fatalf("persisted config not restored: %+v", got)
 	}
 
@@ -233,7 +233,7 @@ func TestBrowserUninstallFolderBehavior(t *testing.T) {
 	srv := New(st, nil, runtime.NewDefaultRegistry())
 	srv.SetLibraryManager(mgr)
 	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
-	srv.detectBrowsersFn = func() []browser.BrowserInfo { return nil }
+	srv.osHooks.detectBrowsers = func() []browser.BrowserInfo { return nil }
 	defer srv.Close()
 
 	doReq := func(method, path string, rawBody string) *httptest.ResponseRecorder {
@@ -334,7 +334,7 @@ func TestBrowserUninstallFolderBehavior(t *testing.T) {
 	if rec := doReq(http.MethodPost, "/api/v1/browser/install", `{}`); rec.Code != http.StatusOK {
 		t.Fatalf("POST install #2: %d %s", rec.Code, rec.Body.String())
 	}
-	srv.removeBrowserDirFn = func(dir string) error {
+	srv.osHooks.removeBrowserDir = func(dir string) error {
 		return errors.New("access is denied")
 	}
 	rec = doReq(http.MethodPost, "/api/v1/browser/uninstall", `{"removeFolder": true}`)
@@ -359,7 +359,7 @@ func TestBrowserUninstallFolderBehavior(t *testing.T) {
 	}
 
 	// 5. When folder is already absent, explicit removeFolder=true still succeeds cleanly without false error.
-	srv.removeBrowserDirFn = browser.Remove
+	srv.osHooks.removeBrowserDir = browser.Remove
 	if err := browser.Remove(extDir); err != nil {
 		t.Fatal(err)
 	}

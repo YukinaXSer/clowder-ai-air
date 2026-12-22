@@ -45,7 +45,7 @@ func defaultEndlessTuning() endlessTuning {
 // SetEndlessTuningForTest overrides endless-mode delays and session reset cadence for deterministic tests.
 func (e *Engine) SetEndlessTuningForTest(retrySchedule []time.Duration, noToolCooldown, stepDelay time.Duration, sessionResetEvery int) {
 	e.mu.Lock()
-	e.endless = endlessTuning{
+	e.endless.tuning = endlessTuning{
 		retrySchedule:    append([]time.Duration(nil), retrySchedule...),
 		noToolCooldown:   noToolCooldown,
 		stepDelay:        stepDelay,
@@ -56,7 +56,7 @@ func (e *Engine) SetEndlessTuningForTest(retrySchedule []time.Duration, noToolCo
 
 func (e *Engine) getEndlessTuning() endlessTuning {
 	e.mu.Lock()
-	t := e.endless
+	t := e.endless.tuning
 	e.mu.Unlock()
 	if len(t.retrySchedule) == 0 {
 		t.retrySchedule = append([]time.Duration(nil), defaultEndlessRetrySchedule...)
@@ -87,10 +87,10 @@ type endlessTimerEntry struct {
 // CancelEndlessTimer cancels any pending cooldown timer waiting to schedule the next endless round.
 func (e *Engine) CancelEndlessTimer(topicID string) {
 	e.mu.Lock()
-	e.endlessCancelEpoch[topicID]++
-	if entry, ok := e.endlessTimers[topicID]; ok {
+	e.endless.cancelEpoch[topicID]++
+	if entry, ok := e.endless.timers[topicID]; ok {
 		entry.cancel()
-		delete(e.endlessTimers, topicID)
+		delete(e.endless.timers, topicID)
 	}
 	e.mu.Unlock()
 }
@@ -139,7 +139,7 @@ func (e *Engine) IsTopicBusy(topicID string) bool {
 	if e.topicHasBusyLocked(topicID, "") {
 		return true
 	}
-	_, pending := e.endlessTimers[topicID]
+	_, pending := e.endless.timers[topicID]
 	return pending
 }
 
@@ -167,7 +167,7 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 	}
 
 	e.mu.Lock()
-	_, timerPending := e.endlessTimers[topicID]
+	_, timerPending := e.endless.timers[topicID]
 	busy := e.topicHasBusyLocked(topicID, "") || timerPending
 	e.mu.Unlock()
 	if busy {
@@ -278,11 +278,11 @@ func (e *Engine) latestPublicTrigger(ctx context.Context, topicID string) (store
 func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply *store.Message) bool {
 	ctx := context.Background()
 	e.mu.Lock()
-	if e.shuttingDown {
+	if e.handover.shuttingDown {
 		e.mu.Unlock()
 		return false
 	}
-	startEpoch := e.endlessCancelEpoch[topicID]
+	startEpoch := e.endless.cancelEpoch[topicID]
 	e.mu.Unlock()
 
 	tp, err := e.store.GetTopic(ctx, topicID)
@@ -328,7 +328,7 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	tp = updated
 
 	e.mu.Lock()
-	cancelled = e.endlessCancelEpoch[topicID] != startEpoch
+	cancelled = e.endless.cancelEpoch[topicID] != startEpoch
 	e.mu.Unlock()
 	if cancelled {
 		return true
@@ -342,8 +342,8 @@ func (e *Engine) claimEndlessTransition(topicID, finishingAgentID string, startE
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
-	_, timerPending := e.endlessTimers[topicID]
-	if e.endlessCancelEpoch[topicID] != startEpoch {
+	_, timerPending := e.endless.timers[topicID]
+	if e.endless.cancelEpoch[topicID] != startEpoch {
 		return 0, true, false
 	}
 	if otherBusy || timerPending {
@@ -351,16 +351,16 @@ func (e *Engine) claimEndlessTransition(topicID, finishingAgentID string, startE
 	}
 	// Atomically claim the topic's endless transition slot while holding e.mu so no
 	// concurrent settlement or dispatch can double-increment EndlessRounds.
-	e.endlessTimerSeq++
-	claimID = e.endlessTimerSeq
-	e.endlessTimers[topicID] = endlessTimerEntry{id: claimID, cancel: func() {}}
+	e.endless.timerSeq++
+	claimID = e.endless.timerSeq
+	e.endless.timers[topicID] = endlessTimerEntry{id: claimID, cancel: func() {}}
 	return claimID, false, false
 }
 
 func (e *Engine) releaseEndlessClaim(topicID string, claimID uint64) {
 	e.mu.Lock()
-	if cur, ok := e.endlessTimers[topicID]; ok && cur.id == claimID {
-		delete(e.endlessTimers, topicID)
+	if cur, ok := e.endless.timers[topicID]; ok && cur.id == claimID {
+		delete(e.endless.timers, topicID)
 	}
 	e.mu.Unlock()
 }
@@ -423,28 +423,28 @@ func (e *Engine) scheduleEndlessDispatch(
 	expectedEpoch uint64,
 ) {
 	e.mu.Lock()
-	if e.shuttingDown || e.endlessCancelEpoch[topicID] != expectedEpoch {
-		if prev, ok := e.endlessTimers[topicID]; ok {
+	if e.handover.shuttingDown || e.endless.cancelEpoch[topicID] != expectedEpoch {
+		if prev, ok := e.endless.timers[topicID]; ok {
 			prev.cancel()
-			delete(e.endlessTimers, topicID)
+			delete(e.endless.timers, topicID)
 		}
 		e.mu.Unlock()
 		return
 	}
-	if prev, ok := e.endlessTimers[topicID]; ok {
+	if prev, ok := e.endless.timers[topicID]; ok {
 		prev.cancel()
-		delete(e.endlessTimers, topicID)
+		delete(e.endless.timers, topicID)
 	}
-	e.endlessTimerSeq++
-	entryID := e.endlessTimerSeq
+	e.endless.timerSeq++
+	entryID := e.endless.timerSeq
 	timerCtx, cancel := context.WithCancel(context.Background())
-	e.endlessTimers[topicID] = endlessTimerEntry{id: entryID, cancel: cancel}
+	e.endless.timers[topicID] = endlessTimerEntry{id: entryID, cancel: cancel}
 	e.mu.Unlock()
 
 	clearTimer := func() {
 		e.mu.Lock()
-		if cur, ok := e.endlessTimers[topicID]; ok && cur.id == entryID {
-			delete(e.endlessTimers, topicID)
+		if cur, ok := e.endless.timers[topicID]; ok && cur.id == entryID {
+			delete(e.endless.timers, topicID)
 		}
 		e.mu.Unlock()
 	}

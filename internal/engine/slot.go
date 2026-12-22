@@ -280,7 +280,7 @@ func (e *Engine) dispatchParallelGroupTargets(
 		hopDepth:   hopDepth,
 		targets:    targets,
 		outcomes:   map[string]store.MessageStatus{},
-		stopEpoch:  e.topicStopEpoch[topicID],
+		stopEpoch:  e.slotCoord.topicStopEpoch[topicID],
 	}
 	e.mu.Unlock()
 	for _, id := range targets {
@@ -310,18 +310,18 @@ func (e *Engine) finalizeParallelLocked(g *parallelGroup) {
 		return
 	}
 	g.finalized = true
-	e.pendingParallelFinals[g.topicID]++
+	e.slotCoord.pendingParallelFinals[g.topicID]++
 	e.wg.Add(1)
 	go e.finishParallelGroup(g)
 }
 
 func (e *Engine) releaseParallelTopic(topicID string) {
 	e.mu.Lock()
-	e.pendingParallelFinals[topicID]--
-	if e.pendingParallelFinals[topicID] == 0 {
-		delete(e.pendingParallelFinals, topicID)
+	e.slotCoord.pendingParallelFinals[topicID]--
+	if e.slotCoord.pendingParallelFinals[topicID] == 0 {
+		delete(e.slotCoord.pendingParallelFinals, topicID)
 	}
-	idle := !e.draining && !e.shuttingDown && !e.topicHasBusyLocked(topicID, "")
+	idle := !e.handover.draining && !e.handover.shuttingDown && !e.topicHasBusyLocked(topicID, "")
 	e.mu.Unlock()
 	if idle {
 		e.settleWorkingTopicIfIdle(topicID)
@@ -362,7 +362,7 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 		hop++
 	}
 	e.mu.Lock()
-	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != g.stopEpoch
+	stopped := e.handover.shuttingDown || e.handover.draining || e.slotCoord.topicStopEpoch[topicID] != g.stopEpoch
 	e.mu.Unlock()
 	if stopped {
 		return
@@ -384,15 +384,15 @@ func (e *Engine) enqueue(task queuedTask) error {
 	key := slotKey{topicID: task.topicID, agentID: task.agentID}
 
 	e.mu.Lock()
-	if e.shuttingDown || e.resetPending {
+	if e.handover.shuttingDown || e.handover.resetPending {
 		e.mu.Unlock()
 		return errors.New("engine is shutting down")
 	}
-	if task.requireStopEpoch && task.stopEpoch != e.topicStopEpoch[task.topicID] {
+	if task.requireStopEpoch && task.stopEpoch != e.slotCoord.topicStopEpoch[task.topicID] {
 		e.mu.Unlock()
 		return context.Canceled
 	}
-	if g := task.parallel; g != nil && g.stopEpoch != e.topicStopEpoch[task.topicID] {
+	if g := task.parallel; g != nil && g.stopEpoch != e.slotCoord.topicStopEpoch[task.topicID] {
 		e.mu.Unlock()
 		return context.Canceled
 	}
@@ -484,10 +484,10 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 		s.activeMsgID = ""
 		s.activeSeg = nil
 		s.activeReturnTo = ""
-		onDrained := e.onSlotDrained
+		onDrained := e.handover.onSlotDrained
 		delete(e.slots, key)
 		stillBusy := e.topicHasBusyLocked(key.topicID, "")
-		skipSettle := e.draining || e.shuttingDown || e.pendingParallelFinals[key.topicID] > 0
+		skipSettle := e.handover.draining || e.handover.shuttingDown || e.slotCoord.pendingParallelFinals[key.topicID] > 0
 		e.mu.Unlock()
 		if !stillBusy && !skipSettle {
 			e.settleWorkingTopicIfIdle(key.topicID)

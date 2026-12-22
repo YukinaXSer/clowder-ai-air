@@ -49,9 +49,9 @@ func TestAutoGroupLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.harnessesMu.Lock()
-	s.harnessesCache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "only", EffortLevels: []string{"high"}}}}}
-	s.harnessesMu.Unlock()
+	s.harnessState.mu.Lock()
+	s.harnessState.cache = []runtime.DetectedHarness{{ID: "mock", ModelOptions: []runtime.ModelOption{{ID: "only", EffortLevels: []string{"high"}}}}}
+	s.harnessState.mu.Unlock()
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, httptest.NewRequest("PUT", "/api/v1/"+base+"/auto", strings.NewReader(`{"enabled":true,"agentId":"heavy"}`)))
 	if w.Code != 400 || !strings.Contains(request("GET", base+"/auto", ""), `"enabled":false`) {
@@ -91,17 +91,17 @@ func TestAutoGroupLifecycle(t *testing.T) {
 		other.ID = "excluded"
 		other.Projects = []store.Project{p}
 		s.registerAuto(ctx, other)
-		if s.auto.pending[other.ID] != nil {
+		if s.suggestState.auto.pending[other.ID] != nil {
 			t.Fatal("unexpected registration", other)
 		}
 	}
 	// An attachment-only batch must preserve the last actionable failure.
-	s.suggestMu.Lock()
-	s.auto.record(p.ID, "auth_or_quota", "quota")
-	s.auto.pending[attachment.ID].due = time.Now()
-	s.suggestMu.Unlock()
+	s.suggestState.mu.Lock()
+	s.suggestState.auto.record(p.ID, "auth_or_quota", "quota")
+	s.suggestState.auto.pending[attachment.ID].due = time.Now()
+	s.suggestState.mu.Unlock()
 	s.startAuto()
-	s.bgWG.Wait()
+	s.lifecycle.bgWG.Wait()
 	if !strings.Contains(request("GET", base+"/auto", ""), `"lastErrorCode":"auth_or_quota"`) {
 		t.Fatal("deferred batch cleared previous failure")
 	}

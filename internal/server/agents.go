@@ -287,12 +287,8 @@ type agentUpdatePayload struct {
 func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	existing, err := s.store.GetAgent(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -540,12 +536,8 @@ func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accou
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	cleanup, err := s.store.DeleteAgentWithCleanup(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if s.engine != nil {
@@ -557,8 +549,8 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	if s.companion != nil {
 		_ = s.companion.HandleAgentDeleted(r.Context(), id)
 	}
-	if s.friends != nil {
-		s.friends.HandleAgentDeleted(id)
+	if s.remoteState.friends != nil {
+		s.remoteState.friends.HandleAgentDeleted(id)
 	}
 	s.clearDeletedAgentFromMemory(r.Context(), id)
 	s.publishAgentsChanged(r.Context(), nil)

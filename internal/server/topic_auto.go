@@ -21,7 +21,7 @@ type autoEntry struct {
 	created, due time.Time
 }
 
-// All fields are protected by suggestMu. A single timer wakes the next
+// All fields are protected by suggestState.mu. A single timer wakes the next
 // project batch. During classification the worker owns the next wakeup.
 type autoGroups struct {
 	pending map[string]*autoEntry
@@ -36,12 +36,8 @@ func (s *Server) handleAutoGroups(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx := r.Context()
 	cfg, err := s.store.GetAutoGroup(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, 404, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, 500, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if r.Method == "PUT" {
@@ -86,9 +82,9 @@ func (s *Server) handleAutoGroups(w http.ResponseWriter, r *http.Request) {
 		s.forgetProject(id)
 		s.publishProjectsChanged(ctx, "")
 	}
-	s.suggestMu.Lock()
-	last := s.auto.last[id]
-	s.suggestMu.Unlock()
+	s.suggestState.mu.Lock()
+	last := s.suggestState.auto.last[id]
+	s.suggestState.mu.Unlock()
 	writeJSON(w, 200, struct {
 		store.AutoGroupConfig
 		autoStatus
@@ -104,12 +100,12 @@ func (s *Server) registerAuto(ctx context.Context, t store.Topic) {
 	if err != nil || !cfg.Enabled {
 		return
 	}
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	if s.suggestClosed {
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	if s.suggestState.closed {
 		return
 	}
-	a := &s.auto
+	a := &s.suggestState.auto
 	if a.pending == nil {
 		a.pending = make(map[string]*autoEntry)
 	}
@@ -126,18 +122,18 @@ func (s *Server) registerAuto(ctx context.Context, t store.Topic) {
 }
 
 func (s *Server) publicCompleted(id string) {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	e := s.auto.pending[id]
-	if e == nil || s.suggestClosed || !e.due.IsZero() {
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	e := s.suggestState.auto.pending[id]
+	if e == nil || s.suggestState.closed || !e.due.IsZero() {
 		return
 	}
 	if time.Since(e.created) >= 2*time.Hour {
-		delete(s.auto.pending, id)
+		delete(s.suggestState.auto.pending, id)
 		return
 	}
 	e.due = time.Now().Add(10 * time.Second)
-	if s.auto.timer == nil && s.auto.running == "" {
+	if s.suggestState.auto.timer == nil && s.suggestState.auto.running == "" {
 		s.scheduleAutoLocked()
 	}
 }
@@ -159,9 +155,9 @@ func (a *autoGroups) stop() {
 }
 
 func (s *Server) forgetProject(project string) {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	a := &s.auto
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	a := &s.suggestState.auto
 	a.cancelRun(project)
 	delete(a.last, project)
 	for id, e := range a.pending {
@@ -172,9 +168,9 @@ func (s *Server) forgetProject(project string) {
 }
 
 func (s *Server) forgetTopic(id string) {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	a := &s.auto
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	a := &s.suggestState.auto
 	delete(a.pending, id)
 	if a.active[id] {
 		delete(a.active, id)
@@ -185,8 +181,8 @@ func (s *Server) forgetTopic(id string) {
 }
 
 func (s *Server) scheduleAutoLocked() {
-	a := &s.auto
-	if s.suggestClosed {
+	a := &s.suggestState.auto
+	if s.suggestState.closed {
 		return
 	}
 	var first *autoEntry
@@ -205,11 +201,11 @@ func (s *Server) scheduleAutoLocked() {
 }
 
 func (s *Server) startAuto() {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	a := &s.auto
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	a := &s.suggestState.auto
 	a.timer = nil
-	if s.suggestClosed {
+	if s.suggestState.closed {
 		return
 	}
 	project := ""
@@ -240,7 +236,7 @@ func (s *Server) startAuto() {
 			}
 		}
 	}
-	if t := s.suggestTasks[project]; t != nil && (t.Status == "running" || t.Status == "done" || t.Status == "partial_error") {
+	if t := s.suggestState.tasks[project]; t != nil && (t.Status == "running" || t.Status == "done" || t.Status == "partial_error") {
 		for _, id := range ids {
 			delete(a.pending, id)
 		}
@@ -251,14 +247,14 @@ func (s *Server) startAuto() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	a.running, a.cancel = project, cancel
-	s.bgWG.Add(1)
+	s.lifecycle.bgWG.Add(1)
 	go func() {
-		defer s.bgWG.Done()
+		defer s.lifecycle.bgWG.Done()
 		defer cancel()
 		ran, err := s.runAuto(ctx, project, ids)
-		s.suggestMu.Lock()
-		defer s.suggestMu.Unlock()
-		if (ran || err != nil) && !s.suggestClosed && !errors.Is(ctx.Err(), context.Canceled) {
+		s.suggestState.mu.Lock()
+		defer s.suggestState.mu.Unlock()
+		if (ran || err != nil) && !s.suggestState.closed && !errors.Is(ctx.Err(), context.Canceled) {
 			var code, msg string
 			if err != nil {
 				code, msg, _ = suggestionError(err)
@@ -291,19 +287,19 @@ func (s *Server) runAuto(ctx context.Context, project string, ids []string) (boo
 		}
 		titles[t.ID] = t.Title
 	}
-	s.suggestMu.Lock()
+	s.suggestState.mu.Lock()
 	for _, id := range ids {
 		if !waiting[id] {
-			delete(s.auto.pending, id)
+			delete(s.suggestState.auto.pending, id)
 		}
-		if !s.auto.active[id] {
+		if !s.suggestState.auto.active[id] {
 			delete(titles, id)
 		}
 		if _, ok := titles[id]; !ok {
-			delete(s.auto.active, id)
+			delete(s.suggestState.auto.active, id)
 		}
 	}
-	s.suggestMu.Unlock()
+	s.suggestState.mu.Unlock()
 	if err != nil || len(titles) == 0 {
 		return false, err
 	}
@@ -319,16 +315,16 @@ func (s *Server) runAuto(ctx context.Context, project string, ids []string) (boo
 	if err != nil {
 		return true, err
 	}
-	s.suggestMu.Lock()
+	s.suggestState.mu.Lock()
 	var rows []store.Assignment
-	if !s.suggestClosed && ctx.Err() == nil {
+	if !s.suggestState.closed && ctx.Err() == nil {
 		for id, name := range matches {
-			if s.auto.active[id] {
+			if s.suggestState.auto.active[id] {
 				rows = append(rows, store.Assignment{TopicID: id, GroupName: name})
 			}
 		}
 	}
-	s.suggestMu.Unlock()
+	s.suggestState.mu.Unlock()
 	if len(rows) == 0 {
 		return true, ctx.Err()
 	}

@@ -59,7 +59,7 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 
 func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult, error) {
 	e.mu.Lock()
-	reset := e.resetPending
+	reset := e.handover.resetPending
 	e.mu.Unlock()
 	if reset {
 		return PostResult{}, errors.New("factory reset in progress")

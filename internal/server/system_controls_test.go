@@ -29,9 +29,9 @@ func newSystemControlTestServer(t *testing.T) (*Server, string) {
 	srv.SetFeedbackDataPath(dbPath)
 	srv.SetVersion("v2.0.39")
 	srv.SetBrowserEnv("http://127.0.0.1:4200", "")
-	srv.handoverMu.Lock()
-	srv.startedAt = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	srv.handoverMu.Unlock()
+	srv.lifecycle.handoverMu.Lock()
+	srv.lifecycle.startedAt = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	srv.lifecycle.handoverMu.Unlock()
 	return srv, dir
 }
 
@@ -171,7 +171,7 @@ func TestSystemRestartHotHandoverAndColdPaths(t *testing.T) {
 	if err := json.Unmarshal(recIdle.Body.Bytes(), &idleRes); err != nil {
 		t.Fatalf("decode idle res: %v", err)
 	}
-	if idleRes.Status != "waiting_idle" || idleRes.Strategy != "deferred_idle" || !deferCalled || !srvCold.idleRestartPending.Load() {
+	if idleRes.Status != "waiting_idle" || idleRes.Strategy != "deferred_idle" || !deferCalled || !srvCold.lifecycle.idleRestartPending.Load() {
 		t.Fatalf("unexpected idle restart result: %+v deferCalled=%v", idleRes, deferCalled)
 	}
 
@@ -203,7 +203,7 @@ func TestSystemOpenLogAndDataDir(t *testing.T) {
 	t.Parallel()
 	srv, dir := newSystemControlTestServer(t)
 	var opened []string
-	srv.openFileFn = func(p string) error {
+	srv.osHooks.openFile = func(p string) error {
 		opened = append(opened, p)
 		return nil
 	}

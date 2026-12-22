@@ -52,7 +52,7 @@ func TestServerNoRawRequestBodyJSONDecode(t *testing.T) {
 				continue
 			}
 			// decodeJSONWithOptions is the sole sanctioned JSON body decoding chokepoint.
-			if name == "sse_fs_http.go" && fn.Name.Name == "decodeJSONWithOptions" {
+			if name == "respond.go" && fn.Name.Name == "decodeJSONWithOptions" {
 				continue
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {

@@ -132,11 +132,7 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		WakePolicy:      body.WakePolicy,
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
@@ -180,11 +176,7 @@ func (s *Server) handleCancelApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	settled, err := s.engine.CancelApproval(r.Context(), id, body.Reason)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, errors.New("审批单不存在"))
-			return
-		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFoundMsg(w, http.StatusBadRequest, err, "审批单不存在")
 		return
 	}
 	writeJSON(w, http.StatusOK, settled)

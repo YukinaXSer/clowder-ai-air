@@ -25,21 +25,21 @@ var memoryStripEnv = []string{"CLOWDER_TOPIC_ID", "CLOWDER_MESSAGE_ID", "CLOWDER
 // SetMemoryDir overrides the directory used for the independent memory.db.
 func (s *Server) SetMemoryDir(dir string) {
 	dir = strings.TrimSpace(dir)
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	if s.draining.Load() || s.memoryPaused {
+	s.memoryState.mu.Lock()
+	defer s.memoryState.mu.Unlock()
+	if s.lifecycle.draining.Load() || s.memoryState.paused {
 		return
 	}
-	s.memoryDir = dir
+	s.memoryState.dir = dir
 	s.openMemoryLocked(dir)
 }
 
 // ResumeMemory restores persisted automation after activation or handover rollback.
 func (s *Server) ResumeMemory() {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	s.memoryPaused = false
-	if s.memory == nil && !s.draining.Load() {
+	s.memoryState.mu.Lock()
+	defer s.memoryState.mu.Unlock()
+	s.memoryState.paused = false
+	if s.memoryState.svc == nil && !s.lifecycle.draining.Load() {
 		s.initMemoryLocked(true)
 	}
 }
@@ -49,9 +49,9 @@ func (s *Server) clearDeletedAgentFromMemory(ctx context.Context, deletedID stri
 	if deletedID == "" {
 		return
 	}
-	s.memoryMu.Lock()
-	svc := s.memory
-	s.memoryMu.Unlock()
+	s.memoryState.mu.Lock()
+	svc := s.memoryState.svc
+	s.memoryState.mu.Unlock()
 	if svc == nil {
 		return
 	}
@@ -66,7 +66,7 @@ func (s *Server) clearDeletedAgentFromMemory(ctx context.Context, deletedID stri
 	_, _ = svc.SetConfig(ctx, cfg)
 }
 func (s *Server) initMemoryLocked(requireExisting bool) {
-	dir := strings.TrimSpace(s.memoryDir)
+	dir := strings.TrimSpace(s.memoryState.dir)
 	if dir == "" && s.store != nil {
 		if p := s.store.Path(); p != "" && p != ":memory:" {
 			dir = filepath.Dir(p)
@@ -80,69 +80,69 @@ func (s *Server) initMemoryLocked(requireExisting bool) {
 			return
 		}
 	}
-	s.memoryDir = dir
+	s.memoryState.dir = dir
 	s.openMemoryLocked(dir)
 }
 func (s *Server) openMemoryLocked(dir string) {
-	if s.memory != nil {
-		_ = s.memory.Close()
+	if s.memoryState.svc != nil {
+		_ = s.memoryState.svc.Close()
 	}
 	opts := []memory.Option{memory.WithCompleter(s.completeMemory)}
-	if s.memoryExtractTimeout > 0 {
-		opts = append(opts, memory.WithExtractTimeout(s.memoryExtractTimeout))
+	if s.memoryState.extractTimeout > 0 {
+		opts = append(opts, memory.WithExtractTimeout(s.memoryState.extractTimeout))
 	}
-	if s.memoryDreamTimeout > 0 {
-		opts = append(opts, memory.WithDreamTimeout(s.memoryDreamTimeout))
+	if s.memoryState.dreamTimeout > 0 {
+		opts = append(opts, memory.WithDreamTimeout(s.memoryState.dreamTimeout))
 	}
 	if s.engine != nil {
 		opts = append(opts, memory.WithNotifier(s.bindMemoryNotifier))
 	}
-	s.memory, _ = memory.NewService(dir, opts...)
+	s.memoryState.svc, _ = memory.NewService(dir, opts...)
 }
 
 func (s *Server) memoryFallbackTimeout() time.Duration {
-	s.memoryMu.RLock()
-	d := s.memoryExtractTimeout
-	s.memoryMu.RUnlock()
+	s.memoryState.mu.RLock()
+	d := s.memoryState.extractTimeout
+	s.memoryState.mu.RUnlock()
 	if d > 0 {
 		return d
 	}
 	return memoryCompleterTimeout
 }
 func (s *Server) memoryService() *memory.Service {
-	s.memoryMu.RLock()
-	svc := s.memory
-	s.memoryMu.RUnlock()
+	s.memoryState.mu.RLock()
+	svc := s.memoryState.svc
+	s.memoryState.mu.RUnlock()
 	if svc != nil {
 		return svc
 	}
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	if s.memory == nil && !s.draining.Load() && !s.memoryPaused {
+	s.memoryState.mu.Lock()
+	defer s.memoryState.mu.Unlock()
+	if s.memoryState.svc == nil && !s.lifecycle.draining.Load() && !s.memoryState.paused {
 		s.initMemoryLocked(false)
 	}
-	return s.memory
+	return s.memoryState.svc
 }
 
 // PauseMemory stops the worker before the successor can accept requests.
 func (s *Server) PauseMemory() {
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
-	s.memoryPaused = true
+	s.memoryState.mu.Lock()
+	defer s.memoryState.mu.Unlock()
+	s.memoryState.paused = true
 	s.closeMemoryLocked()
 }
 func (s *Server) closeMemory() {
 	if s == nil {
 		return
 	}
-	s.memoryMu.Lock()
-	defer s.memoryMu.Unlock()
+	s.memoryState.mu.Lock()
+	defer s.memoryState.mu.Unlock()
 	s.closeMemoryLocked()
 }
 func (s *Server) closeMemoryLocked() {
-	if s.memory != nil {
-		_ = s.memory.Close()
-		s.memory = nil
+	if s.memoryState.svc != nil {
+		_ = s.memoryState.svc.Close()
+		s.memoryState.svc = nil
 	}
 	if s.engine != nil {
 		s.engine.SetTurnRecorder(nil)

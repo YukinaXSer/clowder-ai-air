@@ -491,12 +491,12 @@ func (sb *streamBuffer) flushSnapshot(prevContentRev, prevThinkingRev, prevTools
 
 func (e *Engine) registerStream(topicID, messageID string) *streamBuffer {
 	sb := newStreamBuffer(topicID, messageID)
-	e.streamMu.Lock()
-	if e.streams == nil {
-		e.streams = map[string]*streamBuffer{}
+	e.streams.mu.Lock()
+	if e.streams.bufs == nil {
+		e.streams.bufs = map[string]*streamBuffer{}
 	}
-	e.streams[messageID] = sb
-	e.streamMu.Unlock()
+	e.streams.bufs[messageID] = sb
+	e.streams.mu.Unlock()
 	return sb
 }
 
@@ -504,18 +504,18 @@ func (e *Engine) unregisterStream(messageID string) {
 	if messageID == "" {
 		return
 	}
-	e.streamMu.Lock()
-	delete(e.streams, messageID)
-	e.streamMu.Unlock()
+	e.streams.mu.Lock()
+	delete(e.streams.bufs, messageID)
+	e.streams.mu.Unlock()
 }
 
 func (e *Engine) getStreamBuffer(messageID string) *streamBuffer {
 	if messageID == "" {
 		return nil
 	}
-	e.streamMu.RLock()
-	sb := e.streams[messageID]
-	e.streamMu.RUnlock()
+	e.streams.mu.RLock()
+	sb := e.streams.bufs[messageID]
+	e.streams.mu.RUnlock()
 	return sb
 }
 
@@ -564,9 +564,9 @@ func (e *Engine) FlushActiveStreams() {
 		seg.flush()
 	}
 
-	e.streamMu.RLock()
-	for _, sb := range e.streams {
+	e.streams.mu.RLock()
+	for _, sb := range e.streams.bufs {
 		sb.requestFlush()
 	}
-	e.streamMu.RUnlock()
+	e.streams.mu.RUnlock()
 }

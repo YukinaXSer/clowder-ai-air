@@ -39,81 +39,96 @@ import (
 //go:embed all:webdist
 var embeddedWeb embed.FS
 
-type Server struct {
-	storage              *storage.Manager
-	store                *store.Store
-	engine               *engine.Engine
-	runners              *runtime.Registry
-	library              *library.Manager
-	mcpRouterMu          sync.Mutex
-	mcpRouter            *mcprouter.Service
-	companion            *companion.Manager
-	accounts             *accounts.Manager
-	plugins              *plugins.Manager
-	browser              *browser.Relay
-	webSearch            *websearch.Service
-	terms                *term.Manager
-	memoryMu             sync.RWMutex
-	memoryPaused         bool
-	memory               *memory.Service
-	memoryDir            string
-	memoryExtractTimeout time.Duration
-	memoryDreamTimeout   time.Duration
-	relay                *relay.Manager
-	friends              *friends.Manager
-	reservedPortsMu      sync.RWMutex
-	reservedPorts        []int
-	browserURL           string
-	browserBin           string
-	quotas               *usage.QuotaService
-	scheduler            *scheduler.Scheduler
-	autoArchiver         *autoArchiveLoop
-	cliUpdateLoop        *cliUpdateLoop
-	mux                  *http.ServeMux
-	fsWatcher            *fsWatcher
-	version              string
-	buildDate            string
+type serverLibraryState struct {
+	mgr         *library.Manager
+	mcpRouterMu sync.Mutex
+	mcpRouter   *mcprouter.Service
+}
 
-	commonsMu           sync.Mutex
-	suggestMu           sync.Mutex
-	suggestTasks        map[string]*suggestTask
-	suggestClosed       bool
-	auto                autoGroups
-	commonsPathOverride string
-	commonsWatcher      *commonsWatcher
+type serverRemoteState struct {
+	relay           *relay.Manager
+	friends         *friends.Manager
+	reservedPortsMu sync.RWMutex
+	reservedPorts   []int
+}
 
-	pickDirFn            func(ctx context.Context) (string, error)
-	pickFilesFn          func(ctx context.Context) ([]string, error)
-	readClipboardPathsFn func(ctx context.Context) ([]string, error)
+type serverMemoryState struct {
+	mu             sync.RWMutex
+	paused         bool
+	svc            *memory.Service
+	dir            string
+	extractTimeout time.Duration
+	dreamTimeout   time.Duration
+}
 
-	openExtensionsFn     func(opts browser.OpenOptions) (browser.OpenResult, error)
-	detectBrowsersFn     func() []browser.BrowserInfo
-	revealDirFn          func(dir string) error
-	removeBrowserDirFn   func(dir string) error
-	revealFileFn         func(path string) error
-	openFileFn           func(path string) error
-	openURLFn            func(rawURL string) error
-	workDownloadsFn      func() (string, error)
-	workSnapshotRenameFn func(oldPath, newPath string) error
+type serverBrowserState struct {
+	relay         *browser.Relay
+	url           string
+	bin           string
+	detectedMu    sync.Mutex
+	detectedCache []browser.BrowserInfo
+	detectedAt    time.Time
+}
 
-	detectedBrowsersMu    sync.Mutex
-	detectedBrowsersCache []browser.BrowserInfo
-	detectedBrowsersAt    time.Time
+type serverHarnessState struct {
+	mu              sync.Mutex
+	cache           []runtime.DetectedHarness
+	inFlight        chan struct{}
+	detectFn        func(context.Context) []runtime.DetectedHarness
+	autoProvisionMu sync.Mutex
+	loginMgr        *runtime.LoginManager
+	authFailureMu   sync.RWMutex
+	authFailures    map[agentAuthFailureKey]string
+}
 
-	harnessesMu         sync.Mutex
-	harnessesCache      []runtime.DetectedHarness
-	harnessesInFlight   chan struct{}
-	detectHarnessesFn   func(context.Context) []runtime.DetectedHarness
-	autoProvisionMu     sync.Mutex
-	loginMgr            *runtime.LoginManager
-	authFailureMu       sync.RWMutex
-	runtimeAuthFailures map[agentAuthFailureKey]string
+type serverSuggestState struct {
+	mu     sync.Mutex
+	tasks  map[string]*suggestTask
+	closed bool
+	auto   autoGroups
+}
 
+type serverCommonsState struct {
+	mu           sync.Mutex
+	pathOverride string
+	watcher      *commonsWatcher
+}
+
+type serverUpdateState struct {
+	version                  string
+	buildDate                string
+	appMu                    sync.Mutex
+	appMgr                   *serverUpdateManager
+	cliMu                    sync.Mutex
+	cliMgr                   *cliupdate.Manager
+	cliLoop                  *cliUpdateLoop
+	cliDismissedMu           sync.Mutex
+	cliWorkingTopicsOverride func(context.Context) map[string][]cliupdate.WorkingTopicRef
+}
+
+type serverClientErrState struct {
+	mu          sync.Mutex
+	windowStart time.Time
+	count       int
+	logFn       func(string)
+}
+
+type serverFeedbackState struct {
+	mu       sync.Mutex
+	dataPath string
+}
+
+type serverDiagnosticsState struct {
+	clientErr serverClientErrState
+	feedback  serverFeedbackState
+}
+
+type serverLifecycle struct {
 	draining           atomic.Bool
-	lifeMu             sync.Mutex
-	lifeCtx            context.Context
-	lifeCancel         context.CancelFunc
-	lifeClosed         bool
+	mu                 sync.Mutex
+	ctx                context.Context
+	cancel             context.CancelFunc
+	closed             bool
 	bgWG               sync.WaitGroup
 	sseStopOnce        sync.Once
 	sseStopCh          chan struct{}
@@ -125,24 +140,51 @@ type Server struct {
 	restartInFlight    atomic.Bool
 	idleRestartPending atomic.Bool
 	startedAt          time.Time
+	autoArchiver       *autoArchiveLoop
+}
 
-	updateMu  sync.Mutex
-	updateMgr *serverUpdateManager
+type serverOSHooks struct {
+	pickDir            func(ctx context.Context) (string, error)
+	pickFiles          func(ctx context.Context) ([]string, error)
+	readClipboardPaths func(ctx context.Context) ([]string, error)
+	openExtensions     func(opts browser.OpenOptions) (browser.OpenResult, error)
+	detectBrowsers     func() []browser.BrowserInfo
+	revealDir          func(dir string) error
+	removeBrowserDir   func(dir string) error
+	revealFile         func(path string) error
+	openFile           func(path string) error
+	openURL            func(rawURL string) error
+	workDownloads      func() (string, error)
+	workSnapshotRename func(oldPath, newPath string) error
+}
 
-	cliUpdateMu              sync.Mutex
-	cliUpdateMgr             *cliupdate.Manager
-	cliDismissedMu           sync.Mutex
-	cliWorkingTopicsOverride func(context.Context) map[string][]cliupdate.WorkingTopicRef
-
-	clientErrMu          sync.Mutex
-	clientErrWindowStart time.Time
-	clientErrCount       int
-	clientErrLogFn       func(string)
-
+type Server struct {
+	store         *store.Store
+	engine        *engine.Engine
+	runners       *runtime.Registry
+	mux           *http.ServeMux
+	storage       *storage.Manager
+	companion     *companion.Manager
+	accounts      *accounts.Manager
+	plugins       *plugins.Manager
+	webSearch     *websearch.Service
+	terms         *term.Manager
+	quotas        *usage.QuotaService
+	scheduler     *scheduler.Scheduler
+	fsWatcher     *fsWatcher
 	ingestLimiter *ingestRateLimiter
 
-	feedbackMu       sync.Mutex
-	feedbackDataPath string
+	libraryState serverLibraryState
+	remoteState  serverRemoteState
+	memoryState  serverMemoryState
+	browserState serverBrowserState
+	harnessState serverHarnessState
+	suggestState serverSuggestState
+	commonsState serverCommonsState
+	updateState  serverUpdateState
+	diagnostics  serverDiagnosticsState
+	lifecycle    serverLifecycle
+	osHooks      serverOSHooks
 }
 
 // HandoverRequest configures an in-place hot handover triggered via POST /api/v1/local/handover.
@@ -201,31 +243,37 @@ type DeferRestartResult struct {
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:                st,
-		engine:               eng,
-		runners:              runners,
-		browser:              browser.NewRelay(),
-		webSearch:            websearch.NewService(),
-		terms:                term.NewManager(),
-		quotas:               usage.NewQuotaService(st),
-		scheduler:            scheduler.New(st, eng),
-		autoArchiver:         newAutoArchiveLoop(eng),
-		mux:                  http.NewServeMux(),
-		pickDirFn:            pickLocalFolderOS,
-		pickFilesFn:          pickLocalFilesOS,
-		readClipboardPathsFn: readClipboardPathsOS,
-		openExtensionsFn:     browser.OpenExtensions,
-		detectBrowsersFn:     browser.DetectBrowsers,
-		revealDirFn:          browser.RevealExtensionDir,
-		removeBrowserDirFn:   browser.Remove,
-		revealFileFn:         opener.RevealPath,
-		openFileFn:           opener.OpenFile,
-		openURLFn:            openExternalURLOS,
-		workDownloadsFn:      defaultWorkDownloadsDir,
-		lifeCtx:              lifeCtx,
-		lifeCancel:           lifeCancel,
-		sseStopCh:            make(chan struct{}),
-		ingestLimiter:        newIngestRateLimiter(defaultIngestRateLimit, defaultIngestRateWindow),
+		store:         st,
+		engine:        eng,
+		runners:       runners,
+		webSearch:     websearch.NewService(),
+		terms:         term.NewManager(),
+		quotas:        usage.NewQuotaService(st),
+		scheduler:     scheduler.New(st, eng),
+		mux:           http.NewServeMux(),
+		ingestLimiter: newIngestRateLimiter(defaultIngestRateLimit, defaultIngestRateWindow),
+		browserState: serverBrowserState{
+			relay: browser.NewRelay(),
+		},
+		lifecycle: serverLifecycle{
+			ctx:          lifeCtx,
+			cancel:       lifeCancel,
+			sseStopCh:    make(chan struct{}),
+			autoArchiver: newAutoArchiveLoop(eng),
+		},
+		osHooks: serverOSHooks{
+			pickDir:            pickLocalFolderOS,
+			pickFiles:          pickLocalFilesOS,
+			readClipboardPaths: readClipboardPathsOS,
+			openExtensions:     browser.OpenExtensions,
+			detectBrowsers:     browser.DetectBrowsers,
+			revealDir:          browser.RevealExtensionDir,
+			removeBrowserDir:   browser.Remove,
+			revealFile:         opener.RevealPath,
+			openFile:           opener.OpenFile,
+			openURL:            openExternalURLOS,
+			workDownloads:      defaultWorkDownloadsDir,
+		},
 	}
 
 	if eng != nil {
@@ -238,12 +286,12 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 			})
 		})
 	}
-	s.loginMgr = runtime.NewLoginManager(func(adapter string) {
+	s.harnessState.loginMgr = runtime.NewLoginManager(func(adapter string) {
 		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
 		s.ClearAdapterAuthFailures(adapter)
-		s.harnessesMu.Lock()
-		s.harnessesCache = nil
-		s.harnessesMu.Unlock()
+		s.harnessState.mu.Lock()
+		s.harnessState.cache = nil
+		s.harnessState.mu.Unlock()
 		if s.maybeAutoProvisionForAdapter(s.lifeCtxOrBg(), adapter) > 0 {
 			s.publishAgentsChanged(s.lifeCtxOrBg(), nil)
 		}
@@ -251,7 +299,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
-	s.cliUpdateLoop = newCLIUpdateLoop(s)
+	s.updateState.cliLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
 		eng.SetAgentReadinessResolver(s.EvaluateAgentsReadiness)
@@ -272,10 +320,21 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 }
 
 func (s *Server) SetVersion(v string) {
-	s.version = strings.TrimSpace(v)
-	if s.updateMgr != nil {
-		s.updateMgr.setVersion(s.version)
+	trimmed := strings.TrimSpace(v)
+	s.updateState.appMu.Lock()
+	s.updateState.version = trimmed
+	mgr := s.updateState.appMgr
+	s.updateState.appMu.Unlock()
+	if mgr != nil {
+		mgr.setVersion(trimmed)
 	}
+}
+
+func (s *Server) serverVersion() string {
+	s.updateState.appMu.Lock()
+	v := s.updateState.version
+	s.updateState.appMu.Unlock()
+	return v
 }
 
 // SetReservedPorts records local TCP ports owned by this server instance
@@ -294,10 +353,10 @@ func (s *Server) SetReservedPorts(ports ...int) {
 		seen[p] = struct{}{}
 		clean = append(clean, p)
 	}
-	s.reservedPortsMu.Lock()
-	s.reservedPorts = clean
-	fm := s.friends
-	s.reservedPortsMu.Unlock()
+	s.remoteState.reservedPortsMu.Lock()
+	s.remoteState.reservedPorts = clean
+	fm := s.remoteState.friends
+	s.remoteState.reservedPortsMu.Unlock()
 	if fm != nil {
 		fm.SetReservedPorts(clean...)
 	}
@@ -307,9 +366,9 @@ func (s *Server) SetReservedPorts(ports ...int) {
 // accounts vault, remote E2EE relay, and cat-friends manager) anchored at absData so
 // localserver does not duplicate server-side subsystem composition.
 func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string, startedAt time.Time) {
-	s.handoverMu.Lock()
-	s.startedAt = startedAt
-	s.handoverMu.Unlock()
+	s.lifecycle.handoverMu.Lock()
+	s.lifecycle.startedAt = startedAt
+	s.lifecycle.handoverMu.Unlock()
 	s.SetFeedbackDataPath(absData)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	s.SetLibraryManager(libMgr)
@@ -334,31 +393,31 @@ func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string,
 
 // SetHandoverHandler registers the callback invoked by POST /api/v1/local/handover.
 func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverRequest) (HandoverResult, error)) {
-	s.handoverMu.Lock()
-	s.handoverFn = fn
-	s.handoverMu.Unlock()
+	s.lifecycle.handoverMu.Lock()
+	s.lifecycle.handoverFn = fn
+	s.lifecycle.handoverMu.Unlock()
 }
 
 // SetPlannedRestartHandler registers the callback invoked by POST /api/v1/local/planned-restart.
 func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)) {
-	s.handoverMu.Lock()
-	s.plannedRestartFn = fn
-	s.handoverMu.Unlock()
+	s.lifecycle.handoverMu.Lock()
+	s.lifecycle.plannedRestartFn = fn
+	s.lifecycle.handoverMu.Unlock()
 }
 
 // SetDeferRestartHandler registers the callback invoked by POST /api/v1/local/defer-restart.
 func (s *Server) SetDeferRestartHandler(fn func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)) {
-	s.handoverMu.Lock()
-	s.deferRestartFn = fn
-	s.handoverMu.Unlock()
+	s.lifecycle.handoverMu.Lock()
+	s.lifecycle.deferRestartFn = fn
+	s.lifecycle.handoverMu.Unlock()
 }
 
 // SetColdRestartHandler registers the callback invoked by POST /api/v1/system/restart
 // on platforms or modes without live TCP socket handover.
 func (s *Server) SetColdRestartHandler(fn func(ctx context.Context, reason string) error) {
-	s.handoverMu.Lock()
-	s.coldRestartFn = fn
-	s.handoverMu.Unlock()
+	s.lifecycle.handoverMu.Lock()
+	s.lifecycle.coldRestartFn = fn
+	s.lifecycle.handoverMu.Unlock()
 }
 
 // StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
@@ -370,20 +429,20 @@ func (s *Server) StartScheduler() {
 	if s.companion != nil {
 		s.companion.Start()
 	}
-	if s.autoArchiver != nil {
-		s.autoArchiver.Start()
+	if s.lifecycle.autoArchiver != nil {
+		s.lifecycle.autoArchiver.Start()
 	}
-	if s.cliUpdateLoop != nil {
-		s.cliUpdateLoop.Start()
+	if s.updateState.cliLoop != nil {
+		s.updateState.cliLoop.Start()
 	}
 	if s.quotas != nil {
 		s.quotas.StartBackgroundRefresh()
 	}
-	if s.relay != nil {
-		s.relay.Start()
+	if s.remoteState.relay != nil {
+		s.remoteState.relay.Start()
 	}
-	if s.friends != nil {
-		s.friends.Start()
+	if s.remoteState.friends != nil {
+		s.remoteState.friends.Start()
 	}
 }
 
@@ -395,11 +454,11 @@ func (s *Server) StopScheduler() {
 	if s.companion != nil {
 		s.companion.Stop()
 	}
-	if s.autoArchiver != nil {
-		s.autoArchiver.Stop()
+	if s.lifecycle.autoArchiver != nil {
+		s.lifecycle.autoArchiver.Stop()
 	}
-	if s.cliUpdateLoop != nil {
-		s.cliUpdateLoop.Stop()
+	if s.updateState.cliLoop != nil {
+		s.updateState.cliLoop.Stop()
 	}
 	if s.quotas != nil {
 		s.quotas.StopBackgroundRefresh()
@@ -409,31 +468,31 @@ func (s *Server) StopScheduler() {
 // SetDraining marks this HTTP server as handing off so responses emit Connection: close
 // and long-lived SSE / WebSocket streams disconnect cleanly to reconnect to the successor.
 func (s *Server) SetDraining() {
-	s.draining.Store(true)
+	s.lifecycle.draining.Store(true)
 	s.stopSuggestions()
 	s.closeMemory()
 	s.StopScheduler()
 	s.StopStreams()
-	if s.browser != nil {
-		s.browser.Close()
+	if s.browserState.relay != nil {
+		s.browserState.relay.Close()
 	}
 	if s.terms != nil {
 		s.terms.Close()
 	}
 	s.closeMCPRouter()
-	if s.friends != nil {
-		s.friends.Close()
+	if s.remoteState.friends != nil {
+		s.remoteState.friends.Close()
 	}
-	if s.relay != nil {
-		s.relay.Close()
+	if s.remoteState.relay != nil {
+		s.remoteState.relay.Close()
 	}
 }
 
 // StopStreams terminates active SSE streams so clients immediately reconnect to the successor.
 func (s *Server) StopStreams() {
-	s.sseStopOnce.Do(func() {
-		if s.sseStopCh != nil {
-			close(s.sseStopCh)
+	s.lifecycle.sseStopOnce.Do(func() {
+		if s.lifecycle.sseStopCh != nil {
+			close(s.lifecycle.sseStopCh)
 		}
 	})
 }
@@ -443,10 +502,10 @@ func (s *Server) Close() error {
 	if s.storage != nil {
 		s.storage.Close()
 	}
-	s.lifeMu.Lock()
-	s.lifeClosed = true
-	cancel := s.lifeCancel
-	s.lifeMu.Unlock()
+	s.lifecycle.mu.Lock()
+	s.lifecycle.closed = true
+	cancel := s.lifecycle.cancel
+	s.lifecycle.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -459,24 +518,24 @@ func (s *Server) Close() error {
 		s.accounts.Close()
 	}
 	s.StopStreams()
-	if s.browser != nil {
-		s.browser.Close()
+	if s.browserState.relay != nil {
+		s.browserState.relay.Close()
 	}
 	if s.terms != nil {
 		s.terms.Close()
 	}
 	s.closeMCPRouter()
-	if s.friends != nil {
-		s.friends.Close()
+	if s.remoteState.friends != nil {
+		s.remoteState.friends.Close()
 	}
-	if s.relay != nil {
-		s.relay.Close()
+	if s.remoteState.relay != nil {
+		s.remoteState.relay.Close()
 	}
-	s.bgWG.Wait()
-	s.commonsMu.Lock()
-	cw := s.commonsWatcher
-	s.commonsWatcher = nil
-	s.commonsMu.Unlock()
+	s.lifecycle.bgWG.Wait()
+	s.commonsState.mu.Lock()
+	cw := s.commonsState.watcher
+	s.commonsState.watcher = nil
+	s.commonsState.mu.Unlock()
 	if cw != nil {
 		_ = cw.Close()
 	}
@@ -489,7 +548,7 @@ func (s *Server) Close() error {
 func (s *Server) Handler() http.Handler {
 	base := httpLogMiddleware(corsMiddleware(s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.draining.Load() {
+		if s.lifecycle.draining.Load() {
 			w.Header().Set("Connection", "close")
 		}
 		if relay.IsRemoteTunnel(r.Context()) && !relay.IsAllowedRemoteRequest(r.Method, r.URL.EscapedPath()) {

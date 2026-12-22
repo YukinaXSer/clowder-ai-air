@@ -88,27 +88,28 @@ func copyUpdateStatus(src updater.UpdateStatus) updater.UpdateStatus {
 }
 
 func (s *Server) SetBuildDate(d string) {
-	s.buildDate = updater.NormalizeBuildDate(d)
-	s.updateMu.Lock()
-	mgr := s.updateMgr
-	s.updateMu.Unlock()
+	norm := updater.NormalizeBuildDate(d)
+	s.updateState.appMu.Lock()
+	s.updateState.buildDate = norm
+	mgr := s.updateState.appMgr
+	s.updateState.appMu.Unlock()
 	if mgr != nil {
-		mgr.setBuildDate(s.buildDate)
+		mgr.setBuildDate(norm)
 	}
 }
 
 func (s *Server) ensureUpdateMgr() *serverUpdateManager {
-	s.updateMu.Lock()
-	defer s.updateMu.Unlock()
-	if s.updateMgr == nil {
-		s.updateMgr = newServerUpdateManager(s.version)
-	} else if s.version != "" {
-		s.updateMgr.setVersion(s.version)
+	s.updateState.appMu.Lock()
+	defer s.updateState.appMu.Unlock()
+	if s.updateState.appMgr == nil {
+		s.updateState.appMgr = newServerUpdateManager(s.updateState.version)
+	} else if s.updateState.version != "" {
+		s.updateState.appMgr.setVersion(s.updateState.version)
 	}
-	if s.buildDate != "" {
-		s.updateMgr.setBuildDate(s.buildDate)
+	if s.updateState.buildDate != "" {
+		s.updateState.appMgr.setBuildDate(s.updateState.buildDate)
 	}
-	return s.updateMgr
+	return s.updateState.appMgr
 }
 
 func (s *Server) publishUpdateState(st updater.UpdateStatus) {
@@ -216,9 +217,9 @@ func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.updateMu.Lock()
-	mgr := s.updateMgr
-	s.updateMu.Unlock()
+	s.updateState.appMu.Lock()
+	mgr := s.updateState.appMgr
+	s.updateState.appMu.Unlock()
 	if mgr != nil {
 		mgr.mu.Lock()
 		changed := !mgr.busy && mgr.status.Channel != ch
@@ -315,7 +316,7 @@ func (s *Server) handleGetChangelog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entries := updater.MergeChangelogEntries(updater.EmbeddedChangelog(), extra)
-	curVer := strings.TrimSpace(s.version)
+	curVer := strings.TrimSpace(s.serverVersion())
 	if curVer == "" {
 		curVer = snap.CurrentVersion
 	}
@@ -384,13 +385,13 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) beginUpdateCheck(mgr *serverUpdateManager, channel updater.ReleaseChannel) (string, updater.UpdateStatus, bool) {
+	curVer := strings.TrimSpace(s.serverVersion())
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
 	if mgr.busy {
 		return "", copyUpdateStatus(mgr.status), false
 	}
 	mgr.busy = true
-	curVer := strings.TrimSpace(s.version)
 	if curVer == "" {
 		curVer = mgr.status.CurrentVersion
 	}
@@ -682,9 +683,9 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 }
 
 func (s *Server) finishSelfUpdateHandover(mgr *serverUpdateManager, exePath, tag string) {
-	s.handoverMu.RLock()
-	hoFn := s.handoverFn
-	s.handoverMu.RUnlock()
+	s.lifecycle.handoverMu.RLock()
+	hoFn := s.lifecycle.handoverFn
+	s.lifecycle.handoverMu.RUnlock()
 	if hoFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		_, hoErr := hoFn(ctx, HandoverRequest{ExePath: exePath, Reason: "web ui update " + tag})
@@ -707,9 +708,9 @@ func (s *Server) finishSelfUpdateHandover(mgr *serverUpdateManager, exePath, tag
 	}
 
 	// No hot handover handler registered (e.g. Windows or test server): arm automatic idle restart if available.
-	s.handoverMu.RLock()
-	deferFn := s.deferRestartFn
-	s.handoverMu.RUnlock()
+	s.lifecycle.handoverMu.RLock()
+	deferFn := s.lifecycle.deferRestartFn
+	s.lifecycle.handoverMu.RUnlock()
 	if deferFn != nil {
 		_, _ = deferFn(context.Background(), DeferRestartRequest{
 			TargetVersion: tag,

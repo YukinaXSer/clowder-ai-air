@@ -22,7 +22,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	srv := newUpdateTestServer(t)
 
 	// Inject lightweight mock specs so HTTP tests run hermetically without hitting real registries.
-	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
 			{ID: "qa-missing", Label: "QA Missing CLI", Binary: "qa-missing-bin", InstallHint: "qa-missing-bin"},
 			{ID: "qa-working", Label: "QA Working CLI", Binary: "qa-working-bin", InstallHint: "qa-working-bin"},
@@ -30,7 +30,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 		WorkingTopicsFn: srv.workingTopicsByAdapter,
 		OnChange:        srv.publishCLIUpdateState,
 	})
-	srv.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
+	srv.updateState.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
 		return map[string][]cliupdate.WorkingTopicRef{
 			"qa-working": {{TopicID: "tp_work", Title: "正在跑的实验", AgentID: "qa-working", AgentName: "砚砚"}},
 		}
@@ -119,7 +119,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 func TestServerInstallOneCLIAccepted(t *testing.T) {
 	t.Parallel()
 	srv := newUpdateTestServer(t)
-	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
 			{
 				ID:            "qa-native-cli",
@@ -146,7 +146,7 @@ func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
 	srv := newUpdateTestServer(t)
 	started := make(chan struct{}, 1)
 	const activeID = "qa-cancel-cli"
-	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
 			{
 				ID:           activeID,
@@ -169,7 +169,7 @@ func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
 		OnChange: srv.publishCLIUpdateState,
 	})
 	t.Cleanup(func() {
-		_, _ = srv.cliUpdateMgr.Cancel(context.Background(), activeID)
+		_, _ = srv.updateState.cliMgr.Cancel(context.Background(), activeID)
 	})
 	post := func(path, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -250,7 +250,7 @@ func TestCLIUpdateLoopStopCancelsInFlightCheck(t *testing.T) {
 	srv := newUpdateTestServer(t)
 
 	started := make(chan struct{}, 1)
-	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
 			{
 				ID:               "slow-test",
@@ -371,8 +371,8 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 		})
 	}
 
-	srv.cliUpdateMgr = makeMgr()
-	srv.cliUpdateMgr.CheckAll(context.Background(), true)
+	srv.updateState.cliMgr = makeMgr()
+	srv.updateState.cliMgr.CheckAll(context.Background(), true)
 
 	// 1. Invalid JSON -> 400.
 	rec := httptest.NewRecorder()
@@ -419,7 +419,7 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 
 	// 4. Dismissing a newer version overwrites the single slot in-place (O(1) storage per CLI).
 	claudeLatest = "2.1.349"
-	srv.cliUpdateMgr.CheckAll(context.Background(), true)
+	srv.updateState.cliMgr.CheckAll(context.Background(), true)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
 		http.MethodPost,
@@ -439,7 +439,7 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 
 	// 5. Simulate server restart (fresh Server & Manager backed by the same SQLite store, before check completes).
 	restarted := New(srv.store, nil, nil)
-	restarted.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	restarted.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 		HTTPClient: mockHTTP,
 		Specs: []cliupdate.Spec{
 			{ID: "claude", Label: "Claude Code", Binary: "claude", InstallHint: "claude", ResolveBinary: func() (string, bool) { return "", false }},
@@ -459,8 +459,8 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 		t.Fatalf("watermark lost across restart: %+v", resp.DismissedVersions)
 	}
 	// Also verify watermark survives after the restarted server completes its check while claude is still on 2.1.341.
-	restarted.cliUpdateMgr = makeMgr()
-	restarted.cliUpdateMgr.CheckAll(context.Background(), true)
+	restarted.updateState.cliMgr = makeMgr()
+	restarted.updateState.cliMgr.CheckAll(context.Background(), true)
 	rec = httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
 	if rec.Code != http.StatusOK {
@@ -491,8 +491,8 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 	// 7. Once installed versions catch up, stale watermarks are automatically pruned from storage.
 	writePkgVer(claudeDir, claudeBin, "2.1.349")
 	writePkgVer(codexDir, codexBin, "0.50.0")
-	srv.cliUpdateMgr = makeMgr()
-	srv.cliUpdateMgr.CheckAll(context.Background(), true)
+	srv.updateState.cliMgr = makeMgr()
+	srv.updateState.cliMgr.CheckAll(context.Background(), true)
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
 	if rec.Code != http.StatusOK {
@@ -581,7 +581,7 @@ func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
 	// 2. Simulate restart: fresh Server with same store. First GET must scan locally without remote HTTP calls.
 	restarted := New(srv.store, nil, nil)
 	t.Cleanup(func() { _ = restarted.Close() })
-	restarted.cliUpdateMgr = newMgr(restarted)
+	restarted.updateState.cliMgr = newMgr(restarted)
 
 	rec = httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
@@ -590,10 +590,10 @@ func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
-	for !restarted.cliUpdateMgr.HasLocalScan() && time.Now().Before(deadline) {
+	for !restarted.updateState.cliMgr.HasLocalScan() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !restarted.cliUpdateMgr.HasLocalScan() {
+	if !restarted.updateState.cliMgr.HasLocalScan() {
 		t.Fatal("restarted server did not complete local CLI scan")
 	}
 
@@ -641,12 +641,12 @@ func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
 	remoteHits.Store(0)
 	restarted2 := New(srv.store, nil, nil)
 	t.Cleanup(func() { _ = restarted2.Close() })
-	restarted2.cliUpdateMgr = newMgr(restarted2)
+	restarted2.updateState.cliMgr = newMgr(restarted2)
 
 	rec = httptest.NewRecorder()
 	restarted2.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/cli-updates", nil))
 	deadline = time.Now().Add(3 * time.Second)
-	for !restarted2.cliUpdateMgr.HasLocalScan() && time.Now().Before(deadline) {
+	for !restarted2.updateState.cliMgr.HasLocalScan() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if remoteHits.Load() != 0 {
@@ -663,10 +663,10 @@ func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
 		t.Fatalf("PUT auto-check true status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	deadline = time.Now().Add(3 * time.Second)
-	for restarted2.cliUpdateMgr.Snapshot(context.Background()).CheckedAt == "" && time.Now().Before(deadline) {
+	for restarted2.updateState.cliMgr.Snapshot(context.Background()).CheckedAt == "" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	finalSnap := restarted2.cliUpdateMgr.Snapshot(context.Background())
+	finalSnap := restarted2.updateState.cliMgr.Snapshot(context.Background())
 	if remoteHits.Load() == 0 || finalSnap.UpdatableCount != 1 {
 		t.Fatalf("expected re-enabling autoCheck to run remote check, remoteHits=%d snap=%+v", remoteHits.Load(), finalSnap)
 	}
@@ -675,7 +675,7 @@ func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
 func TestServerUpgradeOneCLIUnknownReturns404(t *testing.T) {
 	t.Parallel()
 	srv := newUpdateTestServer(t)
-	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
 			{ID: "qa-known", Label: "QA Known CLI", Binary: "qa-known-missing-bin", InstallHint: "qa-known"},
 		},
@@ -683,13 +683,13 @@ func TestServerUpgradeOneCLIUnknownReturns404(t *testing.T) {
 		OnChange:        srv.publishCLIUpdateState,
 	})
 	// Even if a stale working-topic map carries an unknown adapter key, 404 must take precedence over 409.
-	srv.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
+	srv.updateState.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
 		return map[string][]cliupdate.WorkingTopicRef{
 			"ghost": {{TopicID: "tp_ghost", Title: "幽灵话题"}},
 		}
 	}
 
-	beforeRev := srv.cliUpdateMgr.Snapshot(context.Background()).Revision
+	beforeRev := srv.updateState.cliMgr.Snapshot(context.Background()).Revision
 
 	for _, tc := range []struct {
 		name string
@@ -720,7 +720,7 @@ func TestServerUpgradeOneCLIUnknownReturns404(t *testing.T) {
 		}
 	}
 
-	after := srv.cliUpdateMgr.Snapshot(context.Background())
+	after := srv.updateState.cliMgr.Snapshot(context.Background())
 	if after.Revision != beforeRev || len(after.CLIs) != 1 || after.CLIs[0].State != "idle" {
 		t.Fatalf("unknown upgrade mutated manager state: beforeRev=%d after=%+v", beforeRev, after)
 	}
@@ -756,7 +756,7 @@ func TestServerUpgradeOneCLIAsyncErrorsExposedViaStatusAndSSE(t *testing.T) {
 	t.Run("missing binary failure surfaced via status and SSE", func(t *testing.T) {
 		t.Parallel()
 		srv := newUpdateTestServer(t)
-		srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 			Specs: []cliupdate.Spec{
 				{
 					ID:            "qa-missing",
@@ -806,7 +806,7 @@ func TestServerUpgradeOneCLIAsyncErrorsExposedViaStatusAndSSE(t *testing.T) {
 		t.Parallel()
 		srv := newUpdateTestServer(t)
 		var workingCalls atomic.Int32
-		srv.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
+		srv.updateState.cliWorkingTopicsOverride = func(context.Context) map[string][]cliupdate.WorkingTopicRef {
 			// Call 1 happens in handleUpgradeOneCLI's synchronous Snapshot pre-check (idle).
 			// Subsequent calls happen in background mgr.UpdateOne (a topic started working in between).
 			if workingCalls.Add(1) == 1 {
@@ -816,7 +816,7 @@ func TestServerUpgradeOneCLIAsyncErrorsExposedViaStatusAndSSE(t *testing.T) {
 				"qa-race": {{TopicID: "tp_race", Title: "竞态实验", AgentID: "qa-race", AgentName: "斑斑"}},
 			}
 		}
-		srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		srv.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 			Specs: []cliupdate.Spec{
 				{
 					ID:            "qa-race",

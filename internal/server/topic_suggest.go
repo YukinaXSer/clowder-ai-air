@@ -233,11 +233,11 @@ func (s *Server) pickSuggestionAgent(ctx context.Context, projectID string, opts
 		return store.Agent{}, 500, err
 	}
 	if opts.Resume && opts.AgentID == "" {
-		s.suggestMu.Lock()
-		if prev := s.suggestTasks[projectID]; prev != nil {
+		s.suggestState.mu.Lock()
+		if prev := s.suggestState.tasks[projectID]; prev != nil {
 			opts.AgentID = prev.AgentID
 		}
-		s.suggestMu.Unlock()
+		s.suggestState.mu.Unlock()
 	}
 	if opts.AgentID == "" {
 		for _, a := range agents {
@@ -287,24 +287,24 @@ type suggestTask struct {
 }
 
 func (s *Server) stopSuggestions() {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	s.suggestClosed = true
-	s.auto.stop()
-	for _, t := range s.suggestTasks {
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	s.suggestState.closed = true
+	s.suggestState.auto.stop()
+	for _, t := range s.suggestState.tasks {
 		t.cancel()
 	}
 }
 
 func (s *Server) cancelProjectSuggestion(projectID string) {
-	s.suggestMu.Lock()
-	t := s.suggestTasks[projectID]
+	s.suggestState.mu.Lock()
+	t := s.suggestState.tasks[projectID]
 	if t != nil {
 		t.cancel()
-		delete(s.suggestTasks, projectID)
+		delete(s.suggestState.tasks, projectID)
 		s.publishSuggestion(suggestProgress{ProjectID: projectID, RunID: t.RunID, Status: "idle"})
 	}
-	s.suggestMu.Unlock()
+	s.suggestState.mu.Unlock()
 }
 func (s *Server) publishSuggestion(p suggestProgress) {
 	if s.engine != nil {
@@ -312,10 +312,10 @@ func (s *Server) publishSuggestion(p suggestProgress) {
 	}
 }
 func (s *Server) suggestionStatus(w http.ResponseWriter, r *http.Request) {
-	s.suggestMu.Lock()
-	t := s.suggestTasks[r.PathValue("id")]
+	s.suggestState.mu.Lock()
+	t := s.suggestState.tasks[r.PathValue("id")]
 	if t == nil {
-		s.suggestMu.Unlock()
+		s.suggestState.mu.Unlock()
 		writeJSON(w, 200, map[string]string{"status": "idle"})
 		return
 	}
@@ -334,16 +334,16 @@ func (s *Server) suggestionStatus(w http.ResponseWriter, r *http.Request) {
 			s.publishSuggestion(v.suggestProgress)
 		}
 	}
-	s.suggestMu.Unlock()
+	s.suggestState.mu.Unlock()
 	writeJSON(w, 200, v)
 }
 func (s *Server) groupEffort(a store.Agent) string {
 	if !slices.Contains([]string{"medium", "high", "xhigh", "max", "ultra"}, a.ReasoningEffort) {
 		return a.ReasoningEffort
 	}
-	s.harnessesMu.Lock()
-	defer s.harnessesMu.Unlock()
-	for _, h := range s.harnessesCache {
+	s.harnessState.mu.Lock()
+	defer s.harnessState.mu.Unlock()
+	for _, h := range s.harnessState.cache {
 		if h.ID == a.Adapter {
 			for _, m := range h.ModelOptions {
 				if m.ID == a.Model && m.EffortLevels != nil {
@@ -375,7 +375,7 @@ func (s *Server) startSuggestion(w http.ResponseWriter, r *http.Request, o group
 	}
 	if async {
 		writeJSON(w, 202, initial)
-		go func() { defer s.bgWG.Done(); run() }()
+		go func() { defer s.lifecycle.bgWG.Done(); run() }()
 		return
 	}
 	v := run()
@@ -401,15 +401,15 @@ func (s *Server) initSuggestionTask(
 	other string,
 	lo, hi int,
 ) (*suggestTask, suggestResult, context.Context, context.CancelFunc, int, error) {
-	s.suggestMu.Lock()
-	defer s.suggestMu.Unlock()
-	if s.suggestClosed {
+	s.suggestState.mu.Lock()
+	defer s.suggestState.mu.Unlock()
+	if s.suggestState.closed {
 		return nil, suggestResult{}, nil, nil, 503, errors.New("server closing")
 	}
-	if s.suggestTasks == nil {
-		s.suggestTasks = make(map[string]*suggestTask)
+	if s.suggestState.tasks == nil {
+		s.suggestState.tasks = make(map[string]*suggestTask)
 	}
-	old := s.suggestTasks[id]
+	old := s.suggestState.tasks[id]
 	t := &suggestTask{items: items, names: names, lo: lo, limit: hi}
 	t.suggestProgress = suggestProgress{ProjectID: id, Total: len(items), Batches: (len(items) + 39) / 40}
 	t.Options = o
@@ -428,7 +428,7 @@ func (s *Server) initSuggestionTask(
 	if old != nil {
 		old.cancel()
 	}
-	s.auto.cancelRun(id)
+	s.suggestState.auto.cancelRun(id)
 	t.RunID = uuid.NewString()
 	t.AgentID = a.ID
 	t.Options.AgentID = a.ID
@@ -441,9 +441,9 @@ func (s *Server) initSuggestionTask(
 	}
 	ctx, cancel := context.WithTimeout(parent, min(10*time.Minute, max(2*time.Minute, time.Duration(t.Batches)*75*time.Second)))
 	t.cancel = cancel
-	s.suggestTasks[id] = t
+	s.suggestState.tasks[id] = t
 	if async {
-		s.bgWG.Add(1)
+		s.lifecycle.bgWG.Add(1)
 	}
 	initial := t.suggestResult
 	s.publishSuggestion(t.suggestProgress)
@@ -459,9 +459,9 @@ func (s *Server) executeSuggestionBatches(ctx context.Context, id string, t *sug
 			eta := max(int64(0), estimateAt-v.Elapsed)
 			v.ETA = &eta
 		}
-		s.suggestMu.Lock()
-		defer s.suggestMu.Unlock()
-		if s.suggestTasks[id] == t && t.Status == "running" {
+		s.suggestState.mu.Lock()
+		defer s.suggestState.mu.Unlock()
+		if s.suggestState.tasks[id] == t && t.Status == "running" {
 			t.suggestResult = v
 			s.publishSuggestion(v.suggestProgress)
 		}

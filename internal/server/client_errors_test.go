@@ -32,7 +32,7 @@ func TestHandleClientErrorLogsAndValidates(t *testing.T) {
 	s := newClientErrTestServer(t)
 
 	var logged []string
-	s.clientErrLogFn = func(line string) {
+	s.diagnostics.clientErr.logFn = func(line string) {
 		logged = append(logged, line)
 	}
 
@@ -76,7 +76,7 @@ func TestHandleClientErrorRateLimit(t *testing.T) {
 	s := newClientErrTestServer(t)
 
 	var logged int
-	s.clientErrLogFn = func(_ string) {
+	s.diagnostics.clientErr.logFn = func(_ string) {
 		logged++
 	}
 

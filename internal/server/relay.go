@@ -18,7 +18,7 @@ func EmbeddedWebFS() (fs.FS, error) {
 
 // SetRelayManager wires the optional remote E2EE relay tunnel manager onto the HTTP server.
 func (s *Server) SetRelayManager(mgr *relay.Manager) {
-	s.relay = mgr
+	s.remoteState.relay = mgr
 	if mgr != nil && s.engine != nil {
 		mgr.SetStatusObserver(func(status relay.StatusView) {
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
@@ -49,13 +49,13 @@ func (s *Server) currentHostRelayPolicy() relay.Policy {
 
 func (s *Server) syncHostRelayPolicy() {
 	policy := s.currentHostRelayPolicy()
-	if s.relay != nil {
-		prev := s.relay.Policy()
-		s.relay.SetPolicy(policy)
-		if prev != policy && s.friends != nil && s.engine != nil {
+	if s.remoteState.relay != nil {
+		prev := s.remoteState.relay.Policy()
+		s.remoteState.relay.SetPolicy(policy)
+		if prev != policy && s.remoteState.friends != nil && s.engine != nil {
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 				Type: "friends_updated",
-				Data: s.friends.Snapshot(context.Background()),
+				Data: s.remoteState.friends.Snapshot(context.Background()),
 			})
 		}
 	}
@@ -73,7 +73,7 @@ func writeRelayError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) handleGetRelayStatus(w http.ResponseWriter, r *http.Request) {
-	if s.relay == nil {
+	if s.remoteState.relay == nil {
 		p := s.currentHostRelayPolicy()
 		writeJSON(w, http.StatusOK, relay.StatusView{
 			RemoteDisabled:      p.DisableRemoteDevices,
@@ -82,11 +82,11 @@ func (s *Server) handleGetRelayStatus(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.relay.Status())
+	writeJSON(w, http.StatusOK, s.remoteState.relay.Status())
 }
 
 func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request) {
-	if s.relay == nil {
+	if s.remoteState.relay == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("relay manager unavailable"))
 		return
 	}
@@ -109,7 +109,7 @@ func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request)
 		// Empty string without explicit clearToken preserves existing stored token.
 		tokenArg = nil
 	}
-	status, err := s.relay.UpdateConfig(body.Enabled, body.RelayURL, tokenArg, body.DeviceName)
+	status, err := s.remoteState.relay.UpdateConfig(body.Enabled, body.RelayURL, tokenArg, body.DeviceName)
 	if err != nil {
 		writeRelayError(w, err)
 		return
@@ -118,11 +118,11 @@ func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCreateRelayPairing(w http.ResponseWriter, r *http.Request) {
-	if s.relay == nil {
+	if s.remoteState.relay == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("relay manager unavailable"))
 		return
 	}
-	pair, err := s.relay.CreatePairing()
+	pair, err := s.remoteState.relay.CreatePairing()
 	if err != nil {
 		writeRelayError(w, err)
 		return
@@ -131,7 +131,7 @@ func (s *Server) handleCreateRelayPairing(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleRenameRelayClient(w http.ResponseWriter, r *http.Request) {
-	if s.relay == nil {
+	if s.remoteState.relay == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("relay manager unavailable"))
 		return
 	}
@@ -143,22 +143,22 @@ func (s *Server) handleRenameRelayClient(w http.ResponseWriter, r *http.Request)
 		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
-	if err := s.relay.RenameClient(id, body.Name); err != nil {
+	if err := s.remoteState.relay.RenameClient(id, body.Name); err != nil {
 		writeRelayError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.relay.Status())
+	writeJSON(w, http.StatusOK, s.remoteState.relay.Status())
 }
 
 func (s *Server) handleRevokeRelayClient(w http.ResponseWriter, r *http.Request) {
-	if s.relay == nil {
+	if s.remoteState.relay == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("relay manager unavailable"))
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if err := s.relay.RevokeClient(id); err != nil {
+	if err := s.remoteState.relay.RevokeClient(id); err != nil {
 		writeRelayError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.relay.Status())
+	writeJSON(w, http.StatusOK, s.remoteState.relay.Status())
 }

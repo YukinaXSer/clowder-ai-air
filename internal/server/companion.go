@@ -32,8 +32,8 @@ func (s *Server) SetCompanionManager(mgr *companion.Manager) {
 	}
 	s.companion = mgr
 	mgr.SetAgentReadinessResolver(s.EvaluateAgentsReadiness)
-	if s.library != nil {
-		mgr.SetLibrarySyncer(librarySyncerFor(s.library))
+	if s.libraryState.mgr != nil {
+		mgr.SetLibrarySyncer(librarySyncerFor(s.libraryState.mgr))
 	}
 	if s.engine != nil {
 		s.engine.SetCompanionPromptResolver(mgr.BuildPromptContext)

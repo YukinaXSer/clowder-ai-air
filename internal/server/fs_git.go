@@ -67,11 +67,7 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if len(tp.Projects) == 0 {
@@ -339,11 +335,7 @@ func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
 
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if q == "" || len(tp.Projects) == 0 {
@@ -472,11 +464,7 @@ func (s *Server) handleTopicGitStatus(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -521,11 +509,7 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 

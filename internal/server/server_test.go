@@ -315,7 +315,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 	}
 
 	// Pick endpoint: picked path, canceled, unsupported.
-	srv.pickDirFn = func(_ context.Context) (string, error) {
+	srv.osHooks.pickDir = func(_ context.Context) (string, error) {
 		return root + "/", nil
 	}
 	p1, err := http.Post(ts.URL+"/api/v1/fs/pick", "application/json", nil)
@@ -329,7 +329,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 		t.Fatalf("expected cleaned path %q, got %#v", filepath.Clean(root), pickOut)
 	}
 
-	srv.pickDirFn = func(_ context.Context) (string, error) { return "", errFolderPickerCanceled }
+	srv.osHooks.pickDir = func(_ context.Context) (string, error) { return "", errFolderPickerCanceled }
 	p2, _ := http.Post(ts.URL+"/api/v1/fs/pick", "application/json", nil)
 	var cancelOut map[string]any
 	_ = json.NewDecoder(p2.Body).Decode(&cancelOut)
@@ -338,7 +338,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 		t.Fatalf("expected canceled=true, got %#v", cancelOut)
 	}
 
-	srv.pickDirFn = func(_ context.Context) (string, error) { return "", errFolderPickerUnsupported }
+	srv.osHooks.pickDir = func(_ context.Context) (string, error) { return "", errFolderPickerUnsupported }
 	p3, _ := http.Post(ts.URL+"/api/v1/fs/pick", "application/json", nil)
 	var unsupOut map[string]any
 	_ = json.NewDecoder(p3.Body).Decode(&unsupOut)
@@ -1472,9 +1472,9 @@ func TestServerCloseCancelsAndReapsAsyncHarnessRefresh(t *testing.T) {
 	if _, err := srv.getHarnesses(context.Background(), true); err == nil {
 		t.Fatalf("expected getHarnesses after Close to fail with cancellation error")
 	}
-	srv.harnessesMu.Lock()
-	inFlight := srv.harnessesInFlight
-	srv.harnessesMu.Unlock()
+	srv.harnessState.mu.Lock()
+	inFlight := srv.harnessState.inFlight
+	srv.harnessState.mu.Unlock()
 	if inFlight != nil {
 		t.Fatalf("expected harnessesInFlight to be cleared after Close")
 	}

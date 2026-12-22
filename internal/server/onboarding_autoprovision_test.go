@@ -55,11 +55,11 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 
 		acctMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
 		srv.SetAccountsManager(acctMgr)
-		srv.harnessesMu.Lock()
-		srv.harnessesCache = []runtime.DetectedHarness{
+		srv.harnessState.mu.Lock()
+		srv.harnessState.cache = []runtime.DetectedHarness{
 			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
 		}
-		srv.harnessesMu.Unlock()
+		srv.harnessState.mu.Unlock()
 
 		ts := httptest.NewServer(srv.Handler())
 		defer ts.Close()
@@ -143,12 +143,12 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 		srv := New(st, eng, reg)
 		defer srv.Close()
 
-		srv.harnessesMu.Lock()
-		srv.harnessesCache = []runtime.DetectedHarness{
+		srv.harnessState.mu.Lock()
+		srv.harnessState.cache = []runtime.DetectedHarness{
 			{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 			{ID: "codex", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
 		}
-		srv.harnessesMu.Unlock()
+		srv.harnessState.mu.Unlock()
 
 		if n := srv.maybeAutoProvisionForAdaptersWithAccounts(ctx, []string{"codex"}, nil); n != 0 {
 			t.Fatalf("expected 0 created when members already exist, got %d", n)
@@ -199,11 +199,11 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 
 		acctMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
 		srv.SetAccountsManager(acctMgr)
-		srv.harnessesMu.Lock()
-		srv.harnessesCache = []runtime.DetectedHarness{
+		srv.harnessState.mu.Lock()
+		srv.harnessState.cache = []runtime.DetectedHarness{
 			{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},
 		}
-		srv.harnessesMu.Unlock()
+		srv.harnessState.mu.Unlock()
 
 		ts := httptest.NewServer(srv.Handler())
 		defer ts.Close()
@@ -246,11 +246,11 @@ func TestOnboardingAutoProvisionLifecycle(t *testing.T) {
 		srv := New(st, eng, reg)
 		defer srv.Close()
 
-		srv.harnessesMu.Lock()
-		srv.harnessesCache = []runtime.DetectedHarness{
+		srv.harnessState.mu.Lock()
+		srv.harnessState.cache = []runtime.DetectedHarness{
 			{ID: "deepseek", Installed: false, AuthStatus: runtime.AuthStateUnknown},
 		}
-		srv.harnessesMu.Unlock()
+		srv.harnessState.mu.Unlock()
 
 		if n := srv.maybeAutoProvisionForAdapter(ctx, "deepseek"); n != 0 {
 			t.Fatalf("expected 0 created for uninstalled adapter, got %d", n)

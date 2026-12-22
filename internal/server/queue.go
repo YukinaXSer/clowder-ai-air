@@ -11,12 +11,8 @@ import (
 func (s *Server) handleGetTopicQueue(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	snap, err := s.engine.GetTopicQueue(r.Context(), topicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -59,12 +55,8 @@ func (s *Server) handleSetTopicQueuePaused(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	snap, err := s.engine.SetTopicQueuePaused(r.Context(), topicID, body.Paused, body.Reason)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -73,12 +65,8 @@ func (s *Server) handleSetTopicQueuePaused(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleClearTopicQueue(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	snap, err := s.engine.ClearTopicQueue(r.Context(), topicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -89,12 +77,8 @@ func (s *Server) handleDeleteTopicQueueEntry(w http.ResponseWriter, r *http.Requ
 	entryID := r.PathValue("entryId")
 	recall := r.URL.Query().Get("recall") == "1" || r.URL.Query().Get("recall") == "true"
 	res, err := s.engine.DeleteTopicQueueEntry(r.Context(), topicID, entryID, recall)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -109,12 +93,8 @@ func (s *Server) handleDispatchTopicQueueEntry(w http.ResponseWriter, r *http.Re
 		return
 	}
 	res, err := s.engine.DispatchTopicQueueEntry(r.Context(), topicID, entryID, body)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

@@ -153,7 +153,7 @@ func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Ag
 }
 
 func (e *Engine) topicHasBusyLocked(topicID, excludeAgentID string) bool {
-	if e.pendingParallelFinals[topicID] > 0 {
+	if e.slotCoord.pendingParallelFinals[topicID] > 0 {
 		return true
 	}
 	for k, s := range e.slots {
@@ -192,7 +192,7 @@ func (e *Engine) settleWorkingTopicIfIdle(topicID string) {
 		return
 	}
 	e.mu.Lock()
-	_, timerPending := e.endlessTimers[topicID]
+	_, timerPending := e.endless.timers[topicID]
 	stillBusy := e.topicHasBusyLocked(topicID, "") || timerPending
 	e.mu.Unlock()
 	if stillBusy {

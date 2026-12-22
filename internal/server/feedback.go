@@ -109,15 +109,15 @@ type preparedFeedback struct {
 // active instance data path (the SQLite db path). Both artifacts stay alongside it.
 func (s *Server) SetFeedbackDataPath(dataPath string) {
 	dataPath = strings.TrimSpace(dataPath)
-	s.feedbackMu.Lock()
-	s.feedbackDataPath = dataPath
-	s.feedbackMu.Unlock()
+	s.diagnostics.feedback.mu.Lock()
+	s.diagnostics.feedback.dataPath = dataPath
+	s.diagnostics.feedback.mu.Unlock()
 }
 
 func (s *Server) feedbackArtifactPaths() (logPath, recordsPath string) {
-	s.feedbackMu.Lock()
-	dataPath := strings.TrimSpace(s.feedbackDataPath)
-	s.feedbackMu.Unlock()
+	s.diagnostics.feedback.mu.Lock()
+	dataPath := strings.TrimSpace(s.diagnostics.feedback.dataPath)
+	s.diagnostics.feedback.mu.Unlock()
 	if dataPath == "" {
 		return "", ""
 	}
@@ -211,7 +211,7 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 			resp.AuthMethod = "cli"
 		}
 	}
-	resp.Version = feedbackVersionLabel(s.version)
+	resp.Version = feedbackVersionLabel(s.serverVersion())
 	resp.OS = goruntime.GOOS
 	resp.Records = s.loadFeedbackRecords()
 	writeJSON(w, http.StatusOK, resp)
@@ -238,7 +238,7 @@ func (s *Server) handleFeedbackSubmit(w http.ResponseWriter, r *http.Request) {
 		writeDecodeErr(w, err, "反馈内容格式无效")
 		return
 	}
-	prepared, err := prepareFeedbackSubmission(body, s.version, goruntime.GOOS)
+	prepared, err := prepareFeedbackSubmission(body, s.serverVersion(), goruntime.GOOS)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -579,8 +579,8 @@ func (s *Server) loadFeedbackRecords() []feedbackRecord {
 	if recordsPath == "" {
 		return []feedbackRecord{}
 	}
-	s.feedbackMu.Lock()
-	defer s.feedbackMu.Unlock()
+	s.diagnostics.feedback.mu.Lock()
+	defer s.diagnostics.feedback.mu.Unlock()
 	raw, err := os.ReadFile(recordsPath)
 	if err != nil {
 		return []feedbackRecord{}
@@ -633,8 +633,8 @@ func (s *Server) appendFeedbackRecord(rec feedbackRecord) error {
 		return errors.New("feedback history path unavailable")
 	}
 
-	s.feedbackMu.Lock()
-	defer s.feedbackMu.Unlock()
+	s.diagnostics.feedback.mu.Lock()
+	defer s.diagnostics.feedback.mu.Unlock()
 	file := feedbackHistoryFile{Records: []feedbackRecord{}}
 	if raw, readErr := os.ReadFile(recordsPath); readErr == nil {
 		var existing feedbackHistoryFile

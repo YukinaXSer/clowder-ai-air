@@ -106,7 +106,7 @@ func (e *Engine) SetPlannedRestartStagger(d time.Duration) {
 	if d < 0 {
 		d = 0
 	}
-	e.plannedRestartStagger = d
+	e.plannedRestart.stagger = d
 	e.mu.Unlock()
 }
 
@@ -135,7 +135,7 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 			continue
 		}
 		g := s.activeParallel
-		if g != nil && !g.finalized && !g.voided && e.topicStopEpoch[k.topicID] == g.stopEpoch {
+		if g != nil && !g.finalized && !g.voided && e.slotCoord.topicStopEpoch[k.topicID] == g.stopEpoch {
 			if _, ok := indices[g]; !ok {
 				snapshot := PlannedRestartParallelGroup{
 					TopicID:        g.topicID,
@@ -180,8 +180,8 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 		}
 		return turns[i].AgentID < turns[j].AgentID
 	})
-	e.plannedRestartActive = true
-	e.plannedRestartReason = trimmedReason
+	e.plannedRestart.active = true
+	e.plannedRestart.reason = trimmedReason
 	e.mu.Unlock()
 
 	manifest := PlannedRestartManifest{
@@ -210,8 +210,8 @@ func (e *Engine) ClearPlannedRestart(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	e.mu.Lock()
-	e.plannedRestartActive = false
-	e.plannedRestartReason = ""
+	e.plannedRestart.active = false
+	e.plannedRestart.reason = ""
 	e.mu.Unlock()
 	return e.store.DeleteSetting(ctx, PlannedRestartSettingKey)
 }
@@ -271,13 +271,13 @@ func (e *Engine) recoverPlannedRestartTurns(ctx context.Context, manifest Planne
 	}
 
 	e.mu.Lock()
-	if e.shuttingDown {
+	if e.handover.shuttingDown {
 		e.mu.Unlock()
 		return
 	}
 	groups := e.initPlannedRestartGroupsLocked(manifest)
-	stagger := e.plannedRestartStagger
-	shutdownCh := e.shutdownCh
+	stagger := e.plannedRestart.stagger
+	shutdownCh := e.handover.shutdownCh
 	e.wg.Add(1)
 	e.mu.Unlock()
 
@@ -324,7 +324,7 @@ func (e *Engine) initPlannedRestartGroupsLocked(manifest PlannedRestartManifest)
 			hopDepth:       p.HopDepth,
 			outcomes:       outcomes,
 			suppressReturn: p.SuppressReturn,
-			stopEpoch:      e.topicStopEpoch[p.TopicID],
+			stopEpoch:      e.slotCoord.topicStopEpoch[p.TopicID],
 		}
 	}
 	return groups
@@ -399,7 +399,7 @@ func (e *Engine) runPlannedRestartRecovery(
 
 	e.mu.Lock()
 	for g := range last {
-		e.pendingParallelFinals[g.topicID]++
+		e.slotCoord.pendingParallelFinals[g.topicID]++
 	}
 	e.mu.Unlock()
 	defer func() {
@@ -447,7 +447,7 @@ func (e *Engine) runPlannedRestartRecovery(
 		}
 		delete(deferredEndless, g.topicID)
 		e.mu.Lock()
-		stopped := e.shuttingDown || e.draining || e.topicStopEpoch[g.topicID] != g.stopEpoch
+		stopped := e.handover.shuttingDown || e.handover.draining || e.slotCoord.topicStopEpoch[g.topicID] != g.stopEpoch
 		e.mu.Unlock()
 		if !stopped && ctx.Err() == nil {
 			_, _ = e.StartEndlessTopic(ctx, g.topicID)
@@ -555,7 +555,7 @@ func (e *Engine) recoverOnePlannedRestartTurn(
 	batchCreatedMsgIDs map[string]bool, g *parallelGroup,
 ) bool {
 	e.mu.Lock()
-	stopping := e.shuttingDown || (g != nil && g.stopEpoch != e.topicStopEpoch[turn.TopicID])
+	stopping := e.handover.shuttingDown || (g != nil && g.stopEpoch != e.slotCoord.topicStopEpoch[turn.TopicID])
 	e.mu.Unlock()
 	if stopping || ctx.Err() != nil {
 		return false

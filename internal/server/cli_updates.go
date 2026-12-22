@@ -130,10 +130,10 @@ func (l *cliUpdateLoop) runOnce(parent context.Context) {
 }
 
 func (s *Server) ensureCLIUpdateMgr() *cliupdate.Manager {
-	s.cliUpdateMu.Lock()
-	defer s.cliUpdateMu.Unlock()
-	if s.cliUpdateMgr == nil {
-		s.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+	s.updateState.cliMu.Lock()
+	defer s.updateState.cliMu.Unlock()
+	if s.updateState.cliMgr == nil {
+		s.updateState.cliMgr = cliupdate.NewManager(cliupdate.Options{
 			WorkingTopicsFn: s.workingTopicsByAdapter,
 			OnScanComplete:  s.syncNewLibraryTargets,
 			OnChange: func(snap cliupdate.Snapshot) {
@@ -141,17 +141,17 @@ func (s *Server) ensureCLIUpdateMgr() *cliupdate.Manager {
 			},
 			OnUpdated: func(_ string) {
 				// Invalidate cached harness versions/models so newly released models show up immediately.
-				s.harnessesMu.Lock()
-				s.harnessesCache = nil
-				s.harnessesMu.Unlock()
-				if s.library != nil {
-					s.library.InvalidateTargetCache()
+				s.harnessState.mu.Lock()
+				s.harnessState.cache = nil
+				s.harnessState.mu.Unlock()
+				if s.libraryState.mgr != nil {
+					s.libraryState.mgr.InvalidateTargetCache()
 				}
 				s.triggerAsyncHarnessRefresh(true, 15*time.Second)
 			},
 		})
 	}
-	return s.cliUpdateMgr
+	return s.updateState.cliMgr
 }
 
 func (s *Server) cliUpdateAutoCheckEnabled(ctx context.Context) (bool, error) {
@@ -239,8 +239,8 @@ func pruneCLIUpdateDismissed(m map[string]string, clis []cliupdate.CLIStatus) bo
 }
 
 func (s *Server) cliUpdateDismissedVersions(ctx context.Context, snap cliupdate.Snapshot) map[string]string {
-	s.cliDismissedMu.Lock()
-	defer s.cliDismissedMu.Unlock()
+	s.updateState.cliDismissedMu.Lock()
+	defer s.updateState.cliDismissedMu.Unlock()
 
 	m, err := s.loadCLIUpdateDismissedLocked(ctx)
 	if err != nil {
@@ -286,8 +286,8 @@ func (s *Server) publishCLIUpdateState(snap cliupdate.Snapshot) {
 }
 
 func (s *Server) workingTopicsByAdapter(ctx context.Context) map[string][]cliupdate.WorkingTopicRef {
-	if s.cliWorkingTopicsOverride != nil {
-		return s.cliWorkingTopicsOverride(ctx)
+	if s.updateState.cliWorkingTopicsOverride != nil {
+		return s.updateState.cliWorkingTopicsOverride(ctx)
 	}
 	if s.engine == nil || s.store == nil {
 		return nil
@@ -342,20 +342,20 @@ func (s *Server) workingTopicsByAdapter(ctx context.Context) map[string][]cliupd
 }
 
 func (s *Server) runAsyncCLIProbe(timeout time.Duration, fn func(context.Context)) {
-	s.lifeMu.Lock()
-	if s.lifeClosed {
-		s.lifeMu.Unlock()
+	s.lifecycle.mu.Lock()
+	if s.lifecycle.closed {
+		s.lifecycle.mu.Unlock()
 		return
 	}
-	parent := s.lifeCtx
+	parent := s.lifecycle.ctx
 	if parent == nil {
 		parent = context.Background()
 	}
-	s.bgWG.Add(1)
-	s.lifeMu.Unlock()
+	s.lifecycle.bgWG.Add(1)
+	s.lifecycle.mu.Unlock()
 
 	go func() {
-		defer s.bgWG.Done()
+		defer s.lifecycle.bgWG.Done()
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		fn(ctx)
@@ -417,10 +417,10 @@ func (s *Server) handleDismissCLIUpdates(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	s.cliDismissedMu.Lock()
+	s.updateState.cliDismissedMu.Lock()
 	m, err := s.loadCLIUpdateDismissedLocked(r.Context())
 	if err != nil {
-		s.cliDismissedMu.Unlock()
+		s.updateState.cliDismissedMu.Unlock()
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -449,11 +449,11 @@ func (s *Server) handleDismissCLIUpdates(w http.ResponseWriter, r *http.Request)
 	}
 	pruneCLIUpdateDismissed(m, snap.CLIs)
 	if err := s.saveCLIUpdateDismissedLocked(r.Context(), m); err != nil {
-		s.cliDismissedMu.Unlock()
+		s.updateState.cliDismissedMu.Unlock()
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.cliDismissedMu.Unlock()
+	s.updateState.cliDismissedMu.Unlock()
 
 	s.publishCLIUpdateState(snap)
 	writeJSON(w, http.StatusOK, s.buildCLIUpdateResponse(r.Context(), snap))

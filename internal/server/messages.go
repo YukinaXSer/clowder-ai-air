@@ -237,11 +237,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	queueSnap, err := s.engine.GetTopicQueue(r.Context(), topicID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	q := r.URL.Query()
@@ -299,11 +295,7 @@ func (s *Server) handleGetMessageSteps(w http.ResponseWriter, r *http.Request) {
 	msgID := r.PathValue("msgId")
 	msg, err := s.store.GetMessage(r.Context(), msgID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	if msg.TopicID != topicID {
@@ -466,12 +458,8 @@ func (s *Server) handlePeekPeerTopic(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(q.Get("viewerTopicId")),
 		limit,
 	)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, peek)
@@ -492,12 +480,8 @@ func (s *Server) handlePingHuman(w http.ResponseWriter, r *http.Request) {
 		FromAgentID: body.FromAgentID,
 		Reason:      body.Reason,
 	})
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -533,12 +517,8 @@ func (s *Server) handleQueueHandoff(w http.ResponseWriter, r *http.Request) {
 		Title:       body.Title,
 		Parallel:    body.Parallel,
 	})
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -555,12 +535,8 @@ func (s *Server) handleSetTopicTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, applied, err := s.engine.SetTopicTitle(r.Context(), topicID, body.FromAgentID, body.Title)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -580,12 +556,8 @@ func (s *Server) handleSetTopicEndlessGoal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	updated, applied, err := s.engine.SetTopicEndlessGoal(r.Context(), topicID, body.FromAgentID, body.Goal)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -612,12 +584,8 @@ func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
 		upToSeq = *body.UpToSeq
 	}
 	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, upToSeq)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -626,12 +594,8 @@ func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMarkTopicUnread(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	updated, err := s.engine.MarkTopicUnread(r.Context(), topicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -640,12 +604,8 @@ func (s *Server) handleMarkTopicUnread(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDismissNeedsReply(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	updated, err := s.engine.DismissNeedsReply(r.Context(), topicID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
@@ -661,12 +621,8 @@ func (s *Server) handlePreviewRouting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dec, err := s.engine.PreviewRouting(r.Context(), topicID, body.Content)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dec)

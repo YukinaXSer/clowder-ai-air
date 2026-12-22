@@ -17,9 +17,9 @@ func (s *Server) autoGroupEffort(ctx context.Context, a store.Agent) (string, er
 		return a.ReasoningEffort, nil
 	}
 	spec, _ := runtime.FindSpec(a.Adapter)
-	s.harnessesMu.Lock()
-	cached := s.harnessesCache
-	s.harnessesMu.Unlock()
+	s.harnessState.mu.Lock()
+	cached := s.harnessState.cache
+	s.harnessState.mu.Unlock()
 	// Reuse shared detection when cache is cold.
 	if len(cached) == 0 && len(spec.DefaultEffortLevels) == 0 {
 		var err error

@@ -90,7 +90,7 @@ func (e *Engine) SnapshotHandover() ([]handoff.ActiveSlot, []handoff.UpstreamBri
 	defer e.mu.Unlock()
 	local := e.localActiveSlotsLocked()
 	var upstreams []handoff.UpstreamBridge
-	for _, up := range e.upstreams {
+	for _, up := range e.handover.upstreams {
 		if up == nil {
 			continue
 		}
@@ -147,8 +147,8 @@ func (e *Engine) PauseForReset() ([]string, func()) {
 	if ids := e.activeTopicIDsLocked(); len(ids) > 0 {
 		return ids, nil
 	}
-	e.resetPending = true
-	return nil, func() { e.mu.Lock(); e.resetPending = false; e.mu.Unlock() }
+	e.handover.resetPending = true
+	return nil, func() { e.mu.Lock(); e.handover.resetPending = false; e.mu.Unlock() }
 }
 
 func (e *Engine) activeTopicIDsLocked() []string {
@@ -176,8 +176,8 @@ func (e *Engine) activeTopicIDsLocked() []string {
 // emit slot_drained, and follow-up handoff/parallel hops are delegated to the successor.
 func (e *Engine) EnterDrainMode(bridge *handoff.BridgeServer) {
 	e.mu.Lock()
-	e.draining = true
-	e.onSlotDrained = func(topicID, agentID, msgID string) {
+	e.handover.draining = true
+	e.handover.onSlotDrained = func(topicID, agentID, msgID string) {
 		if bridge != nil {
 			bridge.Emit(handoff.BridgeEvent{
 				Kind:      "slot_drained",
@@ -187,7 +187,7 @@ func (e *Engine) EnterDrainMode(bridge *handoff.BridgeServer) {
 			})
 		}
 	}
-	e.onDelegate = func(topicID, speakerID, replyMsgID string) {
+	e.handover.onDelegate = func(topicID, speakerID, replyMsgID string) {
 		if bridge != nil {
 			bridge.Emit(handoff.BridgeEvent{
 				Kind:       "delegate",
@@ -221,9 +221,9 @@ func (e *Engine) EnterDrainMode(bridge *handoff.BridgeServer) {
 func (e *Engine) ExitDrainMode() {
 	e.broker.SetTap(nil)
 	e.mu.Lock()
-	e.draining = false
-	e.onSlotDrained = nil
-	e.onDelegate = nil
+	e.handover.draining = false
+	e.handover.onSlotDrained = nil
+	e.handover.onDelegate = nil
 	e.mu.Unlock()
 }
 
@@ -309,17 +309,17 @@ func (h engineBridgeHandler) QueueHandoff(ctx context.Context, req handoff.Hando
 func (e *Engine) isDraining() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.draining
+	return e.handover.draining
 }
 
 func (e *Engine) getOnSlotDrained() func(topicID, agentID, msgID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.onSlotDrained
+	return e.handover.onSlotDrained
 }
 
 func (e *Engine) getOnDelegate() func(topicID, speakerID, replyMsgID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.onDelegate
+	return e.handover.onDelegate
 }

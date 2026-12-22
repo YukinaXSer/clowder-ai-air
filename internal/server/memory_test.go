@@ -443,7 +443,7 @@ func TestMemoryServerConcurrentOpenReplaceClose(t *testing.T) {
 	memTestMust(t, err == nil, "open store: %v", err)
 	defer st.Close()
 	eng := engine.New(st, runtime.NewDefaultRegistry())
-	srv := &Server{store: st, engine: eng, memoryDir: filepath.Join(root, "initial-memory")}
+	srv := &Server{store: st, engine: eng, memoryState: serverMemoryState{dir: filepath.Join(root, "initial-memory")}}
 	// New leaves memory unopened when memory.db does not exist yet; concurrent first calls must open once.
 	var wg sync.WaitGroup
 	ptrs := make([]*memory.Service, 16)
@@ -535,7 +535,7 @@ func TestMemoryHandover(t *testing.T) {
 	}
 	next := New(st, nil, nil)
 	defer next.Close()
-	if next.memory != nil && next.memory.WorkerRunning() {
+	if next.memoryState.svc != nil && next.memoryState.svc.WorkerRunning() {
 		t.Fatal("worker started before takeover")
 	}
 	first.PauseMemory()
@@ -559,7 +559,7 @@ func TestMemoryHandover(t *testing.T) {
 		t.Fatalf("drained service reopened: %d", w.Code)
 	}
 	next.StartScheduler()
-	if next.memory == nil || !next.memory.WorkerRunning() {
+	if next.memoryState.svc == nil || !next.memoryState.svc.WorkerRunning() {
 		t.Fatal("persisted worker did not resume on takeover")
 	}
 }
@@ -713,8 +713,8 @@ func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 	mock := runtime.NewMockRunner()
 	reg.Register("mock", mock)
 	srv := New(st, engine.New(st, reg), reg)
-	srv.memoryExtractTimeout = 60 * time.Millisecond
-	srv.memoryDreamTimeout = 300 * time.Millisecond
+	srv.memoryState.extractTimeout = 60 * time.Millisecond
+	srv.memoryState.dreamTimeout = 300 * time.Millisecond
 	srv.SetMemoryDir(filepath.Join(root, "mem-controlled"))
 	defer srv.Close()
 
