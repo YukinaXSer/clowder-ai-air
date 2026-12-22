@@ -586,3 +586,46 @@ func TestWorkerIdlePollBudgetAndPromptShutdown(t *testing.T) {
 		must(t, !svc.WorkerRunning() && elapsed < 100*time.Millisecond, "slow shutdown: running=%v elapsed=%v", svc.WorkerRunning(), elapsed)
 	})
 }
+
+func TestMemoryMissingContextErrorsAndCrossProjectDenial(t *testing.T) {
+	dir, ctx := t.TempDir(), context.Background()
+	svc := openSvc(t, dir)
+	projA, projB := filepath.Join(dir, "pa"), filepath.Join(dir, "pb")
+
+	_, err := svc.Save(ctx, Actor{}, Input{Text: "needs agent", Scope: ScopeAgent})
+	must(t, errors.Is(err, ErrContextRequired) && !errors.Is(err, ErrDenied) && strings.Contains(err.Error(), "CLOWDER_AGENT_ID"), "agent missing err: %v", err)
+
+	text, isErr := tool(t, svc, Actor{}, "memory_save", map[string]any{"text": "needs agent", "scope": "agent"})
+	must(t, isErr && strings.Contains(text, "CLOWDER_AGENT_ID") && strings.Contains(text, "--agent") && !strings.Contains(text, "access denied"), "mcp agent missing: %s", text)
+
+	cases := []struct {
+		name  string
+		actor Actor
+		want  string
+	}{
+		{"no topic", Actor{Agent: "codex"}, "CLOWDER_TOPIC_ID"},
+		{"topic not found", Actor{Agent: "codex", ProjectIssue: ProjectIssueTopicNotFound}, "topic not found"},
+		{"topic unbound", Actor{Agent: "codex", ProjectIssue: ProjectIssueTopicNoProject}, "no bound project"},
+	}
+	for _, tc := range cases {
+		_, err := svc.Save(ctx, tc.actor, Input{Text: "needs project", Scope: ScopeProject})
+		must(t, errors.Is(err, ErrContextRequired) && !errors.Is(err, ErrDenied) && strings.Contains(err.Error(), tc.want), "%s save err: %v", tc.name, err)
+		text, isErr := tool(t, svc, tc.actor, "memory_save", map[string]any{"text": "needs project", "scope": "project"})
+		must(t, isErr && strings.Contains(text, tc.want) && !strings.Contains(text, "access denied"), "%s mcp err: %s", tc.name, text)
+	}
+
+	// ProjectIssue must not leak into memory_context identity JSON.
+	ctxText, ctxErr := tool(t, svc, Actor{Agent: "codex", ProjectIssue: ProjectIssueTopicNoProject}, "memory_context", map[string]any{})
+	must(t, !ctxErr && !strings.Contains(ctxText, "ProjectIssue") && !strings.Contains(ctxText, "topic_no_project"), "memory_context leaked internal field: %s", ctxText)
+
+	// Forged cross-project requests must still return access denied.
+	for _, actor := range []Actor{{Agent: "codex", Project: projA}, {Agent: "codex"}} {
+		text, isErr := tool(t, svc, actor, "memory_save", map[string]any{"text": "forged", "scope": "project", "project": projB})
+		must(t, isErr && strings.Contains(text, `"access denied"`), "forged project must be denied for %+v: %s", actor, text)
+	}
+
+	// Forget across scopes must still return ErrDenied without leaking scope existence.
+	saved := save(t, svc, Actor{Agent: "codex", Project: projA}, Input{Text: "projA secret", Scope: ScopeProject})
+	err = svc.Forget(ctx, Actor{Agent: "codex"}, saved.ID)
+	must(t, errors.Is(err, ErrDenied) && !errors.Is(err, ErrContextRequired), "forget without project must stay ErrDenied: %v", err)
+}

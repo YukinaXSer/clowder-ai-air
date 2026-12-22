@@ -13,15 +13,36 @@ const (
 	KindProfile, KindPreference, KindRule               = "profile", "preference", "rule"
 	KindReference, KindFact, KindProcedure, KindEpisode = "reference", "fact", "procedure", "episode"
 	HeaderTopicID, HeaderAgentID                        = "X-Clowder-Topic-Id", "X-Clowder-Agent-Id"
+	ProjectIssueTopicNotFound                           = "topic_not_found"
+	ProjectIssueTopicNoProject                          = "topic_no_project"
 )
 
 var Kinds = []string{KindProfile, KindPreference, KindRule, KindReference, KindFact, KindProcedure, KindEpisode}
 var (
-	ErrDenied        = errors.New("access denied")
-	ErrInvalid       = errors.New("invalid input")
-	ErrNotFound      = errors.New("not found")
-	ErrAgentRequired = errors.New("memory agent not selected")
+	ErrDenied          = errors.New("access denied")
+	ErrInvalid         = errors.New("invalid input")
+	ErrNotFound        = errors.New("not found")
+	ErrAgentRequired   = errors.New("memory agent not selected")
+	ErrContextRequired = errors.New("missing memory scope context")
 )
+
+// ContextError describes missing scope context (such as agent or bound project)
+// with a safe, actionable message distinct from unauthorized cross-scope ErrDenied.
+type ContextError struct {
+	Message string
+}
+
+func (e *ContextError) Error() string        { return e.Message }
+func (e *ContextError) Is(target error) bool { return target == ErrContextRequired }
+
+// ContextErrorMessage returns a safe user-facing message for ErrContextRequired errors.
+func ContextErrorMessage(err error) string {
+	var ce *ContextError
+	if errors.As(err, &ce) && ce.Message != "" {
+		return ce.Message
+	}
+	return ErrContextRequired.Error()
+}
 
 type Config struct {
 	Enabled              bool   `json:"enabled"`
@@ -34,8 +55,9 @@ func DefaultConfig() Config { return Config{DreamIntervalMinutes: 60} }
 
 type Completer func(ctx context.Context, agentID, systemPrompt, userPrompt string) (string, error)
 type Actor struct {
-	Agent   string `json:"agent"`
-	Project string `json:"project"`
+	Agent        string `json:"agent"`
+	Project      string `json:"project"`
+	ProjectIssue string `json:"-"`
 }
 type Event struct {
 	Kind          string `json:"kind,omitempty"`

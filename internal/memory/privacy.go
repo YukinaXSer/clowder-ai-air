@@ -55,6 +55,23 @@ func validKind(kind string) bool { return slices.Contains(Kinds, kind) }
 func validScope(scope string) bool {
 	return scope == ScopeGlobal || scope == ScopeProject || scope == ScopeAgent
 }
+func missingContextError(a Actor, scope string) error {
+	switch scope {
+	case ScopeAgent:
+		return &ContextError{Message: "agent scope requires agent context (set CLOWDER_AGENT_ID or pass --agent)"}
+	case ScopeProject:
+		switch a.ProjectIssue {
+		case ProjectIssueTopicNotFound:
+			return &ContextError{Message: "project scope requires a valid topic bound to a project (topic not found; check CLOWDER_TOPIC_ID or --topic)"}
+		case ProjectIssueTopicNoProject:
+			return &ContextError{Message: "project scope requires a topic bound to a project (current topic has no bound project)"}
+		default:
+			return &ContextError{Message: "project scope requires a topic bound to a project (set CLOWDER_TOPIC_ID or pass --topic)"}
+		}
+	default:
+		return ErrDenied
+	}
+}
 func ownerFor(a Actor, scope string) (string, error) {
 	switch scope {
 	case ScopeGlobal:
@@ -63,10 +80,12 @@ func ownerFor(a Actor, scope string) (string, error) {
 		if a.Agent != "" {
 			return a.Agent, nil
 		}
+		return "", missingContextError(a, scope)
 	case ScopeProject:
 		if a.Project != "" {
 			return a.Project, nil
 		}
+		return "", missingContextError(a, scope)
 	}
 	return "", ErrDenied
 }

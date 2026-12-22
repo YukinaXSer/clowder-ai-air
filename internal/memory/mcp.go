@@ -78,12 +78,18 @@ func mcpText(v any, isErr bool) map[string]any {
 }
 
 func mcpToolError(err error) map[string]any {
-	for target, msg := range map[error]string{ErrDenied: "access denied", ErrInvalid: "invalid input", ErrNotFound: "not found"} {
-		if errors.Is(err, target) {
-			return mcpText(map[string]string{"error": msg}, true)
-		}
+	switch {
+	case errors.Is(err, ErrContextRequired):
+		return mcpText(map[string]string{"error": ContextErrorMessage(err)}, true)
+	case errors.Is(err, ErrDenied):
+		return mcpText(map[string]string{"error": "access denied"}, true)
+	case errors.Is(err, ErrInvalid):
+		return mcpText(map[string]string{"error": "invalid input"}, true)
+	case errors.Is(err, ErrNotFound):
+		return mcpText(map[string]string{"error": "not found"}, true)
+	default:
+		return mcpText(map[string]string{"error": "internal error"}, true)
 	}
-	return mcpText(map[string]string{"error": "internal error"}, true)
 }
 
 func toolResult(id json.RawMessage, v any, err error) mcpstdio.RPCResponse {

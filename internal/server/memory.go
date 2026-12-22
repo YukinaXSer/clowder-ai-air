@@ -231,11 +231,22 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 }
 func (s *Server) memoryActor(r *http.Request) memory.Actor {
 	actor := memory.Actor{Agent: strings.TrimSpace(r.Header.Get(memory.HeaderAgentID))}
-	if topicID := strings.TrimSpace(r.Header.Get(memory.HeaderTopicID)); topicID != "" && s.store != nil {
-		if tp, err := s.store.GetTopic(r.Context(), topicID); err == nil && len(tp.Projects) > 0 {
-			actor.Project = procutil.PathKey(tp.Projects[0].Path)
-		}
+	topicID := strings.TrimSpace(r.Header.Get(memory.HeaderTopicID))
+	if topicID == "" || s.store == nil {
+		return actor
 	}
+	tp, err := s.store.GetTopic(r.Context(), topicID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			actor.ProjectIssue = memory.ProjectIssueTopicNotFound
+		}
+		return actor
+	}
+	if len(tp.Projects) == 0 {
+		actor.ProjectIssue = memory.ProjectIssueTopicNoProject
+		return actor
+	}
+	actor.Project = procutil.PathKey(tp.Projects[0].Path)
 	return actor
 }
 func (s *Server) memoryProjectKey(r *http.Request, raw string) (string, error) {
@@ -305,6 +316,8 @@ func writeMemoryError(w http.ResponseWriter, err error) {
 		status, msg = http.StatusBadRequest, "invalid input"
 	case errors.Is(err, memory.ErrAgentRequired):
 		status, msg = http.StatusBadRequest, "agent not selected"
+	case errors.Is(err, memory.ErrContextRequired):
+		status, msg = http.StatusBadRequest, memory.ContextErrorMessage(err)
 	case errors.Is(err, memory.ErrNotFound):
 		status, msg = http.StatusNotFound, "not found"
 	case errors.Is(err, memory.ErrDenied):
@@ -350,12 +363,18 @@ func (s *Server) memCreate(r *http.Request, svc *memory.Service) (any, error) {
 	}
 	actor := memory.Actor{}
 	if in.Scope == memory.ScopeProject {
+		if strings.TrimSpace(in.ProjectID) == "" {
+			return nil, &memory.ContextError{Message: "project scope requires projectId"}
+		}
 		projectKey, err := s.memoryProjectKey(r, in.ProjectID)
 		if err != nil {
 			return nil, err
 		}
 		actor.Project = projectKey
 	} else if in.Scope == memory.ScopeAgent {
+		if strings.TrimSpace(in.AgentID) == "" {
+			return nil, &memory.ContextError{Message: "agent scope requires agentId"}
+		}
 		actor.Agent = in.AgentID
 	}
 	_, err := svc.Save(r.Context(), actor, memory.Input{Text: in.Text, Kind: in.Kind, Scope: in.Scope})

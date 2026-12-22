@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,14 +13,40 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
+	"github.com/meow-club/clowder-ai-air/internal/memory"
 )
 
 const memoryHelp = `clowder memory — 猫咖内置长期记忆（无需安装 MCP）
 用法:
-  clowder memory status | search <query> | save <text> | forget <id>
-  clowder memory list [query] | dream [run]
+  clowder memory status
+  clowder memory search [--scope all|global|project|agent] [--kind <kind>] [--limit 10] [--topic <id>] [--agent <id>] <query>
+  clowder memory save [--scope global|project|agent] [--kind fact] [--topic <id>] [--agent <id>] <text>
+  clowder memory forget [--topic <id>] [--agent <id>] <id>
+  clowder memory list [--scope all|global|project|agent] [--topic <id>] [--agent <id>] [query]
+  clowder memory dream [run]
+通用参数:
+  --api <url>      猫咖服务地址（默认复用 CLOWDER_API_URL 或本机运行中服务）
+  --data <path>    数据库路径（用于定位本机服务地址）
+  --topic <id>     话题 ID（覆盖 CLOWDER_TOPIC_ID；project 范围需要已绑定项目的话题）
+  --agent <id>     成员 ID（覆盖 CLOWDER_AGENT_ID；agent 范围需要成员上下文）
 上下文: 自动复用 CLOWDER_TOPIC_ID / CLOWDER_AGENT_ID；未绑定时仅可访问 global。
 stdio MCP 桥: clowder mcp memory`
+
+type memoryContextOpts struct {
+	topic string
+	agent string
+}
+
+func (o memoryContextOpts) headers() http.Header {
+	h := mcpstdio.ContextHeadersFromEnv()
+	if v := strings.TrimSpace(o.topic); v != "" {
+		h.Set(memory.HeaderTopicID, v)
+	}
+	if v := strings.TrimSpace(o.agent); v != "" {
+		h.Set(memory.HeaderAgentID, v)
+	}
+	return h
+}
 
 func memoryRequest(client *http.Client, base, method, path string, body any, headers http.Header) ([]byte, error) {
 	var reader io.Reader
@@ -35,7 +62,7 @@ func memoryRequest(client *http.Client, base, method, path string, body any, hea
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, vals := range headers {
-		req.Header[k] = vals
+		req.Header[k] = append([]string(nil), vals...)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -51,10 +78,11 @@ func memoryRequest(client *http.Client, base, method, path string, body any, hea
 	}
 	return raw, nil
 }
-func memoryMCP(client *http.Client, base, tool string, args map[string]any) (string, error) {
+
+func memoryMCP(client *http.Client, base, tool string, args map[string]any, headers http.Header) (string, error) {
 	raw, err := memoryRequest(client, base, http.MethodPost, "/api/v1/memory/mcp", map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args},
-	}, mcpstdio.ContextHeadersFromEnv())
+	}, headers)
 	if err != nil {
 		return "", err
 	}
@@ -80,24 +108,58 @@ func memoryMCP(client *http.Client, base, tool string, args map[string]any) (str
 	}
 	return text, nil
 }
-func memoryFlags(fs *flag.FlagSet, args []string, values ...string) error {
+
+func newMemoryFlagSet(sub, usage, note string, out io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("memory "+sub, flag.ContinueOnError)
+	fs.SetOutput(out)
+	fs.Usage = func() {
+		fmt.Fprintf(out, "用法: %s\n", usage)
+		if note != "" {
+			fmt.Fprintf(out, "上下文: %s\n", note)
+		}
+		hasFlags := false
+		fs.VisitAll(func(*flag.Flag) { hasFlags = true })
+		if hasFlags {
+			fmt.Fprintln(out, "参数:")
+			fs.PrintDefaults()
+		}
+	}
+	return fs
+}
+
+func bindMemoryContextFlags(fs *flag.FlagSet, base memoryContextOpts) (*string, *string) {
+	topic := fs.String("topic", base.topic, "话题 ID（覆盖 CLOWDER_TOPIC_ID；scope=project 时需指向已绑定项目的话题）")
+	agent := fs.String("agent", base.agent, "成员 ID（覆盖 CLOWDER_AGENT_ID；scope=agent 时必需）")
+	return topic, agent
+}
+
+func parseMemoryFlags(fs *flag.FlagSet, args []string, values ...string) (bool, error) {
 	vf := map[string]bool{}
 	for _, n := range values {
 		vf["--"+n], vf["-"+n] = true, true
 	}
-	return fs.Parse(reorderFlagsFirst(args, vf, nil))
+	bf := map[string]bool{"-h": true, "--help": true, "-help": true}
+	err := fs.Parse(reorderFlagsFirst(args, vf, bf))
+	if errors.Is(err, flag.ErrHelp) {
+		return true, nil
+	}
+	return false, err
 }
+
 func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(out, memoryHelp)
 		return nil
 	}
 	global := flag.NewFlagSet("memory", flag.ContinueOnError)
+	global.SetOutput(out)
 	apiURL := global.String("api", "", "")
 	dataPath := global.String("data", defaultDB, "")
+	topicFlag := global.String("topic", "", "")
+	agentFlag := global.String("agent", "", "")
 	_ = global.Bool("json", false, "")
 	if err := global.Parse(reorderFlagsFirst(args,
-		map[string]bool{"--api": true, "-api": true, "--data": true, "-data": true},
+		map[string]bool{"--api": true, "-api": true, "--data": true, "-data": true, "--topic": true, "-topic": true, "--agent": true, "-agent": true},
 		map[string]bool{"--json": true, "-json": true})); err != nil {
 		if err == flag.ErrHelp {
 			fmt.Fprintln(out, memoryHelp)
@@ -112,10 +174,10 @@ func runMemoryCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	sub, rest := rest[0], rest[1:]
 	base := resolveBrowserAPIURL(*apiURL, *dataPath)
-	return dispatchMemorySubcommand(sub, rest, base, out)
+	return dispatchMemorySubcommand(sub, rest, base, memoryContextOpts{topic: *topicFlag, agent: *agentFlag}, out)
 }
 
-func dispatchMemorySubcommand(sub string, rest []string, base string, out io.Writer) error {
+func dispatchMemorySubcommand(sub string, rest []string, base string, ctxOpts memoryContextOpts, out io.Writer) error {
 	client := &http.Client{Timeout: 30 * time.Second}
 	emit := func(method, path string, headers http.Header) error {
 		raw, err := memoryRequest(client, base, method, path, nil, headers)
@@ -124,77 +186,31 @@ func dispatchMemorySubcommand(sub string, rest []string, base string, out io.Wri
 		}
 		return err
 	}
-	call := func(tool string, args map[string]any) error {
-		text, err := memoryMCP(client, base, tool, args)
+	call := func(tool string, args map[string]any, opts memoryContextOpts) error {
+		text, err := memoryMCP(client, base, tool, args, opts.headers())
 		if err == nil {
 			fmt.Fprintln(out, text)
 		}
 		return err
 	}
-	fs := flag.NewFlagSet("memory "+sub, flag.ContinueOnError)
-	text := func() string { return strings.TrimSpace(strings.Join(fs.Args(), " ")) }
 	switch sub {
 	case "status":
-		if err := memoryFlags(fs, rest); err != nil {
+		fs := newMemoryFlagSet(sub, "clowder memory status", "", out)
+		if helped, err := parseMemoryFlags(fs, rest); helped || err != nil {
 			return err
 		}
 		return emit(http.MethodGet, "/api/v1/memory/status", nil)
 	case "search":
-		kind, scope, limit := fs.String("kind", "", ""), fs.String("scope", "all", ""), fs.Int("limit", 10, "")
-		if err := memoryFlags(fs, rest, "kind", "scope", "limit"); err != nil {
-			return err
-		}
-		if *limit < 1 || *limit > 50 {
-			return fmt.Errorf("--limit 需要 1-50 的整数")
-		}
-		args := map[string]any{"query": text(), "scope": strings.TrimSpace(*scope), "limit": *limit}
-		if v := strings.TrimSpace(*kind); v != "" {
-			args["kind"] = v
-		}
-		return call("memory_search", args)
+		return runMemorySearchSubcommand(rest, ctxOpts, out, call)
 	case "save":
-		kind, scope := fs.String("kind", "fact", ""), fs.String("scope", "", "")
-		if err := memoryFlags(fs, rest, "kind", "scope"); err != nil {
-			return err
-		}
-		body := text()
-		if body == "" {
-			return fmt.Errorf("用法: clowder memory save <text>")
-		}
-		args := map[string]any{"text": body, "kind": *kind}
-		if v := strings.TrimSpace(*scope); v != "" {
-			args["scope"] = v
-		}
-		return call("memory_save", args)
+		return runMemorySaveSubcommand(rest, ctxOpts, out, call)
 	case "forget":
-		if err := memoryFlags(fs, rest); err != nil {
-			return err
-		}
-		if len(fs.Args()) == 0 {
-			return fmt.Errorf("用法: clowder memory forget <id>")
-		}
-		return call("memory_forget", map[string]any{"id": fs.Args()[0]})
+		return runMemoryForgetSubcommand(rest, ctxOpts, out, call)
 	case "list":
-		scope := fs.String("scope", "all", "")
-		if err := memoryFlags(fs, rest, "scope"); err != nil {
-			return err
-		}
-		q := url.Values{}
-		if query := text(); query != "" {
-			q.Set("q", query)
-		}
-		if v := strings.TrimSpace(*scope); v != "" && v != "all" {
-			q.Set("scope", v)
-		}
-		path := "/api/v1/memory/items"
-		if enc := q.Encode(); enc != "" {
-			path += "?" + enc
-		}
-		headers := mcpstdio.ContextHeadersFromEnv()
-		headers.Set("X-Clowder-CLI", "1")
-		return emit(http.MethodGet, path, headers)
+		return runMemoryListSubcommand(rest, ctxOpts, out, emit)
 	case "dream":
-		if err := memoryFlags(fs, rest); err != nil {
+		fs := newMemoryFlagSet(sub, "clowder memory dream [run]", "", out)
+		if helped, err := parseMemoryFlags(fs, rest); helped || err != nil {
 			return err
 		}
 		method := http.MethodGet
@@ -206,4 +222,81 @@ func dispatchMemorySubcommand(sub string, rest []string, base string, out io.Wri
 	default:
 		return fmt.Errorf("unknown memory subcommand %q (run `clowder memory --help`)", sub)
 	}
+}
+
+func runMemorySearchSubcommand(rest []string, ctxOpts memoryContextOpts, out io.Writer, call func(string, map[string]any, memoryContextOpts) error) error {
+	fs := newMemoryFlagSet("search", "clowder memory search [--scope all|global|project|agent] [--kind <kind>] [--limit 10] [--topic <id>] [--agent <id>] <query>",
+		"默认复用 CLOWDER_TOPIC_ID / CLOWDER_AGENT_ID；未绑定上下文时仅返回 global 记忆。", out)
+	kind := fs.String("kind", "", "按类型过滤（profile|preference|rule|reference|fact|procedure|episode）")
+	scope := fs.String("scope", "all", "按作用域过滤（all|global|project|agent）")
+	limit := fs.Int("limit", 10, "最大返回条数（1-50）")
+	topic, agent := bindMemoryContextFlags(fs, ctxOpts)
+	if helped, err := parseMemoryFlags(fs, rest, "kind", "scope", "limit", "topic", "agent"); helped || err != nil {
+		return err
+	}
+	if *limit < 1 || *limit > 50 {
+		return fmt.Errorf("--limit 需要 1-50 的整数")
+	}
+	args := map[string]any{"query": strings.TrimSpace(strings.Join(fs.Args(), " ")), "scope": strings.TrimSpace(*scope), "limit": *limit}
+	if v := strings.TrimSpace(*kind); v != "" {
+		args["kind"] = v
+	}
+	return call("memory_search", args, memoryContextOpts{topic: *topic, agent: *agent})
+}
+
+func runMemorySaveSubcommand(rest []string, ctxOpts memoryContextOpts, out io.Writer, call func(string, map[string]any, memoryContextOpts) error) error {
+	fs := newMemoryFlagSet("save", "clowder memory save [--scope global|project|agent] [--kind fact] [--topic <id>] [--agent <id>] <text>",
+		"默认复用 CLOWDER_TOPIC_ID / CLOWDER_AGENT_ID；--scope project 需要已绑定项目的话题，--scope agent 需要成员上下文。", out)
+	kind := fs.String("kind", "fact", "记忆类型（profile|preference|rule|reference|fact|procedure|episode）")
+	scope := fs.String("scope", "", "作用域（global|project|agent；省略时按上下文自动推断）")
+	topic, agent := bindMemoryContextFlags(fs, ctxOpts)
+	if helped, err := parseMemoryFlags(fs, rest, "kind", "scope", "topic", "agent"); helped || err != nil {
+		return err
+	}
+	body := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if body == "" {
+		return fmt.Errorf("用法: clowder memory save [--scope global|project|agent] [--kind fact] [--topic <id>] [--agent <id>] <text>")
+	}
+	args := map[string]any{"text": body, "kind": *kind}
+	if v := strings.TrimSpace(*scope); v != "" {
+		args["scope"] = v
+	}
+	return call("memory_save", args, memoryContextOpts{topic: *topic, agent: *agent})
+}
+
+func runMemoryForgetSubcommand(rest []string, ctxOpts memoryContextOpts, out io.Writer, call func(string, map[string]any, memoryContextOpts) error) error {
+	fs := newMemoryFlagSet("forget", "clowder memory forget [--topic <id>] [--agent <id>] <id>",
+		"默认复用 CLOWDER_TOPIC_ID / CLOWDER_AGENT_ID；仅可遗忘当前上下文有权访问的条目。", out)
+	topic, agent := bindMemoryContextFlags(fs, ctxOpts)
+	if helped, err := parseMemoryFlags(fs, rest, "topic", "agent"); helped || err != nil {
+		return err
+	}
+	if len(fs.Args()) == 0 {
+		return fmt.Errorf("用法: clowder memory forget [--topic <id>] [--agent <id>] <id>")
+	}
+	return call("memory_forget", map[string]any{"id": fs.Args()[0]}, memoryContextOpts{topic: *topic, agent: *agent})
+}
+
+func runMemoryListSubcommand(rest []string, ctxOpts memoryContextOpts, out io.Writer, emit func(string, string, http.Header) error) error {
+	fs := newMemoryFlagSet("list", "clowder memory list [--scope all|global|project|agent] [--topic <id>] [--agent <id>] [query]",
+		"默认复用 CLOWDER_TOPIC_ID / CLOWDER_AGENT_ID；未绑定上下文时仅返回 global 记忆。", out)
+	scope := fs.String("scope", "all", "按作用域过滤（all|global|project|agent）")
+	topic, agent := bindMemoryContextFlags(fs, ctxOpts)
+	if helped, err := parseMemoryFlags(fs, rest, "scope", "topic", "agent"); helped || err != nil {
+		return err
+	}
+	q := url.Values{}
+	if query := strings.TrimSpace(strings.Join(fs.Args(), " ")); query != "" {
+		q.Set("q", query)
+	}
+	if v := strings.TrimSpace(*scope); v != "" && v != "all" {
+		q.Set("scope", v)
+	}
+	path := "/api/v1/memory/items"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	headers := (memoryContextOpts{topic: *topic, agent: *agent}).headers()
+	headers.Set("X-Clowder-CLI", "1")
+	return emit(http.MethodGet, path, headers)
 }

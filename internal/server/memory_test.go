@@ -557,3 +557,94 @@ func TestMemoryHandover(t *testing.T) {
 		t.Fatal("persisted worker did not resume on takeover")
 	}
 }
+
+func TestMemoryContextErrorsAndCrossProjectSecurity(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	st, err := store.Open(filepath.Join(root, "clowder.db"))
+	memTestMust(t, err == nil, "open store: %v", err)
+	defer st.Close()
+	projA, err := st.EnsureProject(ctx, "proj-a", filepath.Join(root, "ProjA"))
+	memTestMust(t, err == nil, "project A: %v", err)
+	projB, err := st.EnsureProject(ctx, "proj-b", filepath.Join(root, "ProjB"))
+	memTestMust(t, err == nil, "project B: %v", err)
+	boundTopic, err := st.CreateTopic(ctx, store.Topic{Title: "Bound"}, []string{projA.ID})
+	memTestMust(t, err == nil, "bound topic: %v", err)
+	unboundTopic, err := st.CreateTopic(ctx, store.Topic{Title: "Unbound"}, nil)
+	memTestMust(t, err == nil, "unbound topic: %v", err)
+
+	reg := runtime.NewDefaultRegistry()
+	srv := New(st, engine.New(st, reg), reg)
+	srv.SetMemoryDir(filepath.Join(root, "memory"))
+	defer srv.Close()
+	h := srv.Handler()
+
+	do := func(method, path string, body any, hdr map[string]string) *httptest.ResponseRecorder {
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Host, req.RemoteAddr = "127.0.0.1:3030", "127.0.0.1:4321"
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	mcpSave := func(hdr map[string]string, args map[string]any) (string, bool) {
+		rec := do("POST", "/api/v1/memory/mcp", map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": "memory_save", "arguments": args},
+		}, hdr)
+		memTestMust(t, rec.Code == 200, "mcp status: %d %s", rec.Code, rec.Body.String())
+		var rpc struct {
+			Result struct {
+				IsError bool                    `json:"isError"`
+				Content []struct{ Text string } `json:"content"`
+			} `json:"result"`
+		}
+		memTestMust(t, json.Unmarshal(rec.Body.Bytes(), &rpc) == nil && len(rpc.Result.Content) > 0, "mcp parse: %s", rec.Body.String())
+		return rpc.Result.Content[0].Text, rpc.Result.IsError
+	}
+
+	// MCP missing agent context
+	text, isErr := mcpSave(map[string]string{memory.HeaderTopicID: boundTopic.ID}, map[string]any{"text": "a", "scope": "agent"})
+	memTestMust(t, isErr && strings.Contains(text, "CLOWDER_AGENT_ID") && strings.Contains(text, "--agent") && !strings.Contains(text, "access denied"), "missing agent: %s", text)
+
+	// MCP missing topic header
+	text, isErr = mcpSave(map[string]string{memory.HeaderAgentID: "codex"}, map[string]any{"text": "p", "scope": "project"})
+	memTestMust(t, isErr && strings.Contains(text, "CLOWDER_TOPIC_ID") && strings.Contains(text, "--topic") && !strings.Contains(text, "access denied"), "missing topic: %s", text)
+
+	// MCP nonexistent topic
+	text, isErr = mcpSave(map[string]string{memory.HeaderTopicID: "no-such-topic", memory.HeaderAgentID: "codex"}, map[string]any{"text": "p", "scope": "project"})
+	memTestMust(t, isErr && strings.Contains(text, "topic not found") && !strings.Contains(text, "access denied"), "unknown topic: %s", text)
+
+	// MCP unbound topic (no bound project)
+	text, isErr = mcpSave(map[string]string{memory.HeaderTopicID: unboundTopic.ID, memory.HeaderAgentID: "codex"}, map[string]any{"text": "p", "scope": "project"})
+	memTestMust(t, isErr && strings.Contains(text, "no bound project") && !strings.Contains(text, "access denied"), "unbound topic: %s", text)
+
+	// MCP valid bound topic + agent succeeds
+	text, isErr = mcpSave(map[string]string{memory.HeaderTopicID: boundTopic.ID, memory.HeaderAgentID: "codex"}, map[string]any{"text": "ok project", "scope": "project"})
+	memTestMust(t, !isErr && strings.Contains(text, `"scope":"project"`), "valid project save: %v %s", isErr, text)
+
+	// MCP forged cross-project argument must still return access denied
+	text, isErr = mcpSave(map[string]string{memory.HeaderTopicID: boundTopic.ID, memory.HeaderAgentID: "codex"}, map[string]any{"text": "forged", "scope": "project", "project": projB.Path})
+	memTestMust(t, isErr && strings.Contains(text, `"access denied"`), "forged project must stay denied: %s", text)
+
+	// REST POST /api/v1/memory/items missing projectId / agentId returns 400 with actionable message
+	rec := do("POST", "/api/v1/memory/items", map[string]any{"text": "x", "kind": "fact", "scope": "project"}, nil)
+	memTestMust(t, rec.Code == 400 && strings.Contains(rec.Body.String(), "project scope requires projectId"), "REST missing projectId: %d %s", rec.Code, rec.Body.String())
+
+	rec = do("POST", "/api/v1/memory/items", map[string]any{"text": "x", "kind": "fact", "scope": "agent"}, nil)
+	memTestMust(t, rec.Code == 400 && strings.Contains(rec.Body.String(), "agent scope requires agentId"), "REST missing agentId: %d %s", rec.Code, rec.Body.String())
+
+	// REST with valid projectId / agentId succeeds
+	rec = do("POST", "/api/v1/memory/items", map[string]any{"text": "ok rest proj", "kind": "fact", "scope": "project", "projectId": projA.ID}, nil)
+	memTestMust(t, rec.Code == 200, "REST project save: %d %s", rec.Code, rec.Body.String())
+	rec = do("POST", "/api/v1/memory/items", map[string]any{"text": "ok rest agent", "kind": "fact", "scope": "agent", "agentId": "codex"}, nil)
+	memTestMust(t, rec.Code == 200, "REST agent save: %d %s", rec.Code, rec.Body.String())
+}
