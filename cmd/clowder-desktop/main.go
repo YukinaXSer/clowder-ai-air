@@ -310,6 +310,7 @@ func resolveOrStartBackend(addr, dataPath, ver string, handover *localserver.Han
 		Addr:           addr,
 		DataPath:       dataPath,
 		Version:        ver,
+		BuildDate:      buildDate,
 		CLIBinPath:     cliBin,
 		SeedCwdProject: false,
 		Handover:       handover,

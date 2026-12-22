@@ -132,6 +132,105 @@ export const HARD_GO_PERF_RULES = new Set([
 ]);
 
 export const WIDE_TABLE_WARN_COLS = 40;
+export const COMPAT_SUNSET_WARN_DAYS = 14;
+
+const COMPAT_SUNSET_FILE_RE = /^(?:internal|cmd|web\/src|scripts)\/.+\.(?:go|ts|tsx|mts|cts|js|jsx|mjs|cjs|sh)$/;
+const COMPAT_SUNSET_TEST_RE = /(?:_test\.go|\.(?:test|spec)\.[^/]+|^web\/tests\/|^scripts\/health\/check\.mjs$)/;
+const COMPAT_SUNSET_MARKER_RE = /\bcompat\s*\(\s*sunset\s*:\s*([^)\s]+)\s*\)/i;
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function formatLocalISODate(d = new Date()) {
+  const y = String(d.getFullYear()).padStart(4, "0");
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function parseStrictISODateUTC(raw) {
+  const m = ISO_DATE_RE.exec(String(raw || "").trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const utc = Date.UTC(y, mo - 1, d);
+  const dt = new Date(utc);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return utc;
+}
+
+function extractLineCommentText(line, isShell) {
+  const trimmed = line.trimStart();
+  if (isShell) {
+    if (trimmed.startsWith("#")) return trimmed;
+    const idx = line.indexOf(" #");
+    return idx >= 0 ? line.slice(idx + 1) : "";
+  }
+  if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+    return trimmed;
+  }
+  const slashIdx = line.indexOf("//");
+  const blockIdx = line.indexOf("/*");
+  if (slashIdx >= 0 && (blockIdx < 0 || slashIdx < blockIdx)) return line.slice(slashIdx);
+  if (blockIdx >= 0) return line.slice(blockIdx);
+  return "";
+}
+
+/**
+ * Scan source comments for `compat(sunset: YYYY-MM-DD)` markers so legacy compatibility
+ * shims automatically fail health-check once their calendar retirement date has passed.
+ */
+export function scanCompatSunsets(rootDir, files, nowDate = formatLocalISODate()) {
+  const todayStr = String(nowDate || formatLocalISODate()).trim();
+  const todayUTC = parseStrictISODateUTC(todayStr) ?? parseStrictISODateUTC(formatLocalISODate());
+  const markers = [];
+  for (const rel of files) {
+    const normRel = rel.replace(/\\/g, "/");
+    if (!COMPAT_SUNSET_FILE_RE.test(normRel) || COMPAT_SUNSET_TEST_RE.test(normRel)) continue;
+    const abs = path.join(rootDir, normRel);
+    let stat;
+    try {
+      stat = fs.statSync(abs);
+      if (!stat.isFile()) continue;
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      continue;
+    }
+    const isShell = normRel.endsWith(".sh");
+    const lines = fs.readFileSync(abs, "utf8").replace(/\r\n/g, "\n").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const comment = extractLineCommentText(lines[i], isShell);
+      if (!comment) continue;
+      const m = COMPAT_SUNSET_MARKER_RE.exec(comment);
+      if (!m) continue;
+      const rawSunset = m[1];
+      const sunsetUTC = parseStrictISODateUTC(rawSunset);
+      if (sunsetUTC === null) {
+        markers.push({
+          file: normRel,
+          line: i + 1,
+          sunset: rawSunset,
+          today: todayStr,
+          status: "invalid",
+          daysLeft: null,
+        });
+        continue;
+      }
+      const daysLeft = Math.round((sunsetUTC - todayUTC) / 86_400_000);
+      const status = daysLeft < 0 ? "expired" : daysLeft <= COMPAT_SUNSET_WARN_DAYS ? "soon" : "active";
+      markers.push({
+        file: normRel,
+        line: i + 1,
+        sunset: rawSunset,
+        today: todayStr,
+        status,
+        daysLeft,
+      });
+    }
+  }
+  return markers;
+}
 
 const STORE_SCHEMA_FILE = "internal/store/store_schema.go";
 const STORE_MIGRATIONS_FILE = "internal/store/store_migrations.go";
@@ -582,6 +681,10 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const goHardPerfIssues = goPerfIssues.filter((i) => HARD_GO_PERF_RULES.has(i.rule));
   const goLoopStringConcat = goPerfIssues.filter((i) => i.rule === "loop-string-concat").length;
   const docLinkIssues = scanDocLinks(rootDir, files);
+  const compatSunsets = scanCompatSunsets(rootDir, files, opts.nowDate);
+  const compatSunsetExpired = compatSunsets.filter((m) => m.status === "expired").length;
+  const compatSunsetInvalid = compatSunsets.filter((m) => m.status === "invalid").length;
+  const compatSunsetSoon = compatSunsets.filter((m) => m.status === "soon").length;
   const storeTables = scanStoreTableColumns(rootDir, files);
   const widestTable = storeTables[0] || null;
   const wideTableWarnings = storeTables.filter((t) => t.cols >= WIDE_TABLE_WARN_COLS).length;
@@ -610,6 +713,9 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       goHardPerfIssues: goHardPerfIssues.length,
       goLoopStringConcat,
       docLinkIssues: docLinkIssues.length,
+      compatSunsetExpired,
+      compatSunsetInvalid,
+      compatSunsetSoon,
       maxTableCols: widestTable ? widestTable.cols : 0,
       maxTableName: widestTable ? widestTable.table : "",
       wideTableWarnings,
@@ -623,6 +729,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     webFuncs,
     goPerfIssues,
     docLinkIssues,
+    compatSunsets,
     storeTables,
     webComponents,
     edgeSet,
@@ -998,6 +1105,35 @@ export function evaluateRatchet(scan, ratchet) {
       limit: 0,
       message: `${issue.file}:${issue.line} 引用了不存在的仓内路径 ${issue.target}`,
     });
+  }
+
+  // 6b. Calendar-based compatibility sunset gate (hard limit: 0 for expired/invalid; advisory <=14d)
+  for (const m of scan.compatSunsets || []) {
+    if (m.status === "invalid") {
+      violations.push({
+        rule: "compat-sunset-invalid",
+        target: `${m.file}:${m.line}`,
+        actual: 1,
+        limit: 0,
+        message: `${m.file}:${m.line} 的 compat(sunset: ${m.sunset}) 日期格式无效，请使用合法的 YYYY-MM-DD 自然日`,
+      });
+    } else if (m.status === "expired") {
+      violations.push({
+        rule: "compat-sunset-expired",
+        target: `${m.file}:${m.line}`,
+        actual: Math.abs(m.daysLeft ?? 0),
+        limit: 0,
+        message: `${m.file}:${m.line} 历史兼容代码已过退役日 ${m.sunset}（当前 ${m.today}，已超期 ${Math.abs(m.daysLeft ?? 0)} 天），请清理历史包袱`,
+      });
+    } else if (m.status === "soon") {
+      warnings.push({
+        rule: "compat-sunset-soon",
+        target: `${m.file}:${m.line}`,
+        actual: m.daysLeft ?? 0,
+        limit: COMPAT_SUNSET_WARN_DAYS,
+        message: `${m.file}:${m.line} 历史兼容代码将于 ${m.sunset} 退役（剩余 ${m.daysLeft ?? 0} 天），请提前安排清理`,
+      });
+    }
   }
 
   // 7. Non-blocking SQLite wide-table advisory warning (fixed threshold, never persisted in ratchet.json)

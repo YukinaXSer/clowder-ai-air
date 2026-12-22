@@ -83,6 +83,7 @@ type UpdateStatus struct {
 	SupportsHotHandover bool                `json:"supportsHotHandover"`
 	SourceName          string              `json:"sourceName,omitempty"`
 	CurrentVersion      string              `json:"currentVersion"`
+	BuildDate           string              `json:"buildDate,omitempty"`
 	Channel             ReleaseChannel      `json:"channel,omitempty"`
 	State               UpdateState         `json:"state"`
 	AuthRequired        bool                `json:"authRequired,omitempty"`
@@ -102,6 +103,15 @@ type UpdateStatus struct {
 	Progress            *UpdateProgress     `json:"progress,omitempty"`
 	Error               string              `json:"error,omitempty"`
 	CheckedAt           string              `json:"checkedAt,omitempty"`
+}
+
+// NormalizeBuildDate trims a build timestamp and drops placeholder values like "unknown".
+func NormalizeBuildDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "unknown") {
+		return ""
+	}
+	return s
 }
 
 // ReleaseNotesFromHistory converts Release objects into trimmed UI release notes.

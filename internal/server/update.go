@@ -52,6 +52,12 @@ func (m *serverUpdateManager) setVersion(v string) {
 	m.mu.Unlock()
 }
 
+func (m *serverUpdateManager) setBuildDate(d string) {
+	m.mu.Lock()
+	m.status.BuildDate = updater.NormalizeBuildDate(d)
+	m.mu.Unlock()
+}
+
 func (m *serverUpdateManager) snapshot() updater.UpdateStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -81,6 +87,16 @@ func copyUpdateStatus(src updater.UpdateStatus) updater.UpdateStatus {
 	return out
 }
 
+func (s *Server) SetBuildDate(d string) {
+	s.buildDate = updater.NormalizeBuildDate(d)
+	s.updateMu.Lock()
+	mgr := s.updateMgr
+	s.updateMu.Unlock()
+	if mgr != nil {
+		mgr.setBuildDate(s.buildDate)
+	}
+}
+
 func (s *Server) ensureUpdateMgr() *serverUpdateManager {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
@@ -88,6 +104,9 @@ func (s *Server) ensureUpdateMgr() *serverUpdateManager {
 		s.updateMgr = newServerUpdateManager(s.version)
 	} else if s.version != "" {
 		s.updateMgr.setVersion(s.version)
+	}
+	if s.buildDate != "" {
+		s.updateMgr.setBuildDate(s.buildDate)
 	}
 	return s.updateMgr
 }

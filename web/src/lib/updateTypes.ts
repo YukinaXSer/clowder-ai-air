@@ -77,6 +77,7 @@ export interface UpdateStatus {
   supportsHotHandover?: boolean;
   sourceName?: string;
   currentVersion: string;
+  buildDate?: string;
   channel?: UpdateChannel;
   state: DesktopUpdateState;
   authRequired?: boolean;
@@ -96,4 +97,43 @@ export interface UpdateStatus {
   progress?: UpdateProgress;
   error?: string;
   checkedAt?: string;
+}
+
+export const BETA_EXPIRY_DAYS = 14;
+
+const DESCRIBE_SUFFIX_RE = /(-[0-9]+-g[0-9a-f]+(-dirty)?|-dirty)$/;
+const DAY_MS = 86_400_000;
+
+export function isPrereleaseVersion(raw?: string): boolean {
+  if (!raw) return false;
+  const norm = raw
+    .trim()
+    .replace(/^[vV]/, "")
+    .split("+")[0]
+    .replace(DESCRIBE_SUFFIX_RE, "");
+  return /^\d+\.\d+(\.\d+)?-[0-9A-Za-z.-]+$/.test(norm);
+}
+
+export interface BetaExpiryInfo {
+  expired: boolean;
+  ageDays: number;
+}
+
+/**
+ * Evaluates the soft shelf-life window for Beta prerelease builds using embedded buildDate.
+ * Stable and local dev/commit builds never expire (returns null).
+ */
+export function getBetaExpiryInfo(
+  currentVersion?: string,
+  buildDate?: string,
+  nowMs = Date.now(),
+): BetaExpiryInfo | null {
+  if (!isPrereleaseVersion(currentVersion)) return null;
+  const raw = (buildDate || "").trim();
+  if (!raw || raw.toLowerCase() === "unknown") return null;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed) || !Number.isFinite(nowMs)) return null;
+  const ageDays = Math.floor((nowMs - parsed) / DAY_MS);
+  if (ageDays < 0) return null;
+  return { expired: ageDays >= BETA_EXPIRY_DAYS, ageDays };
 }

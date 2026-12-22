@@ -5,6 +5,7 @@ import {
   applyAppUpdate,
   dismissUpdateNotice,
   getAppUpdateState,
+  getBetaExpiryInfo,
   isPrereleaseVersion,
   openUpdateModal,
   startAppUpdateMonitor,
@@ -54,7 +55,15 @@ function resolveAppUpdateLabel(
   const latestTag = formatTag(reloadNeeded ? reloadVersion : status.latestVersion);
   const isDesktop = status.runtimeKind === "desktop";
   const prog = isBusy && status.state !== "restarting" ? formatUpdateProgressHeadline(status) : null;
-  const isWarn = Boolean(prog?.tone === "warn");
+  const betaExpiry = getBetaExpiryInfo(status.currentVersion, status.buildDate);
+  const showBetaExpired =
+    Boolean(betaExpiry?.expired) &&
+    !reloadNeeded &&
+    !isBusy &&
+    !isWaitingIdle &&
+    status.state !== "error" &&
+    !(update.autoCheck && status.available);
+  const isWarn = Boolean(prog?.tone === "warn") || showBetaExpired;
 
   let label = L("发现新版本", "Update available");
   if (reloadNeeded) {
@@ -81,6 +90,11 @@ function resolveAppUpdateLabel(
         ? L(`更新 ${latestTag} 失败`, `Failed to update to ${latestTag}`)
         : L("更新失败", "Update failed")
       : L("检查更新失败", "Update check failed");
+  } else if (showBetaExpired && betaExpiry) {
+    label = L(
+      `当前 Beta 版已过期（${betaExpiry.ageDays} 天）`,
+      `Beta build expired (${betaExpiry.ageDays}d)`,
+    );
   } else if (latestTag) {
     const isBeta = Boolean(status.latestPrerelease) || isPrereleaseVersion(latestTag);
     label = isBeta
@@ -98,7 +112,9 @@ function resolveAppUpdateLabel(
         ? L("立即重启", "Restart now")
         : status.state === "error"
           ? L("查看原因", "Details")
-          : L("查看更新", "View update");
+          : showBetaExpired
+            ? L("检查更新", "Check updates")
+            : L("查看更新", "View update");
 
   return { label, actionLabel, isBusy, isWarn, isWaitingIdle };
 }

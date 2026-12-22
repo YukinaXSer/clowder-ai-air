@@ -11,7 +11,7 @@
  *                                                                  from changelog.json or has no items.
  */
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,14 +19,38 @@ const SOURCE_PATH = join(ROOT, "changelog.json");
 const DEFAULT_REPO_URL = "https://github.com/meow-club/clowder-ai-air";
 const VALID_CATEGORIES = new Set(["feature", "improvement", "fix"]);
 
-function normalizeVersion(raw) {
+export function normalizeVersion(raw) {
   return String(raw ?? "").trim().replace(/^v/i, "");
 }
 
-function parseSemver(v) {
+export function parseSemver(v) {
   const m = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(normalizeVersion(v));
   if (!m) return null;
   return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] || "" };
+}
+
+function baseSemverKey(parsed) {
+  return `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+}
+
+export function findStalePrereleases(releases, targetStableTag = "") {
+  const stableBases = new Set();
+  for (const r of releases) {
+    const p = parseSemver(r.version);
+    if (p && !p.pre) stableBases.add(baseSemverKey(p));
+  }
+  if (targetStableTag) {
+    const tp = parseSemver(targetStableTag);
+    if (tp && !tp.pre) stableBases.add(baseSemverKey(tp));
+  }
+  const stale = [];
+  for (const r of releases) {
+    const p = parseSemver(r.version);
+    if (p && p.pre && stableBases.has(baseSemverKey(p))) {
+      stale.push({ base: baseSemverKey(p), version: normalizeVersion(r.version) });
+    }
+  }
+  return stale;
 }
 
 function comparePrereleaseAsc(a, b) {
@@ -72,8 +96,8 @@ function cleanRepoUrl(raw) {
     .replace(/\/+$/, "");
 }
 
-function loadReleases() {
-  const raw = JSON.parse(readFileSync(SOURCE_PATH, "utf8"));
+export function loadReleases(sourcePath = SOURCE_PATH) {
+  const raw = JSON.parse(readFileSync(sourcePath, "utf8"));
   if (!Array.isArray(raw)) {
     throw new Error("changelog.json must be a JSON array");
   }
@@ -154,43 +178,80 @@ function formatReleaseMarkdown(release) {
   return lines.join("\n").trim();
 }
 
-const args = process.argv.slice(2);
-const releases = loadReleases();
-
-if (args.includes("--check")) {
-  console.log(`changelog.json valid (${releases.length} releases, latest v${releases[0]?.version ?? "none"})`);
-  process.exit(0);
+export function formatStalePrereleaseError(stale) {
+  const groups = new Map();
+  for (const item of stale) {
+    if (!groups.has(item.base)) groups.set(item.base, []);
+    groups.get(item.base).push(item.version);
+  }
+  const details = Array.from(groups.entries())
+    .map(([base, vers]) => `${base} <- [${vers.join(", ")}]`)
+    .join("; ");
+  return `changelog.json still contains unmerged prerelease entries for stable version(s): ${details}. Merge them into the stable entry and remove the beta entries before releasing.`;
 }
 
-const notesIdx = args.indexOf("--release-notes");
-if (notesIdx !== -1) {
-  const strict = args.includes("--strict");
-  const repoIdx = args.indexOf("--repo");
-  const repoOverride =
-    repoIdx !== -1 && args[repoIdx + 1] && !args[repoIdx + 1].startsWith("--") ? args[repoIdx + 1] : "";
-  const rawTagArg =
-    args[notesIdx + 1] && !args[notesIdx + 1].startsWith("--") ? args[notesIdx + 1] : "";
-  const requested = normalizeVersion(rawTagArg);
-  if (!parseSemver(requested)) {
-    console.error(`Invalid release tag: ${JSON.stringify(rawTagArg)}`);
-    process.exit(1);
-  }
-  const match = releases.find((r) => r.version === requested);
-  if (!match) {
-    if (strict) {
-      console.error(
-        `Version ${requested} is missing from changelog.json. Add a structured Chinese entry to changelog.json before releasing.`,
-      );
+function main() {
+  const args = process.argv.slice(2);
+  const sourceIdx = args.indexOf("--file");
+  const sourcePath =
+    sourceIdx !== -1 && args[sourceIdx + 1] && !args[sourceIdx + 1].startsWith("--")
+      ? resolve(args[sourceIdx + 1])
+      : SOURCE_PATH;
+  const releases = loadReleases(sourcePath);
+
+  if (args.includes("--check")) {
+    const stale = findStalePrereleases(releases);
+    if (stale.length > 0) {
+      console.error(formatStalePrereleaseError(stale));
       process.exit(1);
     }
-    process.stdout.write(`${formatDesktopDownloadSection(requested, cleanRepoUrl(repoOverride) || DEFAULT_REPO_URL)}\n`);
+    console.log(`changelog.json valid (${releases.length} releases, latest v${releases[0]?.version ?? "none"})`);
     process.exit(0);
   }
-  const repoUrl = cleanRepoUrl(repoOverride) || DEFAULT_REPO_URL;
-  const body = [formatDesktopDownloadSection(requested, repoUrl), formatReleaseMarkdown(match)].join("\n\n");
-  process.stdout.write(`${body}\n`);
-  process.exit(0);
+
+  const notesIdx = args.indexOf("--release-notes");
+  if (notesIdx !== -1) {
+    const strict = args.includes("--strict");
+    const repoIdx = args.indexOf("--repo");
+    const repoOverride =
+      repoIdx !== -1 && args[repoIdx + 1] && !args[repoIdx + 1].startsWith("--") ? args[repoIdx + 1] : "";
+    const rawTagArg =
+      args[notesIdx + 1] && !args[notesIdx + 1].startsWith("--") ? args[notesIdx + 1] : "";
+    const requested = normalizeVersion(rawTagArg);
+    const parsedReq = parseSemver(requested);
+    if (!parsedReq) {
+      console.error(`Invalid release tag: ${JSON.stringify(rawTagArg)}`);
+      process.exit(1);
+    }
+    if (strict && !parsedReq.pre) {
+      const stale = findStalePrereleases(releases, requested);
+      if (stale.length > 0) {
+        console.error(formatStalePrereleaseError(stale));
+        process.exit(1);
+      }
+    }
+    const match = releases.find((r) => r.version === requested);
+    if (!match) {
+      if (strict) {
+        console.error(
+          `Version ${requested} is missing from changelog.json. Add a structured Chinese entry to changelog.json before releasing.`,
+        );
+        process.exit(1);
+      }
+      process.stdout.write(`${formatDesktopDownloadSection(requested, cleanRepoUrl(repoOverride) || DEFAULT_REPO_URL)}\n`);
+      process.exit(0);
+    }
+    const repoUrl = cleanRepoUrl(repoOverride) || DEFAULT_REPO_URL;
+    const body = [formatDesktopDownloadSection(requested, repoUrl), formatReleaseMarkdown(match)].join("\n\n");
+    process.stdout.write(`${body}\n`);
+    process.exit(0);
+  }
+
+  console.error("Usage: node scripts/gen-changelog.mjs --check | --release-notes <TAG> [--repo <URL|owner/repo>] [--strict] [--file <path>]");
+  process.exit(1);
 }
 
-console.error("Usage: node scripts/gen-changelog.mjs --check | --release-notes <TAG> [--repo <URL|owner/repo>] [--strict]");
-process.exit(1);
+const isMain = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
+if (isMain) {
+  main();
+}

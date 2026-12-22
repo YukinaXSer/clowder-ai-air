@@ -51,6 +51,7 @@ type Options struct {
 	Addr           string
 	DataPath       string
 	Version        string
+	BuildDate      string
 	CLIBinPath     string
 	SeedCwdProject bool
 	Handover       *HandoverHooks
@@ -322,6 +323,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	eng, bridgeCancel := initStartEngine(ctx, st, reg, baseURL, cliBin, absData, taken, plannedManifest)
 	mainPort := listenPortFrom(ln, actualAddr)
 	srv, startedAt := wireStartServer(ctx, st, eng, reg, pluginMgr, absData, baseURL, cliBin, ver, mainPort)
+	srv.SetBuildDate(opts.BuildDate)
 
 	pid := os.Getpid()
 	if err := WriteState(absData, State{

@@ -1,6 +1,7 @@
 import type { AppUpdateViewState } from "./appUpdate.ts";
 import { tr } from "./i18n.ts";
 import { formatUpdateProgressHeadline } from "./updateProgress.ts";
+import { BETA_EXPIRY_DAYS, getBetaExpiryInfo } from "./updateTypes.ts";
 
 export type TitlebarUpdateTone = "update" | "busy" | "warn" | "ready" | "reload" | "error";
 export interface TitlebarUpdateView {
@@ -31,7 +32,7 @@ function getBusyLabels(state: string): [string, string] | undefined {
 }
 
 /** Pure projection of the shared app-update store onto the titlebar capsule. */
-export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdateView | null {
+export function projectTitlebarUpdate(update: AppUpdateViewState, nowMs = Date.now()): TitlebarUpdateView | null {
   const { status } = update;
   const latest = tag(status.latestVersion);
   if (update.reloadNeeded) {
@@ -97,7 +98,22 @@ export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdat
         : tr("更新失败，点击查看原因并重试", "Update failed. Click to inspect and retry"),
     };
   }
-  if (update.autoCheck === false || !status.available) return null;
+  const betaExpiry = getBetaExpiryInfo(status.currentVersion, status.buildDate, nowMs);
+  if (update.autoCheck === false || !status.available) {
+    if (betaExpiry?.expired) {
+      return {
+        tone: "warn",
+        label: tr("Beta 已过期", "Beta expired"),
+        short: tr("过期", "Expired"),
+        apply: false,
+        hint: tr(
+          `当前 Beta 版已构建 ${betaExpiry.ageDays} 天（超过 ${BETA_EXPIRY_DAYS} 天保质期），点击检查更新`,
+          `This beta build is ${betaExpiry.ageDays} days old (past ${BETA_EXPIRY_DAYS}-day window). Click to check for updates`,
+        ),
+      };
+    }
+    return null;
+  }
   const current = tag(status.currentVersion);
   const canApply = status.canSelfUpdate === true;
   const pair =
@@ -121,18 +137,24 @@ export function projectTitlebarUpdate(update: AppUpdateViewState): TitlebarUpdat
 }
 
 /** Pure visibility rule for the corner app-update pill. */
-export function shouldShowAppCornerPill(update: AppUpdateViewState, hideAppCornerPill = false): boolean {
+export function shouldShowAppCornerPill(
+  update: AppUpdateViewState,
+  hideAppCornerPill = false,
+  nowMs = Date.now(),
+): boolean {
   if (hideAppCornerPill) return false;
   const { status, reloadNeeded, autoCheck, dismissed } = update;
   const busy =
     status.state === "downloading" ||
     status.state === "installing" ||
     status.state === "restarting";
+  const betaExpired = Boolean(getBetaExpiryInfo(status.currentVersion, status.buildDate, nowMs)?.expired);
   return (
     reloadNeeded ||
     busy ||
     status.state === "waiting_idle" ||
     (status.state === "error" && !dismissed) ||
-    Boolean(autoCheck && status.available && !dismissed)
+    Boolean(autoCheck && status.available && !dismissed) ||
+    (betaExpired && !dismissed)
   );
 }

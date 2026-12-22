@@ -19,12 +19,14 @@ import {
   measureEntryBundle,
 } from "./bundle_budget.mjs";
 import {
+  COMPAT_SUNSET_WARN_DAYS,
   DEFAULT_LIMITS,
   WIDE_TABLE_WARN_COLS,
   buildHotspotReport,
   buildInitialRatchet,
   computeRatcheted,
   evaluateRatchet,
+  scanCompatSunsets,
   scanDocLinks,
   scanStoreTableColumns,
   scanWorkspace,
@@ -1367,4 +1369,55 @@ test("health dashboard static guards: no fake 60fps/0 TBT fallbacks, no undefine
   const usedVars = [...css.matchAll(/var\(\s*(--[a-z0-9-]+)\b/gi)].map((m) => m[1]);
   const missingVars = [...new Set(usedVars.filter((v) => !definedVars.has(v)))];
   assert.deepEqual(missingVars, [], `undefined CSS custom properties in health.css: ${missingVars.join(", ")}`);
+});
+
+test("scanCompatSunsets enforces calendar retirement dates and warns within 14 days", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/store/legacy.go": [
+      "package store",
+      "// compat(sunset: 2027-01-10): drop legacy field",
+      "func KeepFuture() {}",
+      "// compat(sunset: 2026-12-30): upcoming cleanup",
+      "func WarnSoon() {}",
+      "// compat(sunset: 2026-12-21): past due shim",
+      "func Expired() {}",
+      "// compat(sunset: 2027-02-30): impossible calendar date",
+      "func BadDate() {}",
+      `const ignoredLiteral = "compat(sunset: 2020-01-01)"`,
+    ].join("\n"),
+    "internal/store/legacy_test.go": "// compat(sunset: 2020-01-01): test files must be ignored\n",
+    "scripts/deploy.sh": "# compat(sunset: 2026-12-22): due today is still warning not failure\n",
+  });
+  t.after(repo.cleanup);
+
+  const markers = scanCompatSunsets(repo.dir, repo.files, "2026-12-22");
+  assert.deepEqual(
+    markers.map((m) => ({ file: m.file, sunset: m.sunset, status: m.status, daysLeft: m.daysLeft })),
+    [
+      { file: "internal/store/legacy.go", sunset: "2027-01-10", status: "active", daysLeft: 19 },
+      { file: "internal/store/legacy.go", sunset: "2026-12-30", status: "soon", daysLeft: 8 },
+      { file: "internal/store/legacy.go", sunset: "2026-12-21", status: "expired", daysLeft: -1 },
+      { file: "internal/store/legacy.go", sunset: "2027-02-30", status: "invalid", daysLeft: null },
+      { file: "scripts/deploy.sh", sunset: "2026-12-22", status: "soon", daysLeft: 0 },
+    ],
+  );
+
+  const scan = scanWorkspace(repo.dir, { files: repo.files, nowDate: "2026-12-22" });
+  const res = evaluateRatchet(scan, {});
+  assert.equal(res.passed, false);
+  const rules = res.violations.map((v) => v.rule).sort();
+  assert.deepEqual(rules, ["compat-sunset-expired", "compat-sunset-invalid"]);
+  assert.equal(res.warnings.filter((w) => w.rule === "compat-sunset-soon").length, 2);
+  assert.equal(COMPAT_SUNSET_WARN_DAYS, 14);
+
+  // Removing expired + invalid leaves only active + soon -> passes with advisory warnings.
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/store/legacy.go"),
+    "package store\n// compat(sunset: 2027-01-10): ok\nfunc KeepFuture() {}\n",
+  );
+  const cleanScan = scanWorkspace(repo.dir, { files: repo.files, nowDate: "2026-12-22" });
+  const cleanRes = evaluateRatchet(cleanScan, {});
+  assert.equal(cleanRes.passed, true);
+  assert.equal(cleanRes.warnings.filter((w) => w.rule === "compat-sunset-soon").length, 1);
 });

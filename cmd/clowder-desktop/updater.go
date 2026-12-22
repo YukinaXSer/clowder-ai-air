@@ -110,6 +110,12 @@ func (u *desktopUpdater) SetCallbacks(onStateChange func(updater.UpdateStatus), 
 	u.mu.Unlock()
 }
 
+func (u *desktopUpdater) SetBuildDate(d string) {
+	u.mu.Lock()
+	u.status.BuildDate = updater.NormalizeBuildDate(d)
+	u.mu.Unlock()
+}
+
 func (u *desktopUpdater) SetProgressCallback(onProgress func(updater.UpdateProgressEvent)) {
 	u.mu.Lock()
 	u.onProgress = onProgress

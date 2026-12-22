@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { UpdateStatus } from "../src/lib/api.ts";
 import {
-  applyAppUpdate, checkForAppUpdate, dismissUpdateNotice, getAppUpdateState, openUpdateModal,
+  applyAppUpdate, checkForAppUpdate, dismissUpdateNotice, getAppUpdateState, getBetaExpiryInfo, openUpdateModal,
   resetAppUpdateForTest, type AppUpdateViewState,
 } from "../src/lib/appUpdate.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
@@ -124,4 +124,40 @@ test("app corner pill visibility follows state in browser and stays hidden on de
     assert.equal(browser(s, p), true);
     assert.equal(desktop(s, p), false);
   }
+});
+
+test("beta builds past 14-day shelf-life emit a soft warning without blocking stable or active updates", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  const day13 = "2026-12-08T12:00:01Z";
+  const day14 = "2026-12-08T12:00:00Z";
+  const day20 = "2026-12-02T00:00:00Z";
+
+  // Stable & dev builds never expire.
+  assert.equal(getBetaExpiryInfo("v2.0.50", day20, now), null);
+  assert.equal(getBetaExpiryInfo("dev", day20, now), null);
+  assert.equal(getBetaExpiryInfo("v2.0.51-beta.1", "unknown", now), null);
+  assert.equal(getBetaExpiryInfo("v2.0.51-beta.1", "2026-12-25T00:00:00Z", now), null);
+
+  // Boundary: 13 days is still fresh; 14 days triggers expiry.
+  assert.deepEqual(getBetaExpiryInfo("v2.0.51-beta.1", day13, now), { expired: false, ageDays: 13 });
+  assert.deepEqual(getBetaExpiryInfo("v2.0.51-beta.1", day14, now), { expired: true, ageDays: 14 });
+
+  // Expired beta shows soft warn in titlebar even when autoCheck is off, and shows dismissible corner pill in browser.
+  const expiredStatus: Partial<UpdateStatus> = { currentVersion: "v2.0.51-beta.1", buildDate: day20, state: "up_to_date" };
+  const expiredView = projectTitlebarUpdate(state(expiredStatus, { autoCheck: false }), now);
+  assert.ok(expiredView);
+  assert.equal(expiredView.tone, "warn");
+  assert.equal(expiredView.apply, false);
+  assert.ok(expiredView.hint.includes("20"));
+  assert.equal(shouldShowAppCornerPill(state(expiredStatus, { autoCheck: false }), false, now), true);
+  assert.equal(shouldShowAppCornerPill(state(expiredStatus, { autoCheck: false, dismissed: true }), false, now), false);
+  assert.equal(shouldShowAppCornerPill(state(expiredStatus, { autoCheck: false }), true, now), false);
+
+  // Fresh beta (< 14d) stays silent.
+  assert.equal(projectTitlebarUpdate(state({ currentVersion: "v2.0.51-beta.1", buildDate: day13 }), now), null);
+  assert.equal(shouldShowAppCornerPill(state({ currentVersion: "v2.0.51-beta.1", buildDate: day13 }), false, now), false);
+
+  // When a real update is already available, normal update tone takes precedence over expiry warning.
+  const withAvail = projectTitlebarUpdate(state({ ...expiredStatus, ...AVAILABLE }), now);
+  assert.equal(withAvail?.tone, "update");
 });

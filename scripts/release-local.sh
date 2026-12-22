@@ -29,6 +29,7 @@ Usage:
 
 Options:
   --prerelease               Force marking the GitHub Release as a Pre-release (auto-enabled for tags with '-' suffix, e.g. v2.1.0-beta.1)
+  --keep-prereleases         Do not automatically retire matching vX.Y.Z-* GitHub Pre-releases after publishing stable vX.Y.Z
   --notes-file <path>        Optional Markdown override (defaults to reading <TAG> from changelog.json)
   --notes <markdown>         Optional inline Markdown override (defaults to changelog.json)
   --render-notes-only        Render and validate the full release body (from changelog.json or override) to stdout and exit
@@ -54,6 +55,7 @@ SKIP_TESTS=0
 SKIP_BUMP=0
 RENDER_NOTES_ONLY=0
 FORCE_PRERELEASE=0
+KEEP_PRERELEASES=0
 NOTES_FILE=""
 NOTES_INLINE=""
 REPO=""
@@ -69,6 +71,10 @@ while [ $# -gt 0 ]; do
       ;;
     --prerelease)
       FORCE_PRERELEASE=1
+      shift
+      ;;
+    --keep-prereleases)
+      KEEP_PRERELEASES=1
       shift
       ;;
     --notes-file)
@@ -592,6 +598,24 @@ fi
 
 if [ "${CREATED_DRAFT}" -eq 1 ]; then
   gh release edit "${TAG}" --draft=false "${PRERELEASE_FLAG}" -R "${REPO}"
+fi
+
+# Auto-retire superseded GitHub Pre-releases for the same X.Y.Z once the stable release is public.
+# Keeps underlying git tags intact; clients still on vX.Y.Z-beta.* upgrade directly to the new stable release.
+if [ "${IS_PRERELEASE}" -eq 0 ] && [ "${KEEP_PRERELEASES}" -eq 0 ]; then
+  STALE_PRE_TAGS="$(gh release list -R "${REPO}" --limit 50 --json tagName,isPrerelease \
+    --jq ".[] | select(.isPrerelease and (.tagName | startswith(\"v${BASE_VER}-\"))) | .tagName" 2>/dev/null || true)"
+  if [ -n "${STALE_PRE_TAGS}" ]; then
+    log_step "Retiring superseded Pre-releases for v${BASE_VER}"
+    while IFS= read -r pre_tag; do
+      [ -z "${pre_tag}" ] && continue
+      if gh release delete "${pre_tag}" --yes -R "${REPO}" >/dev/null 2>&1; then
+        printf '  ✓ retired prerelease %s\n' "${pre_tag}"
+      else
+        printf '  ! warning: failed to retire prerelease %s (stable %s is already live)\n' "${pre_tag}" "${TAG}" >&2
+      fi
+    done <<< "${STALE_PRE_TAGS}"
+  fi
 fi
 
 # Remove local dist/release-* staging directories once assets are verified on GitHub Release.

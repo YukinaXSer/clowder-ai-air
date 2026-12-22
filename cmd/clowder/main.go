@@ -245,6 +245,7 @@ func runServer(args []string, defaultDB string) error {
 		Addr:           *addr,
 		DataPath:       *dataPath,
 		Version:        version,
+		BuildDate:      buildDate,
 		SeedCwdProject: true,
 		Handover: &localserver.HandoverHooks{
 			LaunchSuccessor: func(exeOverride, listenAddr, dbPath string) error {

@@ -2,11 +2,13 @@ import { AlertCircle, CheckCircle2, ExternalLink, Info } from "lucide-react";
 import { Fragment } from "react";
 import {
   applyAppUpdate,
+  BETA_EXPIRY_DAYS,
   checkForAppUpdate,
   closeUpdateModal,
   dismissUpdateNotice,
   formatUpdateAvailableEmptyHint,
   formatUpdateWaitingIdleBanner,
+  getBetaExpiryInfo,
   openUpdateModal,
   openUpdateReleasePage,
   type AppUpdateViewState,
@@ -70,6 +72,7 @@ export function UpdateStatusBanners({
 }) {
   const { L, resolvedLocale } = useI18n();
   const prog = isBusy && status.state !== "restarting" ? formatUpdateProgressHeadline(status, resolvedLocale) : null;
+  const betaExpiry = getBetaExpiryInfo(status.currentVersion, status.buildDate);
   return (
     <>
       {checking && (
@@ -154,6 +157,17 @@ export function UpdateStatusBanners({
         <div className="update-banner is-muted">
           <Info size={15} />
           <span>{status.unsupportedReason}</span>
+        </div>
+      )}
+      {!status.available && !checking && !isBusy && !reloadNeeded && betaExpiry?.expired && (
+        <div className="update-banner is-warn" role="status">
+          <AlertCircle size={15} />
+          <span>
+            {L(
+              `当前 Beta 测试版已构建 ${betaExpiry.ageDays} 天（超过 ${BETA_EXPIRY_DAYS} 天保质期），建议检查更新升级到最新版，或在设置中切回正式版频道。`,
+              `This beta build is ${betaExpiry.ageDays} days old (past the ${BETA_EXPIRY_DAYS}-day window). Check for updates to upgrade or switch back to the Stable channel in Settings.`,
+            )}
+          </span>
         </div>
       )}
       {!status.available && !checking && !reloadNeeded && status.state === "up_to_date" && (

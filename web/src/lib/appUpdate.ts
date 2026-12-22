@@ -49,17 +49,7 @@ function isReleaseSemver(raw: string): boolean {
   return /^\d+\.\d+(\.\d+)?$/.test(s);
 }
 
-const DESCRIBE_SUFFIX_RE = /(-[0-9]+-g[0-9a-f]+(-dirty)?|-dirty)$/;
-
-export function isPrereleaseVersion(raw?: string): boolean {
-  if (!raw) return false;
-  const norm = raw
-    .trim()
-    .replace(/^[vV]/, "")
-    .split("+")[0]
-    .replace(DESCRIBE_SUFFIX_RE, "");
-  return /^\d+\.\d+(\.\d+)?-[0-9A-Za-z.-]+$/.test(norm);
-}
+export { BETA_EXPIRY_DAYS, getBetaExpiryInfo, isPrereleaseVersion, type BetaExpiryInfo } from "./updateTypes.ts";
 
 function loadDismissedVersion(): string {
   try {

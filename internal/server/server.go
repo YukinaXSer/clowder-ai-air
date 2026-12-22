@@ -70,6 +70,7 @@ type Server struct {
 	mux             *http.ServeMux
 	fsWatcher       *fsWatcher
 	version         string
+	buildDate       string
 
 	commonsMu           sync.Mutex
 	suggestMu           sync.Mutex

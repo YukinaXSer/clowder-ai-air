@@ -265,6 +265,7 @@ func (s *desktopShell) buildTrayMenu(
 		}
 	})
 	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, backend.Instance, &s.quitting, updateItem, version)
+	deskUpdater.SetBuildDate(buildDate)
 	deskUpdater.SetDataPath(s.dataPath)
 	if backend.Instance != nil {
 		backend.Instance.SetDeferRestartHandler(deskUpdater.ArmDeferredRestart)

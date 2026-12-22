@@ -37,6 +37,14 @@ func TestDesktopAutoCheck(t *testing.T) {
 	}))
 	defer s.Close()
 	u := newDesktopUpdater(nil, nil, s.URL, nil, nil, nil, "v2.0.0")
+	u.SetBuildDate("unknown")
+	if got := u.Status().BuildDate; got != "" {
+		t.Fatalf("expected placeholder buildDate omitted, got %q", got)
+	}
+	u.SetBuildDate("2026-12-01T00:00:00Z")
+	if got := u.Status().BuildDate; got != "2026-12-01T00:00:00Z" {
+		t.Fatalf("expected desktop buildDate preserved, got %q", got)
+	}
 	u.apiBase = s.URL
 	u.checkInBackground()
 	if calls.Load() != 0 {

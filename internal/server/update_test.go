@@ -340,6 +340,22 @@ func TestUpdateChannelEndpointsAndSwitching(t *testing.T) {
 	if st.Available || st.State != updater.UpdateStateUpToDate {
 		t.Fatalf("expected natural convergence (no downgrade from v2.1.0-beta.2 to v2.0.17), got %+v", st)
 	}
+
+	// BuildDate propagates through update status and strips placeholder "unknown".
+	s.SetBuildDate("unknown")
+	if err := json.Unmarshal([]byte(request("GET", "status", "", 200)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.BuildDate != "" {
+		t.Fatalf("expected placeholder buildDate to be omitted, got %q", st.BuildDate)
+	}
+	s.SetBuildDate("2026-12-01T00:00:00Z")
+	if err := json.Unmarshal([]byte(request("GET", "status", "", 200)), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.BuildDate != "2026-12-01T00:00:00Z" {
+		t.Fatalf("expected buildDate propagated, got %q", st.BuildDate)
+	}
 }
 
 func TestUpdateChangelogEndpoint(t *testing.T) {
