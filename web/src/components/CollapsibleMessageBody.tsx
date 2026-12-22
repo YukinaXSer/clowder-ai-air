@@ -1,4 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 import {
@@ -48,11 +58,35 @@ function getSharedHeightObserver(): ResizeObserver | null {
   return sharedHeightObserver;
 }
 
+function updateHeightAcrossThreshold(
+  setHeight: Dispatch<SetStateAction<number>>,
+  nextHeight: number,
+) {
+  const rounded = Math.round(nextHeight);
+  setHeight((prev) => {
+    const prevExceeds = prev > FOLD_THRESHOLD_PX;
+    const nextExceeds = rounded > FOLD_THRESHOLD_PX;
+    if (prevExceeds === nextExceeds) return prev;
+    return rounded;
+  });
+}
+
 function useMeasuredContentHeight(
   contentRef: RefObject<HTMLDivElement | null>,
   settled: boolean,
+  syncMeasureBeforePaint: boolean,
+  blockKey: string,
 ): number {
   const [height, setHeight] = useState(0);
+
+  // Measure synchronously before paint for replies that default to collapsed so entering
+  // a topic in "first-only" mode never flashes one frame of fully expanded prose.
+  useLayoutEffect(() => {
+    if (!settled || !syncMeasureBeforePaint) return;
+    const el = contentRef.current;
+    if (!el || document.body.classList.contains("is-col-resizing")) return;
+    updateHeightAcrossThreshold(setHeight, el.offsetHeight);
+  }, [blockKey, contentRef, settled, syncMeasureBeforePaint]);
 
   useEffect(() => {
     if (!settled) return;
@@ -60,17 +94,11 @@ function useMeasuredContentHeight(
     if (!el) return;
     const observer = getSharedHeightObserver();
     if (!observer) {
-      setHeight(el.offsetHeight);
+      updateHeightAcrossThreshold(setHeight, el.offsetHeight);
       return;
     }
     const onHeight = (nextHeight: number) => {
-      const rounded = Math.round(nextHeight);
-      setHeight((prev) => {
-        const prevExceeds = prev > FOLD_THRESHOLD_PX;
-        const nextExceeds = rounded > FOLD_THRESHOLD_PX;
-        if (prevExceeds === nextExceeds) return prev;
-        return rounded;
-      });
+      updateHeightAcrossThreshold(setHeight, nextHeight);
     };
     heightListeners.set(el, onHeight);
     observer.observe(el);
@@ -106,7 +134,6 @@ export function CollapsibleMessageBody({
   const { L } = useI18n();
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
-  const height = useMeasuredContentHeight(content, settled);
   const [override, setOverride] = useState(() => getSessionFoldOverride(blockKey));
   const [keepOpen, setKeepOpen] = useState(streaming || firstView);
 
@@ -132,6 +159,12 @@ export function CollapsibleMessageBody({
   }, [searchHit, blockKey]);
 
   const effectiveOverride = override ?? (searchHit ? true : undefined);
+  const defaultCollapsed =
+    settled &&
+    foldMode === "first-only" &&
+    !(keepOpen && currentTurn) &&
+    effectiveOverride !== true;
+  const height = useMeasuredContentHeight(content, settled, defaultCollapsed, blockKey);
   const mode = messageFold(height, settled, keepOpen && currentTurn, effectiveOverride, foldMode);
   const folded = mode === "collapsed";
   const expanded = mode === "expanded";

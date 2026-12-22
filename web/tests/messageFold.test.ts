@@ -82,6 +82,9 @@ test("timeline owns footer actions and the reply toggle exposes its controlled r
   assert.doesNotMatch(bodySrc, /msg-footer/);
   const toggle = bodySrc.match(/<button\b[^>]*\baria-expanded=[^>]*>/)?.[0];
   assert.ok(toggle && /\baria-controls=/.test(toggle));
+  // Default-collapsed replies must measure before paint via useLayoutEffect so switching
+  // into a topic in "first-only" mode never flashes one expanded frame before collapsing.
+  assert.match(bodySrc, /useLayoutEffect\(\(\) => \{\s*if \(!settled \|\| !syncMeasureBeforePaint\) return;/);
 
   const infoPopMatch = paneCss.match(/\.msg-info-pop\s*\{[^}]+\}/);
   assert.ok(infoPopMatch && /left:\s*0;/.test(infoPopMatch[0]));
