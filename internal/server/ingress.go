@@ -335,6 +335,7 @@ func (s *Server) handleListIngressSources(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipIngressSourcesForRead(sources)
 	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
 }
 

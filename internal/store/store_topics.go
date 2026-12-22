@@ -78,8 +78,15 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 	}
 
 	cleanName := strings.TrimSpace(name)
-	if cleanName == "" {
+	if cleanName != "" {
+		if err := CheckMaxRunes("name", cleanName, MaxTitleRunes); err != nil {
+			return Project{}, err
+		}
+	} else {
 		cleanName = filepath.Base(cleanPath)
+		if clipped, ok := ClipRunes(cleanName, MaxTitleRunes); ok {
+			cleanName = clipped
+		}
 	}
 
 	// Atomically insert-or-ignore on UNIQUE(path), then read back the authoritative row so
@@ -387,7 +394,26 @@ func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Projec
 	return out, rows.Err()
 }
 
+func validateTopicFields(t Topic) error {
+	if err := CheckMaxRunes("title", t.Title, MaxTitleRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("statusNote", t.StatusNote, MaxSummaryRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("needsReplyNote", t.NeedsReplyNote, MaxSummaryRunes); err != nil {
+		return err
+	}
+	if err := CheckMaxRunes("endlessGoal", t.EndlessGoal, MaxSummaryRunes); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (Topic, error) {
+	if err := validateTopicFields(t); err != nil {
+		return Topic{}, err
+	}
 	now := time.Now().UTC()
 	if strings.TrimSpace(t.ID) == "" {
 		t.ID = uuid.NewString()
@@ -455,6 +481,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 }
 
 func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
+	if err := validateTopicFields(t); err != nil {
+		return Topic{}, err
+	}
 	existing, err := s.GetTopic(ctx, t.ID)
 	if err != nil {
 		return Topic{}, err

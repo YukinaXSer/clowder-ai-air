@@ -20,6 +20,7 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	clipProjectsForRead(projects)
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
 
@@ -62,7 +63,7 @@ func writeEnsureProjectErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if errors.Is(err, store.ErrInvalidProjectPath) {
+	if errors.Is(err, store.ErrInvalidProjectPath) || errors.Is(err, store.ErrFieldTooLong) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -181,6 +182,7 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	clipTopicsForRead(topics)
 	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
 }
 
@@ -224,6 +226,14 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		AgentEfforts      map[string]string `json:"agentEfforts"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.CheckMaxRunes("title", body.Title, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.CheckMaxRunes("endlessGoal", body.EndlessGoal, store.MaxSummaryRunes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -279,7 +289,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	s.registerAuto(r.Context(), created)
@@ -298,6 +308,7 @@ func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	activeAgents := s.engine.ActiveAgents(tp.ID)
 	tp.ActiveAgentIDs = activeAgents
+	clipTopicForRead(&tp)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"topic":             tp,
 		"activeAgents":      activeAgents,
@@ -364,7 +375,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpdateTopic(r.Context(), existing)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeStoreErr(w, err)
 		return
 	}
 	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
@@ -381,6 +392,9 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 		if nextTitle == "" {
 			return errors.New("标题不能为空")
 		}
+		if err := store.CheckMaxRunes("title", nextTitle, store.MaxTitleRunes); err != nil {
+			return err
+		}
 		existing.Title = nextTitle
 		existing.TitleSource = store.TitleSourceManual
 	}
@@ -388,7 +402,11 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 		existing.Status = *body.Status
 	}
 	if body.StatusNote != nil {
-		existing.StatusNote = strings.TrimSpace(*body.StatusNote)
+		nextNote := strings.TrimSpace(*body.StatusNote)
+		if err := store.CheckMaxRunes("statusNote", nextNote, store.MaxSummaryRunes); err != nil {
+			return err
+		}
+		existing.StatusNote = nextNote
 	}
 	if body.LeadAgentID != nil {
 		existing.LeadAgentID = strings.TrimSpace(*body.LeadAgentID)
@@ -410,6 +428,9 @@ func applyTopicUpdatePatch(existing *store.Topic, body topicUpdatePayload) error
 	}
 	if body.EndlessGoal != nil {
 		nextGoal := strings.TrimSpace(strings.ReplaceAll(*body.EndlessGoal, "\r\n", "\n"))
+		if err := store.CheckMaxRunes("endlessGoal", nextGoal, store.MaxSummaryRunes); err != nil {
+			return err
+		}
 		existing.EndlessGoal = nextGoal
 		if nextGoal != "" {
 			existing.EndlessGoalSource = store.EndlessGoalSourceManual

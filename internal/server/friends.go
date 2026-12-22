@@ -119,6 +119,12 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
+	if body.DisplayName != nil {
+		if err := store.CheckMaxRunes("displayName", *body.DisplayName, store.MaxTitleRunes); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	snap, err := s.friends.UpdateProfile(
 		r.Context(),
 		body.DisplayName,
@@ -161,6 +167,10 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
+	if err := store.CheckMaxRunes("alias", body.Alias, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	fv, via, err := s.friends.AddByInvite(r.Context(), body.Code, body.Alias)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -190,6 +200,12 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
 		return
+	}
+	if body.Name != nil {
+		if err := store.CheckMaxRunes("name", *body.Name, store.MaxTitleRunes); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	snap, err := s.friends.UpdateFriend(r.Context(), id, body.Name, body.ManualLANAddrs)
 	if err != nil {
