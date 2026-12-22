@@ -130,20 +130,36 @@ func ParseLocalFileURI(raw string) (localPath string, fragment string, ok bool) 
 // On Windows it lowercases the cleaned path so drive-letter and case variants
 // (e.g. C:\Users\... vs c:\users\...) compare equal.
 func PathKey(p string) string {
-	return pathKeyForOS(p, runtime.GOOS)
+	return PathKeyForOS(p, runtime.GOOS)
 }
 
-func pathKeyForOS(p, goos string) string {
+// PathKeyForOS returns a normalized comparison key for an OS file path using
+// the path-comparison rules of goos ("windows" folds case and normalizes
+// separators to '\'; other OSes preserve case).
+func PathKeyForOS(p, goos string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return ""
 	}
-	clean := filepath.Clean(trimmed)
 	if goos == "windows" {
+		// Normalize backslashes before filepath.Clean so Windows path normalization
+		// yields identical keys even when evaluated on non-Windows hosts.
+		normalized := strings.ReplaceAll(trimmed, `\`, "/")
+		clean := filepath.Clean(normalized)
 		clean = strings.ReplaceAll(clean, "/", `\`)
+		// On Unix hosts, filepath.Clean("C:/") strips the trailing slash to "C:",
+		// whereas on Windows it stays "C:\". Preserve the drive root backslash.
+		if len(clean) == 2 && isASCIILetter(clean[0]) && clean[1] == ':' &&
+			len(normalized) >= 3 && normalized[2] == '/' {
+			clean += `\`
+		}
 		return strings.ToLower(clean)
 	}
-	return clean
+	return filepath.Clean(trimmed)
+}
+
+func pathKeyForOS(p, goos string) string {
+	return PathKeyForOS(p, goos)
 }
 
 // SamePath reports whether two OS file paths refer to the same cleaned path

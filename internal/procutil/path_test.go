@@ -6,6 +6,23 @@ func TestPathHelpersCrossPlatform(t *testing.T) {
 	if !samePathForOS(`C:\Users\CPCli\repo`, `c:/users/cpcli/repo/`, "windows") {
 		t.Fatal("expected Windows paths with different drive/letter case and slashes to match")
 	}
+	for _, variant := range []string{
+		`C:\Users\CPCli\repo`,
+		`C:\Users\CPCli\repo\`,
+		`c:\users\cpcli\repo`,
+		`c:/users/cpcli/repo/`,
+		`C:\Users\CPCli\other\..\repo\.`,
+	} {
+		if got := PathKeyForOS(variant, "windows"); got != `c:\users\cpcli\repo` {
+			t.Fatalf("PathKeyForOS(%q, windows) = %q, want %q", variant, got, `c:\users\cpcli\repo`)
+		}
+	}
+	if got := PathKeyForOS(`C:\`, "windows"); got != `c:\` {
+		t.Fatalf("PathKeyForOS(C:\\, windows) = %q, want %q", got, `c:\`)
+	}
+	if got := PathKeyForOS(`c:/`, "windows"); got != `c:\` {
+		t.Fatalf("PathKeyForOS(c:/, windows) = %q, want %q", got, `c:\`)
+	}
 	if samePathForOS(`/Users/Alice/repo`, `/Users/alice/repo`, "darwin") {
 		t.Fatal("expected darwin paths to remain case-sensitive")
 	}

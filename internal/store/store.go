@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	_ "modernc.org/sqlite"
 )
 
@@ -26,10 +27,18 @@ var (
 type Store struct {
 	db              *sql.DB
 	path            string
+	pathKeyFn       func(string) string
 	hasStreamRevCol bool
 	hasWorkRefCol   atomic.Bool
 	publicSeqMu     sync.Mutex
 	publicMaxSeq    map[string]int64
+}
+
+func (s *Store) projectPathKey(p string) string {
+	if s != nil && s.pathKeyFn != nil {
+		return s.pathKeyFn(p)
+	}
+	return procutil.PathKey(p)
 }
 
 // InterruptedSlot identifies an upstream (topicID, agentID, messageID) execution slot

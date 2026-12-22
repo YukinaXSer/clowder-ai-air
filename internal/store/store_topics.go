@@ -50,11 +50,16 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 }
 
 func (s *Store) getProjectByPath(ctx context.Context, cleanPath string) (Project, error) {
+	pathKey := s.projectPathKey(cleanPath)
 	var existing Project
 	var createdRaw string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, path, created_at, topic_groups_json FROM projects WHERE path = ?`,
-		cleanPath,
+		`SELECT id, name, path, created_at, topic_groups_json
+		 FROM projects
+		 WHERE path_key = ? OR (path_key = '' AND path = ?)
+		 ORDER BY CASE WHEN path_key = ? THEN 0 ELSE 1 END, created_at ASC, id ASC
+		 LIMIT 1`,
+		pathKey, cleanPath, pathKey,
 	).Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw, groupList{&existing.TopicGroups})
 	if err != nil {
 		return Project{}, err
@@ -78,6 +83,10 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 	if procutil.IsUNCOrDevicePath(cleanPath) {
 		return Project{}, fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
 	}
+	pathKey := s.projectPathKey(cleanPath)
+	if pathKey == "" {
+		return Project{}, ErrInvalidProjectPath
+	}
 
 	if existing, err := s.getProjectByPath(ctx, cleanPath); err == nil {
 		return existing, nil
@@ -97,12 +106,14 @@ func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Projec
 		}
 	}
 
-	// Atomically insert-or-ignore on UNIQUE(path), then read back the authoritative row so
-	// concurrent callers racing on the same new directory converge on the single project row.
+	// Atomically insert-or-ignore on UNIQUE(path_key) / UNIQUE(path), then read back the
+	// authoritative row so concurrent callers racing on the same directory (including
+	// Windows case variants) converge on the single project row while preserving the
+	// first-registered canonical display path.
 	for attempt := 0; attempt < 2; attempt++ {
 		_, err := s.db.ExecContext(ctx,
-			`INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO NOTHING`,
-			uuid.NewString()[:8], cleanName, cleanPath, formatSortableTimestamp(time.Now().UTC()),
+			`INSERT INTO projects (id, name, path, path_key, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			uuid.NewString()[:8], cleanName, cleanPath, pathKey, formatSortableTimestamp(time.Now().UTC()),
 		)
 		if err != nil {
 			return Project{}, err
