@@ -160,18 +160,19 @@ export function GroupCreateModal({
         </p>
 
         {mode === "create" && (
-          <input
-            type="text"
-            className="grp-modal-input"
-            placeholder={L("群名称（例如：中继与插件联调小群）", "Group name")}
-            value={name}
-            maxLength={48}
-            autoFocus
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !busy) void handleSubmit();
-            }}
-          />
+          <div className="field">
+            <input
+              type="text"
+              placeholder={L("群名称（例如：中继与插件联调小群）", "Group name")}
+              value={name}
+              maxLength={48}
+              autoFocus
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !busy) void handleSubmit();
+              }}
+            />
+          </div>
         )}
 
         {mode === "create" && availableAgents.length > 0 && (

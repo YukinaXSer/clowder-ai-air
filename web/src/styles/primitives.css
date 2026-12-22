@@ -943,7 +943,7 @@
 .field textarea:focus,
 .field select:focus {
   background: var(--paper);
-  box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.22);
+  box-shadow: 0 0 0 1.5px var(--blue), 0 0 0 3.5px var(--blue-tint);
 }
 
 .modal-backdrop {

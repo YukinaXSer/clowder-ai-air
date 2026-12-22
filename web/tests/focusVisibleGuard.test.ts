@@ -172,3 +172,61 @@ test("every stylesheet that sets outline: none provides a visible blue/accent fo
     `Found outline: none controls missing visible keyboard focus indicators:\n${violations.join("\n")}`,
   );
 });
+
+function walkTsxFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkTsxFiles(full));
+    } else if (entry.name.endsWith(".tsx")) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+test("tokens.css strips native OS borders from text inputs and every classed text input defines border styling", () => {
+  const tokensCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "styles/tokens.css"), "utf8"));
+  const resetRule = parseRules(tokensCss).find(
+    (r) => r.selector.includes('input:not([type="checkbox"])') && r.selector.includes("textarea"),
+  );
+  assert.ok(resetRule, "styles/tokens.css must reset native border/appearance on text inputs and textareas");
+  assert.match(resetRule.body, /\bborder\s*:\s*none\b/);
+  assert.match(resetRule.body, /\bappearance\s*:\s*none\b/);
+
+  const allCss = walkCssFiles(SRC_DIR)
+    .map((f) => stripCssComments(fs.readFileSync(f, "utf8")))
+    .join("\n");
+
+  const violations: string[] = [];
+  for (const file of walkTsxFiles(SRC_DIR)) {
+    const rel = relSrc(file);
+    const src = fs.readFileSync(file, "utf8");
+    for (const m of src.matchAll(/<input\b([^>]*?)>/gs)) {
+      const attrs = m[1];
+      if (/type=["'](?:checkbox|radio|file|hidden|range|color|number)["']/.test(attrs)) continue;
+      const cm = attrs.match(/className=(?:"([^"]+)"|\{`([^`]+)`\})/);
+      if (!cm) continue;
+      const firstClass = (cm[1] || cm[2]).split(/\s+/)[0].replace(/\$\{.*/, "");
+      if (!firstClass) continue;
+      const escaped = firstClass.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const ruleRe = new RegExp(`\\.${escaped}\\b[^{}]*\\{([^{}]*)\\}`, "g");
+      let hasBorder = false;
+      for (const bm of allCss.matchAll(ruleRe)) {
+        if (/\bborder(?:\s*:|-(?:width|style|top|right|bottom|left)\s*:)/.test(bm[1])) {
+          hasBorder = true;
+          break;
+        }
+      }
+      if (!hasBorder) {
+        violations.push(`${rel}: <input className="${firstClass}"> lacks explicit border reset (reuse .field or style border/focus)`);
+      }
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Found hand-rolled text <input> missing explicit border reset:\n${violations.join("\n")}`,
+  );
+});

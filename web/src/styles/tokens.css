@@ -250,6 +250,14 @@ button {
   padding: 0;
 }
 
+/* Strip native OS 3D beveled borders from text inputs and textareas so unstyled browser boxes never leak. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+textarea {
+  border: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
 /* Global keyboard focus fallback — mouse clicks stay quiet while Tab navigation stays visible. */
 :focus-visible {
   outline: 2px solid var(--blue);
