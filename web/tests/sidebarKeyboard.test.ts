@@ -121,6 +121,28 @@ test("sidebar topic rows stay visually clean by default while remaining keyboard
   const h = Number(actRule[1].match(/height:\s*(\d+)px/)?.[1] ?? 0);
   assert.ok(w >= 24 && h >= 24, `.sb-row-act hit target must be >= 24x24, got ${w}x${h}`);
 
+  // Prevent hover/focus vertical layout shift: .topic-row-top must reserve >= .sb-row-act height,
+  // and compact row vertical padding + action height must fit within its min-height.
+  const topRule = sidebarCss.match(/\.topic-row-top\s*\{([^}]*)\}/);
+  assert.ok(topRule, "Sidebar.css must define .topic-row-top");
+  const topMinH = Number(topRule[1].match(/min-height:\s*(\d+)px/)?.[1] ?? 0);
+  assert.ok(
+    topMinH >= h,
+    `.topic-row-top min-height (${topMinH}px) must be >= .sb-row-act height (${h}px) to prevent hover height jump`,
+  );
+
+  const compactRule = sidebarCss.match(/\.topic-row\.is-compact\s*\{([^}]*)\}/);
+  assert.ok(compactRule, "Sidebar.css must define .topic-row.is-compact");
+  const compactMinH = Number(compactRule[1].match(/min-height:\s*(\d+)px/)?.[1] ?? 0);
+  const compactPad = compactRule[1].match(/padding:\s*(\d+)px(?:\s+\d+px)?(?:\s+(\d+)px)?/);
+  assert.ok(compactPad, ".topic-row.is-compact must declare explicit vertical padding");
+  const padTop = Number(compactPad[1]);
+  const padBottom = Number(compactPad[2] ?? compactPad[1]);
+  assert.ok(
+    padTop + padBottom + h <= compactMinH,
+    `.topic-row.is-compact padding (${padTop}+${padBottom}px) + .sb-row-act (${h}px) must fit in min-height (${compactMinH}px)`,
+  );
+
   const topicRowsTsx = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarTopicRows.tsx"), "utf8");
   const unitsListTsx = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarUnitsList.tsx"), "utf8");
   assert.match(topicRowsTsx, /tabIndex=\{isRenaming \? -1 : 0\}/);

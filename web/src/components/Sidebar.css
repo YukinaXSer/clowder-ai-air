@@ -595,7 +595,7 @@
 .topic-row.is-compact {
   min-height: 30px;
   justify-content: center;
-  padding: 4px 8px;
+  padding: 3px 8px;
 }
 
 .topic-row-dup-origin {
@@ -739,6 +739,7 @@ body.is-dragging-topic .topic-ctx-toast {
   align-items: center;
   gap: 7px;
   min-width: 0;
+  min-height: 24px;
 }
 
 .topic-row-title {
