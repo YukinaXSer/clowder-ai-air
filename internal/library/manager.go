@@ -32,12 +32,13 @@ type Manager struct {
 	localeMu       sync.RWMutex
 	localeFn       func() i18n.Locale
 
-	metaCache      *libraryMetaCache
-	targetCache    *targetDetectCache
-	mcpFileCache   *statCache[[]parsedMCPServer]
-	skillMetaCache *statCache[skillMetaEntry]
-	instrFileCache *statCache[string]
-	viewFlight     viewFlightGroup
+	metaCache        *libraryMetaCache
+	targetCache      *targetDetectCache
+	mcpFileCache     *statCache[[]parsedMCPServer]
+	skillMetaCache   *statCache[skillMetaEntry]
+	skillDigestCache *skillDigestCache
+	instrFileCache   *statCache[string]
+	viewFlight       viewFlightGroup
 }
 
 // SetClowderBin sets the executable path used when writing managed stdio entries such as clowder-router.
@@ -109,15 +110,16 @@ func NewManager(dir string, opts ...Options) *Manager {
 		magpieDir = filepath.Join(home, ".config", "magpie")
 	}
 	return &Manager{
-		dir:            filepath.Clean(dir),
-		homeDir:        filepath.Clean(home),
-		magpieDir:      filepath.Clean(magpieDir),
-		usePATH:        !opt.DisablePATH,
-		metaCache:      newLibraryMetaCache(),
-		targetCache:    newTargetDetectCache(opt.TargetCacheTTL),
-		mcpFileCache:   newStatCache[[]parsedMCPServer](),
-		skillMetaCache: newStatCache[skillMetaEntry](),
-		instrFileCache: newStatCache[string](),
+		dir:              filepath.Clean(dir),
+		homeDir:          filepath.Clean(home),
+		magpieDir:        filepath.Clean(magpieDir),
+		usePATH:          !opt.DisablePATH,
+		metaCache:        newLibraryMetaCache(),
+		targetCache:      newTargetDetectCache(opt.TargetCacheTTL),
+		mcpFileCache:     newStatCache[[]parsedMCPServer](),
+		skillMetaCache:   newStatCache[skillMetaEntry](),
+		skillDigestCache: newSkillDigestCache(),
+		instrFileCache:   newStatCache[string](),
 	}
 }
 
@@ -355,6 +357,7 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 	allTargets := m.targets()
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
 	discoveredMCP, discoveredGroups, builtinResiduals := m.discoverMCPState(lib, allTargets)
+	discoveredSkillGroups := m.discoverSkillGroups(lib, allTargets)
 
 	return View{
 		Problems:              problems,
@@ -371,6 +374,7 @@ func (m *Manager) buildView(loc i18n.Locale) (View, error) {
 		DiscoveredMCPGroups:   discoveredGroups,
 		BuiltinMCPResiduals:   builtinResiduals,
 		Skills:                m.buildSkillViews(lib),
+		DiscoveredSkillGroups: discoveredSkillGroups,
 		Projects:              buildProjectViews(lib),
 		MagpieDir:             m.magpieDir,
 		MagpieDetected:        magpieErr == nil,
