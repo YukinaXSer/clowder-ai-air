@@ -707,17 +707,41 @@ function findPrimaryFaviconLink(): HTMLLinkElement | null {
   );
 }
 
+export function summarizeBrowserAttention(topics: Topic[]): {
+  urgentCount: number;
+  hasError: boolean;
+} {
+  let urgentCount = 0;
+  let hasError = false;
+  for (const t of topics) {
+    if (t.archived) continue;
+    if (t.status === "needs_reply" || t.status === "error") {
+      urgentCount++;
+      if (t.status === "error") hasError = true;
+    }
+  }
+  return { urgentCount, hasError };
+}
+
+export function resetBrowserAttentionBadgeForTest(): void {
+  baseFaviconHref = null;
+  cachedFaviconImage = null;
+  lastBadgeKey = "";
+}
+
 /**
- * Updates `document.title` and overlays a restrained status dot on the browser favicon
- * whenever there are urgent topics awaiting reply or in error.
+ * Overlays a restrained status dot on the browser favicon whenever there are
+ * urgent topics awaiting reply or in error.
+ *
+ * Intentionally does NOT write `document.title`; window/tab title formatting
+ * has a single source of truth in `useDesktopWindowAndBadges` via
+ * `formatDocumentTitleWithBadge`.
  */
 export function updateBrowserAttentionBadge(
   urgentCount: number,
   hasError: boolean,
-  baseTitle = "Clowder AI",
 ): void {
   if (typeof document === "undefined") return;
-  document.title = urgentCount > 0 ? `(${urgentCount}) ${baseTitle}` : baseTitle;
 
   const badgeKey = urgentCount > 0 ? (hasError ? "error" : "needs_reply") : "clean";
   if (badgeKey === lastBadgeKey) return;

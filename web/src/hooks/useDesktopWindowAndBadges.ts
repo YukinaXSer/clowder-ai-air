@@ -12,7 +12,11 @@ import {
   countUnreadBadgeTopics,
   formatDocumentTitleWithBadge,
 } from "../lib/inbox";
-import { updateBrowserAttentionBadge, type NotificationPrefs } from "../lib/notifications";
+import {
+  summarizeBrowserAttention,
+  updateBrowserAttentionBadge,
+  type NotificationPrefs,
+} from "../lib/notifications";
 import { openQuickBrowserLink } from "../lib/openRouter";
 import { getStyleCopy } from "../lib/uiStyle";
 
@@ -123,8 +127,10 @@ function useBadgeSyncEffects(params: {
     };
   }, [desktopBadgeCount, badgeRetry]);
 
+  const brandTitle = getStyleCopy(uiStyle, resolvedLocale).brandTitle;
+
   useEffect(() => {
-    document.title = formatDocumentTitleWithBadge(unreadBadgeCount);
+    document.title = formatDocumentTitleWithBadge(unreadBadgeCount, brandTitle);
     if (isDesktopApp()) return;
     const nav = navigator as Navigator & {
       setAppBadge?: (count?: number) => Promise<void>;
@@ -132,24 +138,12 @@ function useBadgeSyncEffects(params: {
     };
     if (unreadBadgeCount > 0) void nav.setAppBadge?.(unreadBadgeCount)?.catch(() => {});
     else void nav.clearAppBadge?.()?.catch(() => {});
-  }, [unreadBadgeCount]);
+  }, [unreadBadgeCount, brandTitle]);
 
   useEffect(() => {
-    let urgentCount = 0;
-    let hasError = false;
-    for (const t of topics) {
-      if (t.archived) continue;
-      if (t.status === "needs_reply" || t.status === "error") {
-        urgentCount++;
-        if (t.status === "error") hasError = true;
-      }
-    }
-    updateBrowserAttentionBadge(
-      urgentCount,
-      hasError,
-      getStyleCopy(uiStyle, resolvedLocale).brandTitle,
-    );
-  }, [topics, uiStyle, resolvedLocale]);
+    const { urgentCount, hasError } = summarizeBrowserAttention(topics);
+    updateBrowserAttentionBadge(urgentCount, hasError);
+  }, [topics]);
 
   return { badgeFailed, retryBadge: () => setBadgeRetry((value) => value + 1) };
 }

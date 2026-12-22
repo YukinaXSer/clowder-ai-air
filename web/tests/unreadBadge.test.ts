@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import type { Approval, Topic } from "../src/lib/api.ts";
 import {
@@ -10,6 +12,11 @@ import {
   setDesktopBadgeCount,
   setDesktopBridgeForTest,
 } from "../src/lib/desktopBridge.ts";
+import {
+  resetBrowserAttentionBadgeForTest,
+  summarizeBrowserAttention,
+  updateBrowserAttentionBadge,
+} from "../src/lib/notifications.ts";
 
 function makeTopic(overrides: Partial<Topic>): Topic {
   return {
@@ -82,7 +89,7 @@ test("countUnreadBadgeTopics skips plain unread on actively viewed topic but kee
   assert.equal(countUnreadBadgeTopics(approvals, topics, { activeViewedTopicId: "t-inbox" }), 2);
 });
 
-test("formatDocumentTitleWithBadge formats zero, normal, and capped counts", () => {
+test("formatDocumentTitleWithBadge formats zero, normal, capped counts, and custom brand titles", () => {
   assert.equal(formatDocumentTitleWithBadge(0), "Clowder AI");
   assert.equal(formatDocumentTitleWithBadge(-2), "Clowder AI");
   assert.equal(formatDocumentTitleWithBadge(Number.NaN), "Clowder AI");
@@ -90,6 +97,187 @@ test("formatDocumentTitleWithBadge formats zero, normal, and capped counts", () 
   assert.equal(formatDocumentTitleWithBadge(8), "(8) Clowder AI");
   assert.equal(formatDocumentTitleWithBadge(99), "(99) Clowder AI");
   assert.equal(formatDocumentTitleWithBadge(100), "(99+) Clowder AI");
+  assert.equal(formatDocumentTitleWithBadge(0, "猫咖 · Clowder"), "猫咖 · Clowder");
+  assert.equal(formatDocumentTitleWithBadge(3, "猫咖 · Clowder"), "(3) 猫咖 · Clowder");
+  assert.equal(formatDocumentTitleWithBadge(2, "Clowder"), "(2) Clowder");
+  assert.equal(formatDocumentTitleWithBadge(5, "   "), "(5) Clowder AI");
+});
+
+function installFakeBrowserDocument(t: test.TestContext) {
+  const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const prevImage = Object.getOwnPropertyDescriptor(globalThis, "Image");
+
+  const faviconLink = {
+    href: "/favicon-32x32.png",
+    getAttribute(name: string) {
+      return name === "href" ? "/favicon-32x32.png" : null;
+    },
+  };
+  const drawnDots: string[] = [];
+  const fakeDoc = {
+    title: "Clowder AI",
+    querySelector(selector: string) {
+      if (selector.includes('link[rel="icon"]')) return faviconLink;
+      return null;
+    },
+    createElement(tag: string) {
+      assert.equal(tag, "canvas");
+      let fillStyle = "";
+      return {
+        width: 0,
+        height: 0,
+        getContext() {
+          return {
+            drawImage() {},
+            beginPath() {},
+            arc() {},
+            set fillStyle(val: string) {
+              fillStyle = val;
+            },
+            get fillStyle() {
+              return fillStyle;
+            },
+            fill() {
+              drawnDots.push(fillStyle);
+            },
+          };
+        },
+        toDataURL() {
+          return `data:image/png;base64,badge-${drawnDots[drawnDots.length - 1] ?? "none"}`;
+        },
+      };
+    },
+  };
+
+  class FakeImage {
+    crossOrigin = "";
+    complete = true;
+    naturalWidth = 32;
+    onload: (() => void) | null = null;
+    set src(_value: string) {
+      this.onload?.();
+    }
+  }
+
+  Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDoc });
+  Object.defineProperty(globalThis, "Image", { configurable: true, value: FakeImage });
+  resetBrowserAttentionBadgeForTest();
+
+  t.after(() => {
+    resetBrowserAttentionBadgeForTest();
+    if (prevDoc) Object.defineProperty(globalThis, "document", prevDoc);
+    else Reflect.deleteProperty(globalThis, "document");
+    if (prevImage) Object.defineProperty(globalThis, "Image", prevImage);
+    else Reflect.deleteProperty(globalThis, "Image");
+  });
+
+  return { fakeDoc, faviconLink, drawnDots };
+}
+
+test("document.title stays single-sourced and is never overwritten by favicon attention updates", (t) => {
+  const { fakeDoc, faviconLink } = installFakeBrowserDocument(t);
+
+  const syncTitleAndFavicon = (
+    approvals: Approval[],
+    topics: Topic[],
+    brandTitle: string,
+  ) => {
+    const unreadBadgeCount = countUnreadBadgeTopics(approvals, topics);
+    fakeDoc.title = formatDocumentTitleWithBadge(unreadBadgeCount, brandTitle);
+    const { urgentCount, hasError } = summarizeBrowserAttention(topics);
+    updateBrowserAttentionBadge(urgentCount, hasError);
+  };
+
+  // 1. Plain unread topics only (urgentCount = 0): title keeps unread count; favicon stays clean.
+  syncTitleAndFavicon(
+    [],
+    [
+      makeTopic({ id: "t-1", status: "idle", unreadCount: 2 }),
+      makeTopic({ id: "t-2", status: "working", unreadCount: 1 }),
+    ],
+    "猫咖 · Clowder",
+  );
+  assert.equal(fakeDoc.title, "(2) 猫咖 · Clowder");
+  assert.equal(faviconLink.href, "/favicon-32x32.png");
+
+  // 2. Pending approval only on a non-urgent topic (urgentCount = 0): title reflects pending item.
+  syncTitleAndFavicon(
+    [makeApproval({ id: "apr-1", topicId: "t-apr", status: "pending" })],
+    [makeTopic({ id: "t-apr", status: "idle", unreadCount: 0 })],
+    "Clowder",
+  );
+  assert.equal(fakeDoc.title, "(1) Clowder");
+  assert.equal(faviconLink.href, "/favicon-32x32.png");
+
+  // 3. Mixed needs_reply + error + plain unread: title uses full deduped count (4),
+  //    not urgentCount (2), while favicon draws the error status dot.
+  syncTitleAndFavicon(
+    [makeApproval({ id: "apr-2", topicId: "t-urgent-1", status: "pending" })],
+    [
+      makeTopic({ id: "t-urgent-1", status: "needs_reply", unreadCount: 3 }),
+      makeTopic({ id: "t-err-1", status: "error", unreadCount: 0 }),
+      makeTopic({ id: "t-plain-1", status: "idle", unreadCount: 1 }),
+      makeTopic({ id: "t-plain-2", status: "idle", unreadCount: 5 }),
+      makeTopic({ id: "t-arch", status: "error", archived: true, unreadCount: 9 }),
+    ],
+    "Clowder AI",
+  );
+  assert.equal(fakeDoc.title, "(4) Clowder AI");
+  assert.equal(faviconLink.href, "data:image/png;base64,badge-#d94343");
+
+  // Re-running favicon update alone (e.g. second useEffect firing later) must not touch document.title.
+  updateBrowserAttentionBadge(1, false);
+  assert.equal(fakeDoc.title, "(4) Clowder AI");
+  assert.equal(faviconLink.href, "data:image/png;base64,badge-#c47f17");
+
+  // 4. Custom brandTitle update preserves unread count and brand copy.
+  fakeDoc.title = formatDocumentTitleWithBadge(4, "猫咖 · Clowder");
+  updateBrowserAttentionBadge(0, false);
+  assert.equal(fakeDoc.title, "(4) 猫咖 · Clowder");
+  assert.equal(faviconLink.href, "/favicon-32x32.png");
+
+  // 5. Clearing all unread & pending items restores clean brandTitle and clean favicon.
+  syncTitleAndFavicon(
+    [],
+    [makeTopic({ id: "t-clean", status: "idle", unreadCount: 0 })],
+    "猫咖 · Clowder",
+  );
+  assert.equal(fakeDoc.title, "猫咖 · Clowder");
+  assert.equal(faviconLink.href, "/favicon-32x32.png");
+});
+
+test("document.title writes stay confined to useDesktopWindowAndBadges.ts", () => {
+  const srcRoot = path.resolve(import.meta.dirname, "../src");
+  const writers: string[] = [];
+
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      if (!entry.name.endsWith(".ts") && !entry.name.endsWith(".tsx")) continue;
+      const content = fs.readFileSync(fullPath, "utf8");
+      const matches = content.match(/\bdocument\.title\s*=/g);
+      if (matches) {
+        const rel = path.relative(srcRoot, fullPath).replaceAll(path.sep, "/");
+        for (let i = 0; i < matches.length; i++) writers.push(rel);
+      }
+    }
+  };
+
+  walk(srcRoot);
+  assert.deepEqual(writers, ["hooks/useDesktopWindowAndBadges.ts"]);
+
+  const hookSource = fs.readFileSync(
+    path.join(srcRoot, "hooks/useDesktopWindowAndBadges.ts"),
+    "utf8",
+  );
+  assert.match(
+    hookSource,
+    /document\.title\s*=\s*formatDocumentTitleWithBadge\(unreadBadgeCount,\s*brandTitle\)/,
+  );
 });
 
 test("desktopBridge supportsBadge bootstrap flag and POST /badge payload", async () => {

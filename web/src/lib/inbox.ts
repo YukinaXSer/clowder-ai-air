@@ -119,10 +119,11 @@ export function countUnreadBadgeTopics(
 }
 
 export function formatDocumentTitleWithBadge(count: number, baseTitle = "Clowder AI"): string {
-  if (!Number.isFinite(count) || count <= 0) return baseTitle;
+  const title = baseTitle.trim() || "Clowder AI";
+  if (!Number.isFinite(count) || count <= 0) return title;
   const normalized = Math.floor(count);
   const badge = normalized > 99 ? "99+" : String(normalized);
-  return `(${badge}) ${baseTitle}`;
+  return `(${badge}) ${title}`;
 }
 
 export interface InboxPopoverRect {
