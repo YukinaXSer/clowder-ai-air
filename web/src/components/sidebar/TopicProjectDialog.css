@@ -1,0 +1,113 @@
+.modal.tp-dialog {
+  width: 510px;
+  max-height: 88dvh;
+  margin: auto;
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  font-size: 0.92857rem;
+  overflow: auto;
+  gap: 12px;
+
+}
+.tp-dialog::backdrop {
+  background: var(--scrim);
+}
+.tp-dialog :is(header, footer, .tp-target, .tp-tools, .tp-check, .tp-projects button, .tp-files > div) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.tp-dialog :is(header h3, .tp-projects button span) {
+  flex: 1;
+}
+.tp-dialog :is(svg, .tp-files > div > small) {
+  flex-shrink: 0;
+}
+.tp-dialog header button {
+  padding: 0 6px;
+}
+.tp-target small, .tp-files small {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: auto;
+}
+.tp-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  margin-top: -8px;
+}
+.tp-dialog p, .tp-dialog small, .tp-dialog [role="status"] {
+  font-size: 0.85714rem;
+  color: var(--ink-2);
+  margin: 0;
+  line-height: 1.55;
+}
+.tp-dialog small {
+  display: block;
+  margin-top: 2px;
+}
+.tp-dialog :is(.tp-search, .tp-target, .tp-files) {
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  padding: 9px 11px;
+  color: var(--ink);
+}
+.tp-dialog :is(.tp-target, .tp-projects button) {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.tp-dialog :is(.tp-target svg, .tp-files span) {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+.tp-dialog :is(.tp-projects, .tp-files) {
+  max-height: 37dvh;
+  min-height: 74px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.tp-dialog .tp-projects button {
+  width: 100%;
+  padding: 9px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+}
+.tp-projects button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.tp-projects button:disabled {
+  opacity: 0.58;
+}
+.tp-dialog .tp-files {
+  padding: 0 10px;
+  font-size: 0.85714rem;
+}
+.tp-files > div {
+  padding: 8px 0;
+}
+.tp-files > div + div {
+  border-top: 1px solid var(--hairline);
+}
+.tp-files > div > div {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.tp-check input {
+  accent-color: var(--blue);
+}
+.tp-dialog :is(footer, .tp-tools) {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.tp-tools strong, .tp-dialog .tp-back {
+  margin-right: auto;
+}
+.tp-dialog [role="alert"] {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.tp-dialog footer {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+}

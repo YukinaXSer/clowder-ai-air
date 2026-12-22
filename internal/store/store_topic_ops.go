@@ -284,29 +284,36 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var oldPrimary sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT `+primaryProject+` FROM topics WHERE id = ?`, topicID).Scan(&oldPrimary); err != nil {
-		return Topic{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
-		return Topic{}, err
-	}
-	newPrimary, err := insertTopicProjects(ctx, tx, topicID, projectIDs, now)
-	if err != nil {
-		return Topic{}, err
-	}
-	if oldPrimary.String != newPrimary {
-		if _, err := tx.ExecContext(ctx, `UPDATE topics SET group_name = '' WHERE id = ? AND group_name <> ''`, topicID); err != nil {
-			return Topic{}, err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now, topicID); err != nil {
+	if err := replaceTopicProjects(ctx, tx, topicID, projectIDs, now); err != nil {
 		return Topic{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Topic{}, err
 	}
 	return s.GetTopic(ctx, topicID)
+}
+
+func replaceTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projectIDs []string, now string) error {
+	var oldPrimary sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT `+primaryProject+` FROM topics WHERE id = ?`, topicID).Scan(&oldPrimary); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
+		return err
+	}
+	newPrimary, err := insertTopicProjects(ctx, tx, topicID, projectIDs, now)
+	if err != nil {
+		return err
+	}
+	if oldPrimary.String != newPrimary {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET group_name = '' WHERE id = ? AND group_name <> ''`, topicID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now, topicID); err != nil {
+		return err
+	}
+	return nil
 }
 
 func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projectIDs []string, addedAt string) (string, error) {

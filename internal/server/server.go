@@ -71,6 +71,7 @@ type Server struct {
 	fsWatcher       *fsWatcher
 	version         string
 
+	topicMoves          movePreviews
 	commonsMu           sync.Mutex
 	suggestMu           sync.Mutex
 	suggestTasks        map[string]*suggestTask

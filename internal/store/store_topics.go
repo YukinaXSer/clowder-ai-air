@@ -345,7 +345,11 @@ func mergeTopicParticipantIDs(t Topic, msgAgents []string) []string {
 }
 
 func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return listTopicProjects(ctx, s.db, topicID)
+}
+
+func listTopicProjects(ctx context.Context, db moveQuery, topicID string) ([]Project, error) {
+	rows, err := db.QueryContext(ctx, `
 		SELECT p.id, p.name, p.path, p.created_at, p.topic_groups_json
 		FROM projects p
 		JOIN topic_projects tp ON tp.project_id = p.id
@@ -522,7 +526,12 @@ func resolveArchivedAtRaw(t, existing Topic) string {
 }
 
 func (s *Store) DeleteTopic(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM topics WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM topics WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -530,7 +539,10 @@ func (s *Store) DeleteTopic(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key=?`, fileHomePrefix+id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func normalizeAgentEfforts(in map[string]string) map[string]string {

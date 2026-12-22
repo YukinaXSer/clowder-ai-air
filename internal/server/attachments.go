@@ -96,6 +96,8 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	defer file.Close()
 
 	topicID := strings.TrimSpace(r.FormValue("topicId"))
+	s.topicMoves.attachmentMu.RLock()
+	defer s.topicMoves.attachmentMu.RUnlock()
 	targetDir, status, err := s.resolveAttachmentUploadDir(r.Context(), topicID)
 	if err != nil {
 		writeErr(w, status, err)
@@ -225,6 +227,8 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 	topicID := strings.TrimSpace(r.URL.Query().Get("topicId"))
 
+	s.topicMoves.attachmentMu.RLock()
+	defer s.topicMoves.attachmentMu.RUnlock()
 	var removed bool
 	if dir, err := s.engine.StagingAttachmentsDir(); err == nil {
 		if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
@@ -326,6 +330,8 @@ func (s *Server) resolveAndCommitAttachments(topicID string, ids []string) ([]st
 	if len(ids) > maxAttachmentsPerMsg {
 		return nil, fmt.Errorf("too many attachments (max %d per message)", maxAttachmentsPerMsg)
 	}
+	s.topicMoves.attachmentMu.RLock()
+	defer s.topicMoves.attachmentMu.RUnlock()
 	topicDir, err := s.engine.TopicAttachmentsDir(topicID)
 	if err != nil {
 		return nil, errors.New("attachment storage unavailable")
@@ -505,6 +511,10 @@ func findAttachmentInDir(dir, attID string) (fullPath, origName string, err erro
 		}
 		name := entry.Name()
 		if strings.HasPrefix(name, prefix) {
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() || procutil.IsLinkInfo(info) {
+				continue
+			}
 			return filepath.Join(dir, name), strings.TrimPrefix(name, prefix), nil
 		}
 	}

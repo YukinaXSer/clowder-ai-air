@@ -46,7 +46,11 @@ func StagingAttachmentsDir(dataPath string) (string, error) {
 // TopicAttachmentsDir resolves the attachment directory for a topic on this Engine instance.
 func (e *Engine) TopicAttachmentsDir(topicID string) (string, error) {
 	_, _, dataPath := e.getCLIEnv()
-	return TopicAttachmentsDir(dataPath, topicID)
+	fallback, err := TopicAttachmentsDir(dataPath, topicID)
+	if err != nil {
+		return "", err
+	}
+	return e.topicDataDir(topicID, "attachments", fallback)
 }
 
 // StagingAttachmentsDir resolves the staging attachment directory on this Engine instance.

@@ -150,6 +150,7 @@ function AppSidebarSlot({
       <Sidebar
         onOpenMemberSettings={modals.openMemberSettings}
         onGroupsChanged={workspace.applyGroups}
+        onTopicMoved={workspace.updateKnownTopic}
         projects={workspace.projects}
         width={prefs.effectiveSidebarWidth}
         topics={workspace.topics}

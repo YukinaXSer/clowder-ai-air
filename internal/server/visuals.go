@@ -315,6 +315,14 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 }
 
 func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
+	// Explicit historical paths must keep pointing to this topic's files
+	// even when the new project has an unrelated file with the same name.
+	if home, e := s.store.TopicFileHome(ctx, tp.ID); e == nil && home.Dir != "" {
+		if rel := home.Aliases[procutil.PathKey(cleanPath)]; filepath.IsLocal(rel) {
+			path, err := resolveWithinRoot(filepath.Join(home.Dir, rel), home.Dir)
+			return path, home.Dir, err
+		}
+	}
 	topicRoots := s.collectTopicScopedRoots(ctx, tp)
 	ownRoots := make([]string, 0, len(topicRoots)+2)
 	ownRoots = append(ownRoots, topicRoots...)

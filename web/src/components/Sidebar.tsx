@@ -1,5 +1,5 @@
 import { Cat, Inbox, Plus } from "lucide-react";
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAgentReady, type Agent, type CompanionSnapshot, type GroupResult, type Project, type Topic } from "../lib/api";
 import {
   buildCompanionSidebarStatus,
@@ -29,7 +29,10 @@ import { useTopicGroups } from "./sidebar/TopicGroups";
 import { WorkingIndicator } from "../ui/WorkingIndicator";
 import "./Sidebar.css";
 
+const TopicProjectDialog = lazy(() => import("./sidebar/TopicProjectDialog"));
+
 interface SidebarProps {
+  onTopicMoved: (topic: Topic) => void;
   onOpenMemberSettings: (id?: string) => void;
   onGroupsChanged: (result: Project | GroupResult) => void;
   projects?: Project[];
@@ -556,6 +559,7 @@ export function Sidebar(props: SidebarProps) {
   const { resolvedLocale, isEn, t, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const ctrl = useSidebarController(props);
+  const [movingTopic, setMovingTopic] = useState<Topic | null>(null);
 
   const archivedTopics = props.archivedTopics ?? [];
   const agents = props.agents ?? [];
@@ -643,7 +647,24 @@ export function Sidebar(props: SidebarProps) {
           </button>
         </div>
       )}
+      {movingTopic && (
+        <Suspense fallback={null}>
+          <TopicProjectDialog
+            topic={movingTopic}
+            projects={props.projects ?? []}
+            onCancel={() => setMovingTopic(null)}
+            onGroupByProject={ctrl.state.useProjectGroups || ctrl.state.filterActive || movingTopic.archived
+              ? undefined
+              : () => ctrl.state.handleChangeGroupBy("project")}
+            onMoved={(topic) => {
+              props.onTopicMoved(topic);
+              ctrl.state.expandProjectSection(topic.projects[0].id, "");
+            }}
+          />
+        </Suspense>
+      )}
       <SidebarOverlays
+        onMoveProject={setMovingTopic}
         filterOpen={ctrl.filterOpen}
         popRef={ctrl.popRef}
         popPos={ctrl.popPos}

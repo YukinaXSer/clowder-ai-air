@@ -7,6 +7,9 @@ import {
   EyeOff,
   FileCode2,
   Folder,
+  FolderInput,
+  FolderTree,
+  ListTree,
   Link2,
   MessageSquarePlus,
   Pencil,
@@ -29,6 +32,7 @@ export interface TopicContextMenuState {
 }
 
 interface TopicContextMenuProps {
+  onMoveProject: (topic: Topic) => void;
   onGroup: (topic: Topic, organize: boolean) => void;
   menu: TopicContextMenuState | null;
   canInsertToComposer: boolean;
@@ -187,6 +191,7 @@ function useTopicContextMenuState(
 interface TopicContextPrimaryActionsProps {
   topic: Topic;
   onClose: () => void;
+  onMoveProject: (topic: Topic) => void;
   onGroup: (topic: Topic, organize: boolean) => void;
   onTogglePin: (t: Topic) => void;
   onStartRename: (t: Topic) => void;
@@ -200,6 +205,7 @@ function TopicContextPrimaryActions({
   topic,
   onClose,
   onGroup,
+  onMoveProject,
   onTogglePin,
   onStartRename,
   onSpawnSubtopic,
@@ -210,12 +216,24 @@ function TopicContextPrimaryActions({
   const { L } = useI18n();
   return (
     <div className="topic-ctx-group">
+      <button
+        type="button"
+        role="menuitem"
+        className="topic-ctx-item"
+        onMouseEnter={scheduleCloseSub}
+        onClick={() => { onClose(); onMoveProject(topic); }}
+      >
+        <FolderInput size={14} className="topic-ctx-ico" />
+        <span className="topic-ctx-label">{L("关联项目", "Link to project")}</span>
+      </button>
       {topic.projects.length > 0 && (
         <>
           <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic, false); }}>
+            <FolderTree size={14} className="topic-ctx-ico" />
             {L("移动到分组", "Move to group")}
           </button>
           <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic, true); }}>
+            <ListTree size={14} className="topic-ctx-ico" />
             {L("整理会话", "Organize topics")}
           </button>
         </>
@@ -565,6 +583,7 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
           topic={topic}
           onClose={onClose}
           onGroup={props.onGroup}
+          onMoveProject={props.onMoveProject}
           onTogglePin={props.onTogglePin}
           onStartRename={props.onStartRename}
           onSpawnSubtopic={props.onSpawnSubtopic}

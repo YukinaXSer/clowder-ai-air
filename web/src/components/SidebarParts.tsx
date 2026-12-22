@@ -376,6 +376,7 @@ export function SidebarOverlays({
   state,
   agents,
   manualContext,
+  onMoveProject,
   ctxMenu,
   ctxToast,
   activeTopicId,
@@ -400,6 +401,7 @@ export function SidebarOverlays({
   popPos: ComponentProps<typeof SidebarViewMenu>["popPos"];
   state: SidebarStateResult;
   agents: Agent[];
+  onMoveProject: (topic: Topic) => void;
   manualContext: (t: Topic, organizeAll: boolean) => void;
   ctxMenu: TopicContextMenuState | null;
   ctxToast: ComponentProps<typeof TopicContextToast>["toast"];
@@ -450,6 +452,7 @@ export function SidebarOverlays({
       )}
       <TopicContextMenu
         onGroup={manualContext}
+        onMoveProject={onMoveProject}
         menu={ctxMenu}
         canInsertToComposer={Boolean(
           onInsertTopicRef &&

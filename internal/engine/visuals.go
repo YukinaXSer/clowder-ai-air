@@ -26,7 +26,11 @@ func TopicVisualDir(dataPath, topicID string) (string, error) {
 // TopicVisualDir resolves the scratch visual directory for a topic on this Engine instance.
 func (e *Engine) TopicVisualDir(topicID string) (string, error) {
 	_, _, dataPath := e.getCLIEnv()
-	return TopicVisualDir(dataPath, topicID)
+	fallback, err := TopicVisualDir(dataPath, topicID)
+	if err != nil {
+		return "", err
+	}
+	return e.topicDataDir(topicID, "visuals", fallback)
 }
 
 func isSafeSingleSegment(s string) bool {

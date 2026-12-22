@@ -419,7 +419,7 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 			"CLOWDER_LOCALE":     string(tr.turnLocale),
 		}
 	}
-	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {
+	if visualDir, vErr := e.TopicVisualDir(task.topicID); vErr == nil && visualDir != "" {
 		if mkErr := os.MkdirAll(visualDir, 0700); mkErr == nil {
 			if tr.runEnv == nil {
 				tr.runEnv = map[string]string{}
@@ -428,7 +428,7 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 			tr.runEnv["ORCA_CHAT_SCRATCH_DIR"] = visualDir
 		}
 	}
-	if attDir, aErr := TopicAttachmentsDir(dataPath, task.topicID); aErr == nil && attDir != "" {
+	if attDir, aErr := e.TopicAttachmentsDir(task.topicID); aErr == nil && attDir != "" {
 		if info, statErr := os.Stat(attDir); statErr == nil && info.IsDir() {
 			if attDir != tr.cwd {
 				tr.additionalDirs = append(tr.additionalDirs, attDir)

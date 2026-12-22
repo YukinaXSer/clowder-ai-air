@@ -48,6 +48,21 @@ export * from "./topicsTypes.ts";
 const suggestPath = (id: string) =>
   "/api/v1/projects/" + encodeURIComponent(id) + "/topic-groups/suggest/";
 
+export interface TopicMovePreview {
+  token: string;
+  dir: string;
+  files: { from: string; to: string; kind: "managed" | "extra" | "original" | "snapshot"; size: number }[];
+  extras: string[];
+}
+
+export interface TopicMoveResult {
+  topic: Topic;
+  dir: string;
+  retained: string[];
+}
+
+const movePath = (id: string) => `/api/v1/topics/${encodeURIComponent(id)}/project-move`;
+
 export const topicsApi = {
   // UI Style & Locale
   getUIStyle: (opts?: { timeoutMs?: number }) =>
@@ -180,6 +195,16 @@ export const topicsApi = {
       method: "PUT",
       body: JSON.stringify({ topicIds }),
     }).then((r) => r.topics),
+  previewTopicMove: (id: string, projectId: string, extra?: { token: string; pick: "files" | "folder" }) =>
+    req<TopicMovePreview>(movePath(id), {
+      method: "POST",
+      body: JSON.stringify({ projectId, ...extra }),
+    }),
+  moveTopic: (id: string, projectId: string, token: string, moveOriginals: boolean) =>
+    req<TopicMoveResult>(movePath(id), {
+      method: "POST",
+      body: JSON.stringify({ projectId, token, moveOriginals, confirm: true }),
+    }),
   setTopicProjects: (id: string, body: { projectIds?: string[]; projectPaths?: string[] }) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/projects`, {
       method: "PUT",

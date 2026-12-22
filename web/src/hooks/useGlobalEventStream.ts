@@ -229,6 +229,7 @@ function buildGlobalEventHandlers(params: {
       workspace.upsertWork(ev.work);
       onWorkOpenRef.current?.(ev);
     },
+    onWorksMoved: workspace.refreshWorks,
     onWorkUpdated: workspace.upsertWork,
     onWorkDeleted: ({ id }: { id: string }) => workspace.removeWork(id),
     onCommonsChanged: () => onCommonsChangedRef.current(),
