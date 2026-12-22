@@ -24,6 +24,12 @@ import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import { LegacyMigration } from "../../ui/LegacyMigration";
 import type { OpenWork } from "../../ui/MessageWorkCard";
 import { ChatTurnRail } from "./ChatTurnRail";
+import "./ChatTimelineTransition.css";
+import {
+  resolveTopicSwitchEnterClass,
+  resolveTopicSwitchExitClass,
+  useTopicSwitchTransition,
+} from "./useTopicSwitchTransition";
 
 export interface AgentRuntimeMeta {
   line: string;
@@ -246,10 +252,27 @@ function TimelineItemEntry({
 
 export function ChatTimelineView(props: ChatTimelineViewProps) {
   const { L } = useI18n();
+  const transition = useTopicSwitchTransition({
+    topicId: props.topic.id,
+    messagesLoaded: props.messagesLoaded,
+    currentView: props,
+  });
+  const viewProps = transition.displayView;
+  const exitCls = resolveTopicSwitchExitClass(transition.phase, transition.direction);
+  const enterCls = resolveTopicSwitchEnterClass(
+    transition.phase,
+    transition.direction,
+    transition.enterSeq,
+  );
+
   return (
     <div className="timeline-stage">
       <div
-        className="timeline"
+        className={`timeline-switch-beam${transition.showBeam ? " is-visible" : ""}`}
+        aria-hidden="true"
+      />
+      <div
+        className={`timeline${exitCls ? ` ${exitCls}` : ""}`}
         ref={props.timelineRef}
         onScroll={props.onTimelineScroll}
         onWheel={props.onUserScrollIntent}
@@ -257,31 +280,37 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
         onPointerDown={props.onUserScrollIntent}
         onKeyDown={props.onUserScrollIntent}
       >
-        <div className="timeline-inner" ref={props.timelineInnerRef}>
-          {props.messagesLoaded && props.messagesCount === 0 && (
+        <div
+          className={`timeline-inner${enterCls ? ` ${enterCls}` : ""}`}
+          ref={props.timelineInnerRef}
+          onAnimationEnd={(e) => {
+            if (e.target === e.currentTarget) transition.onEnterAnimationEnd();
+          }}
+        >
+          {viewProps.messagesLoaded && viewProps.messagesCount === 0 && (
             <TimelineEmptyState
-              agents={props.agents}
-              harnesses={props.harnesses}
-              isCompanionTopic={props.isCompanionTopic}
-              onMigrationStarted={props.onMigrationStarted}
-              onOpenMemberSettings={props.onOpenMemberSettings}
+              agents={viewProps.agents}
+              harnesses={viewProps.harnesses}
+              isCompanionTopic={viewProps.isCompanionTopic}
+              onMigrationStarted={viewProps.onMigrationStarted}
+              onOpenMemberSettings={viewProps.onOpenMemberSettings}
             />
           )}
 
-          {(props.hiddenCount > 0 || props.hasMoreOnServer) && (
+          {(viewProps.hiddenCount > 0 || viewProps.hasMoreOnServer) && (
             <div className="timeline-history-gate" ref={props.historyGateRef}>
               <button
                 type="button"
                 className="timeline-history-btn"
-                disabled={Boolean(props.loadingOlderMessages)}
+                disabled={Boolean(viewProps.loadingOlderMessages)}
                 onClick={props.onLoadEarlier}
               >
-                {props.loadingOlderMessages
+                {viewProps.loadingOlderMessages
                   ? L("正在加载更早记录…", "Loading earlier messages…")
-                  : props.hiddenCount > 0
+                  : viewProps.hiddenCount > 0
                     ? L(
-                        `还有 ${props.hiddenCount} 条更早记录 · 点击或向上滚动加载`,
-                        `${props.hiddenCount} earlier messages · click or scroll up to load`,
+                        `还有 ${viewProps.hiddenCount} 条更早记录 · 点击或向上滚动加载`,
+                        `${viewProps.hiddenCount} earlier messages · click or scroll up to load`,
                       )
                     : L(
                         "加载更早记录 · 点击或向上滚动加载",
@@ -291,31 +320,31 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
             </div>
           )}
 
-          {props.visibleItems.map((item, itemIdx) => (
+          {viewProps.visibleItems.map((item, itemIdx) => (
             <TimelineItemEntry
               key={item.kind === "dm_group" ? item.id : item.message.id}
               item={item}
-              absIdx={props.visibleStartIndex + itemIdx}
-              viewProps={props}
+              absIdx={viewProps.visibleStartIndex + itemIdx}
+              viewProps={viewProps}
             />
           ))}
         </div>
       </div>
 
       <ChatTurnRail
-        topicId={props.topic.id}
-        timelineItems={props.timelineItems}
-        agentMap={props.agentMap}
+        topicId={viewProps.topic.id}
+        timelineItems={viewProps.timelineItems}
+        agentMap={viewProps.agentMap}
         timelineRef={props.timelineRef}
         timelineInnerRef={props.timelineInnerRef}
-        hasMoreOnServer={props.hasMoreOnServer}
-        loadingOlderMessages={props.loadingOlderMessages}
+        hasMoreOnServer={viewProps.hasMoreOnServer}
+        loadingOlderMessages={viewProps.loadingOlderMessages}
         onLoadEarlier={props.onLoadEarlier}
         onJumpToMessage={props.onJumpToMessage}
         onJumpToBottom={props.onJumpToBottom}
       />
 
-      {(props.showJumpToBottom || props.hasUnreadBelow) && (
+      {transition.phase !== "exiting" && (props.showJumpToBottom || props.hasUnreadBelow) && (
         <button
           type="button"
           className={`jump-bottom-btn${props.hasUnreadBelow ? " has-new" : ""}`}
