@@ -315,13 +315,13 @@
 }
 
 .btn.primary {
-  background: var(--blue);
-  color: #ffffff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
   box-shadow: none;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: var(--blue-hover);
+  background: var(--blue-solid-hover);
 }
 
 .btn.soft {

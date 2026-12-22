@@ -514,8 +514,8 @@
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  background: var(--blue);
-  color: #fff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
   display: flex;
   align-items: center;
   justify-content: center;

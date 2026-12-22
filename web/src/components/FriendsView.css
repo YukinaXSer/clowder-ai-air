@@ -424,7 +424,8 @@
 }
 
 .friends-avatar-check.is-primary {
-  background: var(--blue);
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
 }
 
 .friends-cat-row {

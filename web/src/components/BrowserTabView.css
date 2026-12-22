@@ -28,8 +28,9 @@
 .browser-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; min-width: 0; max-width: 100%; }
 .browser-actions button { max-width: 100%; background: var(--subtle); border: 1px solid var(--hairline-strong); padding: 6px 10px; white-space: nowrap; }
 .browser-actions button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.browser-actions button:first-child { background: var(--blue); color: white; border-color: transparent; }
+.browser-actions button:first-child { background: var(--blue-solid); color: var(--blue-on-solid); border-color: transparent; }
 .browser-actions button:hover { filter: brightness(.94); }
+.browser-actions button:first-child:hover { background: var(--blue-solid-hover); filter: none; }
 @container scene (max-width: 440px) {
   .browser-bar .browser-extra { display: none; }
 }

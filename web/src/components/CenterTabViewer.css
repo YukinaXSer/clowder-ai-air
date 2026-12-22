@@ -253,14 +253,14 @@
 }
 
 .center-viewer-action-pill.is-primary {
-  background: var(--blue);
-  border-color: var(--blue);
-  color: #fff;
+  background: var(--blue-solid);
+  border-color: var(--blue-solid);
+  color: var(--blue-on-solid);
 }
 
 .center-viewer-action-pill.is-primary:hover {
-  background: var(--blue-hover);
-  border-color: var(--blue-hover);
+  background: var(--blue-solid-hover);
+  border-color: var(--blue-solid-hover);
 }
 
 .center-viewer-dir {

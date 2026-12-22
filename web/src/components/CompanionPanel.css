@@ -251,8 +251,8 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--blue);
-  color: #fff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -770,14 +770,14 @@
 }
 
 .comp-tiny-btn.is-primary {
-  background: var(--blue);
-  color: #fff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
   font-weight: 500;
 }
 
 .comp-tiny-btn.is-primary:hover {
-  background: var(--blue-hover);
-  color: #fff;
+  background: var(--blue-solid-hover);
+  color: var(--blue-on-solid);
 }
 
 .comp-tiny-btn.is-danger:hover {

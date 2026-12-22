@@ -799,8 +799,8 @@
 }
 
 .work-act-btn.is-primary:hover {
-  background: var(--blue);
-  color: #ffffff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
 }
 
 .work-act-btn.is-danger {
@@ -952,8 +952,8 @@
 }
 
 .work-fit-hint-btn.is-accent:hover {
-  background: var(--blue);
-  color: #ffffff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
 }
 
 .work-fit-hint-close {

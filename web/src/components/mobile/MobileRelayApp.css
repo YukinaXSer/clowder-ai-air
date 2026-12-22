@@ -313,8 +313,8 @@
 }
 
 .m-jump-bottom.has-new {
-  background: var(--blue);
-  color: #ffffff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
 }
 
 .m-jump-dot {

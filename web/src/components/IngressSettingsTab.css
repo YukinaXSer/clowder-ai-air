@@ -453,8 +453,8 @@
   width: 13px;
   height: 13px;
   border-radius: 999px;
-  background: var(--blue);
-  color: #ffffff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
   box-shadow: 0 0 0 1.5px var(--card);
   display: inline-flex;
   align-items: center;

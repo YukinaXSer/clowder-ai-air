@@ -88,7 +88,8 @@
 }
 .sg input[type="checkbox"]:checked {
   box-shadow: none;
-  background: var(--blue)
+  border-color: var(--blue-solid);
+  background: var(--blue-solid)
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath stroke='white' fill='none' stroke-width='1.5' d='M3 8l3 3 7-7'/%3E%3C/svg%3E")
     center/14px no-repeat;
 }
@@ -113,10 +114,13 @@
 .sg footer small {
   margin-right: auto;
 }
-.sg .sg-primary,
+.sg .sg-primary {
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
+}
 .sg .sg-primary:hover {
-  background: var(--blue);
-  color: white;
+  background: var(--blue-solid-hover);
+  color: var(--blue-on-solid);
 }
 .sg-head button {
   padding: 2px;

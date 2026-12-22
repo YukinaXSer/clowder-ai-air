@@ -174,8 +174,8 @@
 }
 
 .inline-apr-opt.is-picked .inline-apr-radio {
-  border-color: var(--blue);
-  background: var(--blue);
+  border-color: var(--blue-solid);
+  background: var(--blue-solid);
 }
 
 .inline-apr-opt.is-picked .inline-apr-radio::after {

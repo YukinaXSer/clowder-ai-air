@@ -46,7 +46,7 @@ const DARK_THEME_CSS = `:root {
   --card-foreground: #f4f3ef;
   --popover: #242422;
   --popover-foreground: #f4f3ef;
-  --primary: #3b93ec;
+  --primary: #1f75cb;
   --primary-foreground: #ffffff;
   --secondary: #2b2b29;
   --secondary-foreground: #dcdad6;
@@ -97,7 +97,7 @@ const LIGHT_THEME_CSS = `:root {
   --card-foreground: #171715;
   --popover: #ffffff;
   --popover-foreground: #171715;
-  --primary: #2383e2;
+  --primary: #1d72c8;
   --primary-foreground: #ffffff;
   --secondary: #f2f2ef;
   --secondary-foreground: #37352f;

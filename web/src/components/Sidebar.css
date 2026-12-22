@@ -63,8 +63,8 @@
   height: 18px;
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--blue);
-  color: #fff;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
   font-size: 0.78571rem;
   font-weight: 600;
   display: inline-flex;

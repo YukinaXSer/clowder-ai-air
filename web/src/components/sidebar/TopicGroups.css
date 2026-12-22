@@ -158,8 +158,8 @@
   place-items: center;
 }
 .tg-rows input:checked {
-  background: var(--blue);
-  border-color: var(--blue);
+  background: var(--blue-solid);
+  border-color: var(--blue-solid);
 }
 .tg-rows input:checked:after {
   content: "";
@@ -191,8 +191,11 @@
   padding: 0 10px;
 }
 .tg-bar div:last-child button:first-child {
-  background: var(--blue);
-  color: white;
+  background: var(--blue-solid);
+  color: var(--blue-on-solid);
+}
+.tg-bar div:last-child button:first-child:hover:not(:disabled) {
+  background: var(--blue-solid-hover);
 }
 .tg-bar button:disabled {
   opacity: 0.5;
