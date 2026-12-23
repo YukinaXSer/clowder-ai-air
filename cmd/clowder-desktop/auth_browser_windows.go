@@ -99,6 +99,7 @@ type winAuthBrowserSession struct {
 	ctrl       *wvObject
 	web        *wvObject
 	navRemove  func() error
+	navigated  bool
 	probing    bool
 	capturing  bool
 	closing    atomic.Bool
@@ -253,7 +254,7 @@ func (s *winAuthBrowserSession) captureCookies(storage map[string]string) {
 			return
 		}
 		cookies := extractWebView2Cookies(list)
-		if !hasRequiredAuthCookie(cookies, s.req.ReadyCookieName) {
+		if !hasFreshRequiredAuthCookie(cookies, s.req.ReadyCookieName, s.req.StaleCookieValue) {
 			return
 		}
 		sess := &plugins.AppUpdateAuthSession{
@@ -317,7 +318,7 @@ func authBrowserWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			sess.resizeWebView()
 			return 0
 		case wmTimer:
-			if wParam == authPollTimerID {
+			if wParam == authPollTimerID && sess.navigated {
 				sess.triggerProbe()
 			}
 			return 0
@@ -428,9 +429,10 @@ func (s *winAuthBrowserSession) startOnUI() {
 			s.resizeWebView()
 			_ = ctrl.call(4, 1) // put_IsVisible(TRUE)
 
-			// Listen to NavigationCompleted (slot 15) so login completion triggers immediately.
+			// Listen to NavigationCompleted (slot 15) so login completion triggers only after navigation lands.
 			navCB := callback(func(_ uintptr, _ *wvObject) {
 				if !s.closing.Load() && !s.closed.Load() {
+					s.navigated = true
 					s.triggerProbe()
 				}
 			})

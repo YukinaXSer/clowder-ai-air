@@ -26,9 +26,11 @@ static BOOL clowderAuthCookieMatchesHost(NSString *domain, NSString *targetHost)
 @property (nonatomic, copy) NSString *cookieHost;
 @property (nonatomic, copy) NSString *probeJS;
 @property (nonatomic, copy) NSString *readyCookieName;
+@property (nonatomic, copy) NSString *staleCookieValue;
 @property (nonatomic, retain) NSWindow *window;
 @property (nonatomic, retain) WKWebView *webView;
 @property (nonatomic, retain) NSTimer *pollTimer;
+@property (nonatomic, assign) BOOL navigated;
 @property (nonatomic, assign) BOOL finished;
 @property (nonatomic, assign) BOOL probing;
 @end
@@ -45,6 +47,7 @@ static BOOL clowderAuthCookieMatchesHost(NSString *domain, NSString *targetHost)
     [_cookieHost release];
     [_probeJS release];
     [_readyCookieName release];
+    [_staleCookieValue release];
     [super dealloc];
 }
 
@@ -76,10 +79,12 @@ static BOOL clowderAuthCookieMatchesHost(NSString *domain, NSString *targetHost)
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    self.navigated = YES;
     [self probeNow];
 }
 
 - (void)pollTick:(NSTimer *)timer {
+    if (!self.navigated) return;
     [self probeNow];
 }
 
@@ -116,7 +121,9 @@ static BOOL clowderAuthCookieMatchesHost(NSString *domain, NSString *targetHost)
             }
             if (c.name.length == 0) continue;
             if (!hasRequired && [[c.name lowercaseString] isEqualToString:[self.readyCookieName lowercaseString]] && c.value.length > 0) {
-                hasRequired = YES;
+                if (self.staleCookieValue.length == 0 || ![c.value isEqualToString:self.staleCookieValue]) {
+                    hasRequired = YES;
+                }
             }
             [matched addObject:@{
                 @"name": c.name ?: @"",
@@ -152,13 +159,15 @@ void *clowderAuthBrowserOpen(
     const char *loginURLC,
     const char *cookieHostC,
     const char *probeJSC,
-    const char *readyCookieNameC
+    const char *readyCookieNameC,
+    const char *staleCookieValueC
 ) {
     NSString *title = titleC ? [NSString stringWithUTF8String:titleC] : @"Sign In";
     NSString *loginURLStr = loginURLC ? [NSString stringWithUTF8String:loginURLC] : @"";
     NSString *cookieHost = cookieHostC ? [NSString stringWithUTF8String:cookieHostC] : @"";
     NSString *probeJS = probeJSC ? [NSString stringWithUTF8String:probeJSC] : @"";
     NSString *readyCookie = readyCookieNameC ? [NSString stringWithUTF8String:readyCookieNameC] : @"";
+    NSString *staleCookie = staleCookieValueC ? [NSString stringWithUTF8String:staleCookieValueC] : @"";
 
     __block ClowderAuthBrowserSession *session = nil;
     void (^openBlock)(void) = ^{
@@ -170,6 +179,7 @@ void *clowderAuthBrowserOpen(
         s.cookieHost = cookieHost;
         s.probeJS = probeJS;
         s.readyCookieName = readyCookie;
+        s.staleCookieValue = staleCookie;
 
         NSRect frame = NSMakeRect(0, 0, 980, 740);
         NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;

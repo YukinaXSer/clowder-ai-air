@@ -13,7 +13,8 @@ void *clowderAuthBrowserOpen(
     const char *loginURLC,
     const char *cookieHostC,
     const char *probeJSC,
-    const char *readyCookieNameC
+    const char *readyCookieNameC,
+    const char *staleCookieValueC
 );
 void clowderAuthBrowserClose(void *sessionPtr);
 */
@@ -90,13 +91,15 @@ func captureAuthSessionNative(ctx context.Context, rawReq authBrowserRequest) (*
 	cCookieHost := C.CString(targetHost)
 	cProbeJS := C.CString(probeJS)
 	cReadyCookie := C.CString(req.ReadyCookieName)
+	cStaleCookie := C.CString(req.StaleCookieValue)
 	defer C.free(unsafe.Pointer(cTitle))
 	defer C.free(unsafe.Pointer(cLoginURL))
 	defer C.free(unsafe.Pointer(cCookieHost))
 	defer C.free(unsafe.Pointer(cProbeJS))
 	defer C.free(unsafe.Pointer(cReadyCookie))
+	defer C.free(unsafe.Pointer(cStaleCookie))
 
-	ptr := C.clowderAuthBrowserOpen(C.uintptr_t(handleID), cTitle, cLoginURL, cCookieHost, cProbeJS, cReadyCookie)
+	ptr := C.clowderAuthBrowserOpen(C.uintptr_t(handleID), cTitle, cLoginURL, cCookieHost, cProbeJS, cReadyCookie, cStaleCookie)
 	if ptr == nil {
 		darwinAuthMap.Delete(handleID)
 		return nil, errAuthBrowserUnsupported

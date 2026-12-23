@@ -255,6 +255,82 @@ process.stdin.on("end", () => {
 	}
 }
 
+func TestPluginSharedBrowserAuthMergesAcrossCapabilitiesAndIsolatesPlugins(t *testing.T) {
+	pluginsDir := t.TempDir()
+
+	upd := ActiveAppUpdateProvider{PluginID: "corp-ext", PluginsDir: pluginsDir}
+	src := ActivePluginSource{PluginID: "corp-ext", PluginsDir: pluginsDir, Spec: HostPluginSourceSpec{ID: "corp-src"}}
+	fb := ActiveFeedbackProvider{PluginID: "corp-ext", PluginsDir: pluginsDir}
+	other := ActiveAppUpdateProvider{PluginID: "other-ext", PluginsDir: pluginsDir}
+
+	// 1. Saving via appUpdate is immediately visible to pluginSource and feedback of the same plugin.
+	if err := upd.SaveAuthSession(&AppUpdateAuthSession{
+		Cookies: []AppUpdateCookie{
+			{Name: "sso_login", Value: "v1", Domain: ".corp.example", Path: "/"},
+			{Name: "upd_sid", Value: "u1", Domain: "releases.corp.example", Path: "/"},
+		},
+		Storage:    map[string]string{"token": "jwt-1"},
+		CapturedAt: "2026-12-23T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotSrc, err := src.LoadAuthSession()
+	if err != nil || gotSrc == nil || len(gotSrc.Cookies) != 2 {
+		t.Fatalf("expected pluginSource to see appUpdate SSO cookies, got %+v (err=%v)", gotSrc, err)
+	}
+	gotFb, err := fb.LoadAuthSession()
+	if err != nil || gotFb == nil || gotFb.Storage["token"] != "jwt-1" {
+		t.Fatalf("expected feedback to see shared session, got %+v (err=%v)", gotFb, err)
+	}
+
+	// 2. Saving fresher cookies via pluginSource updates shared SSO cookie while preserving appUpdate token/cookies.
+	if err := src.SaveAuthSession(&AppUpdateAuthSession{
+		Cookies: []AppUpdateCookie{
+			{Name: "sso_login", Value: "v2", Domain: ".corp.example", Path: "/"},
+			{Name: "git_sid", Value: "g1", Domain: "git.corp.example", Path: "/"},
+		},
+		CapturedAt: "2026-12-23T08:10:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := upd.LoadAuthSession()
+	if err != nil || merged == nil {
+		t.Fatalf("load merged session: %v", err)
+	}
+	if merged.Storage["token"] != "jwt-1" {
+		t.Fatalf("expected appUpdate storage token preserved after pluginSource save, got %+v", merged.Storage)
+	}
+	byName := map[string]string{}
+	for _, c := range merged.Cookies {
+		byName[c.Name] = c.Value
+	}
+	if byName["sso_login"] != "v2" || byName["upd_sid"] != "u1" || byName["git_sid"] != "g1" {
+		t.Fatalf("unexpected merged cookies: %+v", byName)
+	}
+
+	// 3. Different plugin remains strictly isolated.
+	if err := other.SaveAuthSession(&AppUpdateAuthSession{
+		Cookies: []AppUpdateCookie{{Name: "other_cookie", Value: "o1", Domain: "other.example"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Clearing via any capability clears all auth files for that plugin without touching other plugins.
+	if err := fb.ClearAuthSession(); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := upd.LoadAuthSession(); s != nil {
+		t.Fatalf("expected appUpdate session cleared, got %+v", s)
+	}
+	if s, _ := src.LoadAuthSession(); s != nil {
+		t.Fatalf("expected pluginSource session cleared, got %+v", s)
+	}
+	if s, _ := other.LoadAuthSession(); s == nil || len(s.Cookies) != 1 {
+		t.Fatalf("expected other plugin session untouched, got %+v", s)
+	}
+}
+
 func findNodeForAppUpdateTest(t *testing.T) string {
 	t.Helper()
 	candidates := []string{"node"}

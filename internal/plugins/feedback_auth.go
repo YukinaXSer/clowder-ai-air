@@ -95,66 +95,24 @@ func parseSessionCapturedAt(raw string) time.Time {
 	return t
 }
 
-// LoadAuthSession returns the freshest non-empty browser session from the feedback store
-// or any same-host sibling plugin source within the same extension plugin.
+// LoadAuthSession returns the merged browser session shared across this extension plugin.
 func (p ActiveFeedbackProvider) LoadAuthSession() (*AppUpdateAuthSession, error) {
-	paths := make([]string, 0, 1+len(p.SiblingAuthPaths))
-	if primary := p.AuthSessionPath(); primary != "" {
-		paths = append(paths, primary)
-	}
-	paths = append(paths, p.SiblingAuthPaths...)
-
-	var (
-		best     *AppUpdateAuthSession
-		bestTime time.Time
-		lastErr  error
-	)
-	for _, fp := range paths {
-		sess, err := loadAuthSessionFile(fp)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if sess == nil || sess.IsEmpty() {
-			continue
-		}
-		ts := parseSessionCapturedAt(sess.CapturedAt)
-		if best == nil || ts.After(bestTime) {
-			best = sess
-			bestTime = ts
-		}
-	}
-	if best != nil {
-		return best, nil
-	}
-	return nil, lastErr
+	extra := append([]string{p.AuthSessionPath()}, p.SiblingAuthPaths...)
+	return loadPluginSharedAuthSession(p.PluginsDir, p.PluginID, extra...)
 }
 
-// SaveAuthSession atomically persists captured browser credentials with mode 0600
-// and keeps same-host sibling auth files in sync so users only sign in once per site.
+// SaveAuthSession atomically merges and persists captured browser credentials with mode 0600
+// across the extension plugin so users only sign in once per SSO domain.
 func (p ActiveFeedbackProvider) SaveAuthSession(sess *AppUpdateAuthSession) error {
-	if err := saveAuthSessionFile(p.AuthSessionPath(), sess); err != nil {
-		return err
-	}
-	for _, fp := range p.SiblingAuthPaths {
-		_ = saveAuthSessionFile(fp, sess)
-	}
-	return nil
+	extra := append([]string{p.AuthSessionPath()}, p.SiblingAuthPaths...)
+	return savePluginSharedAuthSession(p.PluginsDir, p.PluginID, sess, extra...)
 }
 
-// ClearAuthSession removes stored browser credentials for this feedback provider
-// and any same-host sibling session so an expired cookie cannot be re-read immediately.
+// ClearAuthSession removes stored browser credentials across this extension plugin
+// so an expired cookie cannot be re-read immediately.
 func (p ActiveFeedbackProvider) ClearAuthSession() error {
-	var firstErr error
-	if err := clearAuthSessionFile(p.AuthSessionPath()); err != nil {
-		firstErr = err
-	}
-	for _, fp := range p.SiblingAuthPaths {
-		if err := clearAuthSessionFile(fp); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	extra := append([]string{p.AuthSessionPath()}, p.SiblingAuthPaths...)
+	return clearPluginSharedAuthSession(p.PluginsDir, p.PluginID, extra...)
 }
 
 // LoadActiveFeedbackProvider loads the active feedback provider from dataPath (plus bundled plugins).

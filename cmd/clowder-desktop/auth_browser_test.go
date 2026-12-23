@@ -31,7 +31,7 @@ func TestNormalizeAuthBrowserRequestAndHelpers(t *testing.T) {
 		t.Fatalf("expected default cookieURL, got %q", req.CookieURL)
 	}
 	js := buildAuthProbeJS(origin, req.StorageKeys, req.ReadyStorageKey)
-	if !strings.Contains(js, "https://forge.example.com") || !strings.Contains(js, `"token"`) {
+	if !strings.Contains(js, "https://forge.example.com") || !strings.Contains(js, `"token"`) || !strings.Contains(js, `readyState === "complete"`) {
 		t.Fatalf("unexpected probe js: %s", js)
 	}
 	if !cookieMatchesHost(".example.com", "forge.example.com") || !cookieMatchesHost("forge.example.com", "forge.example.com") {
@@ -45,6 +45,18 @@ func TestNormalizeAuthBrowserRequestAndHelpers(t *testing.T) {
 	}
 	if hasRequiredAuthCookie([]plugins.AppUpdateCookie{{Name: "other", Value: "v"}}, "sid") {
 		t.Fatal("expected missing required cookie to return false")
+	}
+	if hasFreshRequiredAuthCookie([]plugins.AppUpdateCookie{{Name: "sid", Value: "expired-v1"}}, "SID", "expired-v1") {
+		t.Fatal("expected stale cookie value to be rejected during re-login")
+	}
+	if !hasFreshRequiredAuthCookie([]plugins.AppUpdateCookie{{Name: "sid", Value: "fresh-v2"}}, "SID", "expired-v1") {
+		t.Fatal("expected refreshed cookie value to be accepted during re-login")
+	}
+	gotVal := extractAuthCookieValue(&plugins.AppUpdateAuthSession{
+		Cookies: []plugins.AppUpdateCookie{{Name: "SID", Value: "v-123"}},
+	}, "sid")
+	if gotVal != "v-123" {
+		t.Fatalf("extractAuthCookieValue = %q, want v-123", gotVal)
 	}
 }
 

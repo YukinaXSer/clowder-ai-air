@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -223,19 +224,206 @@ func (p ActiveAppUpdateProvider) ClearAuthSession() error {
 	return ClearAppUpdateAuthSession(p.PluginsDir, p.PluginID)
 }
 
-// LoadAppUpdateAuthSession reads the stored 0600 credential JSON for pluginID.
+// LoadAppUpdateAuthSession reads the merged 0600 credential JSON shared by pluginID.
 func LoadAppUpdateAuthSession(pluginsDir, pluginID string) (*AppUpdateAuthSession, error) {
-	return loadAuthSessionFile(AppUpdateAuthSessionPath(pluginsDir, pluginID))
+	return loadPluginSharedAuthSession(pluginsDir, pluginID)
 }
 
-// SaveAppUpdateAuthSession atomically writes captured credentials with mode 0600.
+// SaveAppUpdateAuthSession atomically merges and writes captured credentials with mode 0600.
 func SaveAppUpdateAuthSession(pluginsDir, pluginID string, sess *AppUpdateAuthSession) error {
-	return saveAuthSessionFile(AppUpdateAuthSessionPath(pluginsDir, pluginID), sess)
+	return savePluginSharedAuthSession(pluginsDir, pluginID, sess)
 }
 
-// ClearAppUpdateAuthSession deletes any stored credentials for pluginID.
+// ClearAppUpdateAuthSession deletes all stored credentials for pluginID.
 func ClearAppUpdateAuthSession(pluginsDir, pluginID string) error {
-	return clearAuthSessionFile(AppUpdateAuthSessionPath(pluginsDir, pluginID))
+	return clearPluginSharedAuthSession(pluginsDir, pluginID)
+}
+
+func pluginAuthSessionPaths(pluginsDir, pluginID string, extra ...string) []string {
+	primary := AppUpdateAuthSessionPath(pluginsDir, pluginID)
+	seen := map[string]bool{}
+	var paths []string
+	add := func(fp string) {
+		fp = strings.TrimSpace(fp)
+		if fp == "" {
+			return
+		}
+		key := procutil.PathKey(fp)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		paths = append(paths, fp)
+	}
+	add(primary)
+	for _, fp := range extra {
+		add(fp)
+	}
+	dir := strings.TrimSpace(pluginsDir)
+	pid := strings.ToLower(strings.TrimSpace(pluginID))
+	if dir != "" && validPluginIDRe.MatchString(pid) {
+		authDir := filepath.Join(dir, ".auth")
+		prefix := pid + "--"
+		if entries, err := os.ReadDir(authDir); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				name := strings.ToLower(ent.Name())
+				if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".json") {
+					add(filepath.Join(authDir, ent.Name()))
+				}
+			}
+		}
+	}
+	return paths
+}
+
+func authCookieKey(c AppUpdateCookie) string {
+	domain := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(c.Domain), "."))
+	p := strings.TrimSpace(c.Path)
+	if p == "" {
+		p = "/"
+	}
+	return domain + "\x00" + p + "\x00" + strings.ToLower(strings.TrimSpace(c.Name))
+}
+
+func mergeAuthSessions(base, incoming *AppUpdateAuthSession) *AppUpdateAuthSession {
+	if base == nil || base.IsEmpty() {
+		if incoming == nil || incoming.IsEmpty() {
+			return nil
+		}
+		cp := *incoming
+		cp.Cookies = append([]AppUpdateCookie(nil), incoming.Cookies...)
+		if len(incoming.Storage) > 0 {
+			cp.Storage = make(map[string]string, len(incoming.Storage))
+			for k, v := range incoming.Storage {
+				cp.Storage[k] = v
+			}
+		}
+		return &cp
+	}
+	if incoming == nil || incoming.IsEmpty() {
+		return mergeAuthSessions(nil, base)
+	}
+
+	cookieIdx := make(map[string]int, len(base.Cookies)+len(incoming.Cookies))
+	cookies := make([]AppUpdateCookie, 0, len(base.Cookies)+len(incoming.Cookies))
+	upsert := func(c AppUpdateCookie) {
+		if strings.TrimSpace(c.Name) == "" {
+			return
+		}
+		k := authCookieKey(c)
+		if idx, ok := cookieIdx[k]; ok {
+			cookies[idx] = c
+		} else {
+			cookieIdx[k] = len(cookies)
+			cookies = append(cookies, c)
+		}
+	}
+	for _, c := range base.Cookies {
+		upsert(c)
+	}
+	for _, c := range incoming.Cookies {
+		upsert(c)
+	}
+
+	var storage map[string]string
+	if len(base.Storage) > 0 || len(incoming.Storage) > 0 {
+		storage = make(map[string]string, len(base.Storage)+len(incoming.Storage))
+		for k, v := range base.Storage {
+			storage[k] = v
+		}
+		for k, v := range incoming.Storage {
+			storage[k] = v
+		}
+	}
+
+	capturedAt := strings.TrimSpace(incoming.CapturedAt)
+	if capturedAt == "" {
+		capturedAt = strings.TrimSpace(base.CapturedAt)
+	}
+	return &AppUpdateAuthSession{
+		Cookies:    cookies,
+		Storage:    storage,
+		CapturedAt: capturedAt,
+	}
+}
+
+func loadPluginSharedAuthSession(pluginsDir, pluginID string, extra ...string) (*AppUpdateAuthSession, error) {
+	paths := pluginAuthSessionPaths(pluginsDir, pluginID, extra...)
+	type datedSession struct {
+		sess *AppUpdateAuthSession
+		ts   time.Time
+		idx  int
+	}
+	var found []datedSession
+	var lastErr error
+	for i, fp := range paths {
+		sess, err := loadAuthSessionFile(fp)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if sess == nil || sess.IsEmpty() {
+			continue
+		}
+		found = append(found, datedSession{sess: sess, ts: parseSessionCapturedAt(sess.CapturedAt), idx: i})
+	}
+	if len(found) == 0 {
+		return nil, lastErr
+	}
+	// Merge oldest -> newest so freshest cookies/tokens override stale ones while
+	// preserving distinct per-subdomain cookies and storage keys within the same plugin.
+	sort.SliceStable(found, func(i, j int) bool {
+		if !found[i].ts.Equal(found[j].ts) {
+			return found[i].ts.Before(found[j].ts)
+		}
+		return found[i].idx > found[j].idx
+	})
+	var merged *AppUpdateAuthSession
+	for _, item := range found {
+		merged = mergeAuthSessions(merged, item.sess)
+	}
+	return merged, nil
+}
+
+func savePluginSharedAuthSession(pluginsDir, pluginID string, sess *AppUpdateAuthSession, extra ...string) error {
+	if sess == nil || sess.IsEmpty() {
+		return clearPluginSharedAuthSession(pluginsDir, pluginID, extra...)
+	}
+	if strings.TrimSpace(sess.CapturedAt) == "" {
+		sess.CapturedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	existing, _ := loadPluginSharedAuthSession(pluginsDir, pluginID, extra...)
+	merged := mergeAuthSessions(existing, sess)
+	primary := AppUpdateAuthSessionPath(pluginsDir, pluginID)
+	var firstErr error
+	if primary != "" {
+		if err := saveAuthSessionFile(primary, merged); err != nil {
+			firstErr = err
+		}
+	}
+	for _, fp := range extra {
+		if fp == "" || (primary != "" && procutil.SamePath(fp, primary)) {
+			continue
+		}
+		if err := saveAuthSessionFile(fp, merged); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func clearPluginSharedAuthSession(pluginsDir, pluginID string, extra ...string) error {
+	paths := pluginAuthSessionPaths(pluginsDir, pluginID, extra...)
+	var firstErr error
+	for _, fp := range paths {
+		if err := clearAuthSessionFile(fp); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func loadAuthSessionFile(fp string) (*AppUpdateAuthSession, error) {

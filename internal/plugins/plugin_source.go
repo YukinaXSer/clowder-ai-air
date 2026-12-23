@@ -92,19 +92,19 @@ func (s ActivePluginSource) AuthSessionPath() string {
 	return PluginSourceAuthSessionPath(s.PluginsDir, s.PluginID, s.Spec.ID)
 }
 
-// LoadAuthSession reads stored browser credentials for this plugin source (nil, nil if missing).
+// LoadAuthSession reads stored browser credentials shared across this extension plugin (nil, nil if missing).
 func (s ActivePluginSource) LoadAuthSession() (*AppUpdateAuthSession, error) {
-	return loadAuthSessionFile(s.AuthSessionPath())
+	return loadPluginSharedAuthSession(s.PluginsDir, s.PluginID, s.AuthSessionPath())
 }
 
-// SaveAuthSession atomically persists captured browser credentials with mode 0600.
+// SaveAuthSession atomically merges and persists captured browser credentials with mode 0600.
 func (s ActivePluginSource) SaveAuthSession(sess *AppUpdateAuthSession) error {
-	return saveAuthSessionFile(s.AuthSessionPath(), sess)
+	return savePluginSharedAuthSession(s.PluginsDir, s.PluginID, sess, s.AuthSessionPath())
 }
 
-// ClearAuthSession removes stored browser credentials for this plugin source.
+// ClearAuthSession removes stored browser credentials across this extension plugin.
 func (s ActivePluginSource) ClearAuthSession() error {
-	return clearAuthSessionFile(s.AuthSessionPath())
+	return clearPluginSharedAuthSession(s.PluginsDir, s.PluginID, s.AuthSessionPath())
 }
 
 // MatchesSourceURL reports whether rawURL refers to the repository served by this plugin source.

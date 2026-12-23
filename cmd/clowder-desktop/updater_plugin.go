@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
@@ -86,6 +87,12 @@ func (u *desktopUpdater) checkWithPluginProvider(
 		}
 		res, err = prov.Check(ctx, req)
 		if errors.As(err, &authErr) {
+			applog.Warn("desktop", "update.plugin_auth_still_required",
+				"plugin", prov.PluginID,
+				"cookies", len(sess.Cookies),
+				"storageKeys", len(sess.Storage),
+				"hint", authErr.Error(),
+			)
 			return u.handleCheckSyncAuthRequired(prov, channel, authErr.Error())
 		}
 	}
