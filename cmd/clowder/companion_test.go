@@ -127,6 +127,7 @@ func TestCompanionLoopCLIAddUpdateTopicAndList(t *testing.T) {
 }
 
 func TestCompanionSayCLIDoubleDashPreservesDashContent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		args func(apiURL string) []string

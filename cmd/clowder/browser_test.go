@@ -10,6 +10,7 @@ import (
 )
 
 func TestRunBrowserUninstallCLI(t *testing.T) {
+	t.Parallel()
 	t.Run("default keeps folder", func(t *testing.T) {
 		var gotBody map[string]any
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

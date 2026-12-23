@@ -12,6 +12,7 @@ import (
 )
 
 func TestCLILibrarySkillResolveAllAndFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	libDir := filepath.Join(t.TempDir(), "library")
 	codexSkills := filepath.Join(home, ".codex", "skills")

@@ -144,6 +144,7 @@ func TestInspectGitRepoStatusSubprocessBudgetAndNoCache(t *testing.T) {
 }
 
 func TestInspectGitRepoStatusRealGitEdgeCases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// A. Unborn branch (initial repository with zero commits).
@@ -307,6 +308,7 @@ func TestInspectGitRepoStatusRealGitEdgeCases(t *testing.T) {
 }
 
 func TestParseGitPorcelainV2ZCopyAndDoubleNULConsumption(t *testing.T) {
+	t.Parallel()
 	// Verify copy (`2 C. ...`) double-NUL parsing even when the original path starts with
 	// a record-type prefix like "1 " or "? " (would corrupt parsing if origPath token is not consumed).
 	var buf bytes.Buffer

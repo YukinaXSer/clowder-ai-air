@@ -18,6 +18,7 @@ import (
 )
 
 func TestCompanionHTTPRoundTrip(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
 	if err != nil {
@@ -198,6 +199,7 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 }
 
 func TestCompanionOrganizeEndpointRejectsUnreadyMainAgent(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
 	if err != nil {

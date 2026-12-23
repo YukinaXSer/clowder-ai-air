@@ -259,6 +259,7 @@ func TestMemoryHTTPContractCompleterDreamAutoExtractAndPersistence(t *testing.T)
 	memTestMust(t, err == nil && st2.Config == updated.Config, "config persistence: %+v %v", st2.Config, err)
 }
 func TestMemoryEndpointsRejectRemoteRelayAndKeepLocalWebAccess(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTestSecurityServer(t)
 	h := srv.Handler()
 	do := func(method, path, body string, remote bool, host, origin string) *httptest.ResponseRecorder {
@@ -296,6 +297,7 @@ func TestMemoryEndpointsRejectRemoteRelayAndKeepLocalWebAccess(t *testing.T) {
 }
 
 func TestMemoryHTTPLoopbackForwardedHeadersAndMCPToggleRoute(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTestSecurityServer(t)
 	home := t.TempDir()
 	srv.SetLibraryManager(library.NewManager(filepath.Join(home, "library"), library.Options{HomeDir: home, DisablePATH: true}))
@@ -350,6 +352,7 @@ func TestMemoryHTTPLoopbackForwardedHeadersAndMCPToggleRoute(t *testing.T) {
 }
 
 func TestMemoryUIProjectWriteRecalledBySameProjectCLIAndIsolated(t *testing.T) {
+	t.Parallel()
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open store: %v", err)
@@ -440,6 +443,7 @@ func TestMemoryUIProjectWriteRecalledBySameProjectCLIAndIsolated(t *testing.T) {
 }
 
 func TestMemoryServerConcurrentOpenReplaceClose(t *testing.T) {
+	t.Parallel()
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open store: %v", err)
@@ -508,6 +512,7 @@ func TestMemoryServerConcurrentOpenReplaceClose(t *testing.T) {
 }
 
 func TestMemoryProjectKeySkipsProjectScanForAbsolutePathsAndPropagatesErrors(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open store: %v", err)
@@ -522,6 +527,7 @@ func TestMemoryProjectKeySkipsProjectScanForAbsolutePathsAndPropagatesErrors(t *
 }
 
 func TestMemoryHandover(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "clowder.db"))
 	if err != nil {
@@ -567,6 +573,7 @@ func TestMemoryHandover(t *testing.T) {
 }
 
 func TestMemoryContextErrorsAndCrossProjectSecurity(t *testing.T) {
+	t.Parallel()
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open store: %v", err)
@@ -661,6 +668,7 @@ func TestMemoryContextErrorsAndCrossProjectSecurity(t *testing.T) {
 }
 
 func TestMemoryDreamConflictCodesDoNotExposeWrappedDetails(t *testing.T) {
+	t.Parallel()
 	for code, cause := range map[string]error{
 		"memory_dream_busy":     memory.ErrDreamBusy,
 		"memory_dream_conflict": memory.ErrDreamConflict,
@@ -676,6 +684,7 @@ func TestMemoryDreamConflictCodesDoNotExposeWrappedDetails(t *testing.T) {
 }
 
 func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
+	t.Parallel()
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open store: %v", err)
@@ -870,6 +879,7 @@ func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 }
 
 func TestMemoryDreamDetailAndRollbackHTTP(t *testing.T) {
+	t.Parallel()
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open: %v", err)
@@ -928,6 +938,7 @@ func TestMemoryDreamDetailAndRollbackHTTP(t *testing.T) {
 }
 
 func TestMemoryAutoExtractUsesResolvedLocale(t *testing.T) {
+	t.Parallel()
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
 	memTestMust(t, err == nil, "open: %v", err)

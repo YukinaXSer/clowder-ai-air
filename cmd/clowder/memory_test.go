@@ -243,6 +243,7 @@ func TestMemoryCLIEndToEndWithServerContextValidation(t *testing.T) {
 }
 
 func TestMemoryCLIDreamTimeoutSurfacesClearError(t *testing.T) {
+	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/memory/dreams" {
 			w.Header().Set("Content-Type", "application/json")

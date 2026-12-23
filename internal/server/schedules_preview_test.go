@@ -16,6 +16,7 @@ import (
 )
 
 func TestSchedulePreviewEndpoint(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "clowder.db"))
 	if err != nil {

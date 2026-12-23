@@ -81,6 +81,7 @@ func doJSONReq(t *testing.T, method, target string, payload any) *http.Response 
 }
 
 func TestHTTPEndpointsRejectUNCDeviceAndRemoteFilePaths(t *testing.T) {
+	t.Parallel()
 	_, st, _, ts := newUNCGuardTestServer(t)
 	ctx := context.Background()
 

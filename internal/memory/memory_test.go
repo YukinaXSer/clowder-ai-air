@@ -71,6 +71,7 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 func TestMCPAccessScopesPrivacyAndManualCRUD(t *testing.T) {
+	t.Parallel()
 	dir, ctx := t.TempDir(), context.Background()
 	svc := openSvc(t, dir)
 	st, err := svc.Status(ctx)
@@ -121,6 +122,7 @@ func TestMCPAccessScopesPrivacyAndManualCRUD(t *testing.T) {
 	must(t, code == 403 && code2 == 403, "loopback/origin %d %d", code, code2)
 }
 func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
+	t.Parallel()
 	dir, ctx := t.TempDir(), context.Background()
 	actor := Actor{Agent: "agent-a", Project: filepath.Join(dir, "p")}
 	const leak = "sk-live-abcdef123456"
@@ -250,6 +252,7 @@ func seedLegacyV1(t *testing.T, dir string) string {
 	return oldProj
 }
 func TestWALAndV1Upgrade(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := openStore(t.TempDir())
 	must(t, err == nil, "open store: %v", err)
@@ -282,6 +285,7 @@ func TestWALAndV1Upgrade(t *testing.T) {
 	must(t, err == nil, "upgrade save: %v", err)
 }
 func TestServiceCloseSerializesConfigAndReportsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	svc, err := NewService(t.TempDir())
 	must(t, err == nil, "open service: %v", err)
@@ -305,6 +309,7 @@ func TestServiceCloseSerializesConfigAndReportsClosed(t *testing.T) {
 	must(t, statusErr != nil && configErr != nil, "closed service reported usable: %v %v", statusErr, configErr)
 }
 func TestMigrationFailureRetriesAndDegrades(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	oldDir := t.TempDir()
 	seedLegacyV1(t, oldDir)
@@ -342,6 +347,7 @@ func searchIDs(t *testing.T, svc *Service, actor Actor, q Query) []string {
 }
 
 func TestSearchCJKMultiTermRecallAndRanking(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var nowMs atomic.Int64
 	nowMs.Store(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli())
@@ -388,6 +394,7 @@ func TestSearchCJKMultiTermRecallAndRanking(t *testing.T) {
 }
 
 func TestSearchAndListItemsIgnorePayloadMetadata(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const collidingUpdatedMs int64 = 1797895288081
 	svc := openSvc(t, t.TempDir(), WithNow(func() time.Time { return time.UnixMilli(collidingUpdatedMs) }))
@@ -413,6 +420,7 @@ func TestSearchAndListItemsIgnorePayloadMetadata(t *testing.T) {
 }
 
 func TestMCPToolDescriptionGuidesChineseSpacing(t *testing.T) {
+	t.Parallel()
 	svc := openSvc(t, t.TempDir())
 	_, list := mcpRaw(svc, Actor{}, "", "", "tools/list", nil)
 	tools := list["result"].(map[string]any)["tools"].([]any)
@@ -421,6 +429,7 @@ func TestMCPToolDescriptionGuidesChineseSpacing(t *testing.T) {
 }
 
 func TestSearchCJKKeepsVisibilityAndArchiveIsolation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	svc := openSvc(t, dir)
@@ -467,6 +476,7 @@ func containsID(ids []string, want string) bool {
 }
 
 func TestSearchCJKPersistsAcrossReopenAndCRUD(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	svc, err := NewService(dir)
@@ -492,6 +502,7 @@ func TestSearchCJKPersistsAcrossReopenAndCRUD(t *testing.T) {
 }
 
 func TestSearchCJKAtScaleTwoThousandMemories(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	svc := openSvc(t, t.TempDir())
 	actor, err := normalizeActor(Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "scale")})
@@ -518,6 +529,7 @@ func TestSearchCJKAtScaleTwoThousandMemories(t *testing.T) {
 }
 
 func TestSummarySubscription(t *testing.T) {
+	t.Parallel()
 	var events chan<- Event
 	prompts := make(chan string, 8)
 	svc := openSvc(t, t.TempDir(), WithNotifier(func(ch chan<- Event) { events = ch }), WithCompleter(func(_ context.Context, _, _, user string) (string, error) { prompts <- user; return "{}", nil }))
@@ -554,6 +566,7 @@ func TestSummarySubscription(t *testing.T) {
 }
 
 func TestWorkerIdlePollBudgetAndPromptShutdown(t *testing.T) {
+	t.Parallel()
 	must(t, defaultWorkerTickInterval >= 30*time.Second && defaultWorkerTickInterval <= 60*time.Second,
 		"defaultWorkerTickInterval=%v must stay in [30s, 60s]", defaultWorkerTickInterval)
 
@@ -599,6 +612,7 @@ func TestWorkerIdlePollBudgetAndPromptShutdown(t *testing.T) {
 }
 
 func TestMemoryMissingContextErrorsAndCrossProjectDenial(t *testing.T) {
+	t.Parallel()
 	dir, ctx := t.TempDir(), context.Background()
 	svc := openSvc(t, dir)
 	projA, projB := filepath.Join(dir, "pa"), filepath.Join(dir, "pb")
@@ -651,6 +665,7 @@ func slowDream(ctx context.Context, _, _, _ string) (string, error) {
 }
 
 func TestSlowDreamDoesNotOverlapIdleTick(t *testing.T) {
+	t.Parallel()
 	for _, first := range []string{"manual", "idle"} {
 		t.Run(first, func(t *testing.T) {
 			dir := t.TempDir()
@@ -693,6 +708,7 @@ func TestSlowDreamDoesNotOverlapIdleTick(t *testing.T) {
 }
 
 func TestSlowDreamRejectsEditsToEitherSide(t *testing.T) {
+	t.Parallel()
 	for _, side := range []string{"older", "newer"} {
 		t.Run(side, func(t *testing.T) {
 			dir := t.TempDir()
@@ -731,6 +747,7 @@ func TestSlowDreamRejectsEditsToEitherSide(t *testing.T) {
 }
 
 func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
+	t.Parallel()
 	must(t, DefaultExtractTimeout == 60*time.Second && DefaultDreamTimeout > DefaultExtractTimeout,
 		"expected DefaultDreamTimeout (%v) > DefaultExtractTimeout (%v)", DefaultDreamTimeout, DefaultExtractTimeout)
 
@@ -885,6 +902,7 @@ func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 }
 
 func TestDreamTransparencyRelatedRedactionAndRollback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	svc := openSvc(t, t.TempDir())
 	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj")}
@@ -993,6 +1011,7 @@ func TestDreamTransparencyRelatedRedactionAndRollback(t *testing.T) {
 }
 
 func TestExtractPromptContractsByLocale(t *testing.T) {
+	t.Parallel()
 	must(t, extractSystemZh != extractSystemEn, "zh and en extract prompts must differ")
 	must(t, strings.Contains(extractSystemZh, "简体中文") && !strings.Contains(extractSystemZh, `"summary"`),
 		"zh prompt must require Simplified Chinese and drop summary: %s", extractSystemZh)
@@ -1005,6 +1024,7 @@ func TestExtractPromptContractsByLocale(t *testing.T) {
 }
 
 func TestAutoExtractFollowsConfiguredLocale(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name       string
@@ -1045,6 +1065,7 @@ func TestAutoExtractFollowsConfiguredLocale(t *testing.T) {
 }
 
 func TestAutoExtractIgnoresLegacySummaryAndSavesExplicitEpisode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var reply string
 	comp := func(context.Context, string, string, string) (string, error) { return reply, nil }

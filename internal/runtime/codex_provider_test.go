@@ -54,6 +54,7 @@ func TestCodexProviderAuth(t *testing.T) {
 }
 
 func TestCodexLoginStatus(t *testing.T) {
+	t.Parallel()
 	if got := parseCodexLoginStatus([]byte("Not logged in"), true); got.State != AuthStateLoggedOut {
 		t.Fatal(got)
 	}

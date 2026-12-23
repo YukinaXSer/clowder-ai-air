@@ -22,6 +22,7 @@ import (
 )
 
 func TestSchedulesCRUDAndRunNow(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "clowder.db")
 
@@ -164,6 +165,7 @@ func TestSchedulesCRUDAndRunNow(t *testing.T) {
 }
 
 func TestScheduleCheckAPIAndTestEndpoint(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "clowder.db"))
 	if err != nil {
@@ -280,6 +282,7 @@ func TestScheduleCheckAPIAndTestEndpoint(t *testing.T) {
 }
 
 func TestScheduleTimezoneAndReuseTopicValidation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "clowder.db"))
 	if err != nil {
@@ -689,6 +692,7 @@ func serverWaitForFile(t *testing.T, path string, timeout time.Duration) {
 }
 
 func TestScheduleDeleteAndPauseCancelInFlightCheck(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (*store.Store, *engine.Engine, *httptest.Server) {
 		t.Helper()
 		dir := t.TempDir()

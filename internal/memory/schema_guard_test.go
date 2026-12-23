@@ -6,6 +6,7 @@ import (
 )
 
 func TestMemorySchemaTableAllowlist(t *testing.T) {
+	t.Parallel()
 	store, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

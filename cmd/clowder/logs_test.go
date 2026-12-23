@@ -9,6 +9,7 @@ import (
 )
 
 func TestRunLogsCLIFiltersLevelAndGrep(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "clowder.db")
 	logPath := filepath.Join(dir, "server.log")

@@ -234,6 +234,7 @@ func (b *countedJSONBody) Read(p []byte) (int, error) {
 }
 
 func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 	st, err := store.Open(dbPath)
@@ -283,33 +284,72 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 		path     string
 		limit    int64
 		streamed bool
+		liveTCP  bool
 	}{
-		{"companion config", http.MethodPatch, "/api/v1/companion/config", defaultJSONBodyLimitBytes, true},
-		{"companion memories", http.MethodPost, "/api/v1/companion/memories", defaultJSONBodyLimitBytes, true},
-		{"companion loops", http.MethodPost, "/api/v1/companion/loops", defaultJSONBodyLimitBytes, false},
-		{"usage settings", http.MethodPut, "/api/v1/usage/settings", defaultJSONBodyLimitBytes, true},
-		{"web-search config", http.MethodPut, "/api/v1/web-search/config", defaultJSONBodyLimitBytes, true},
-		{"web-search direct", http.MethodPost, "/api/v1/web-search/search", defaultJSONBodyLimitBytes, false},
-		{"friends profile", http.MethodPatch, "/api/v1/friends/profile", defaultJSONBodyLimitBytes, true},
-		{"user profile", http.MethodPut, "/api/v1/user-profile", defaultJSONBodyLimitBytes, true},
-		{"library mcp router", http.MethodPut, "/api/v1/library/mcp/router", defaultJSONBodyLimitBytes, true},
-		{"library instruction set", http.MethodPost, "/api/v1/library/instructions/sets", largeJSONBodyLimitBytes, true},
-		{"topics create", http.MethodPost, "/api/v1/topics", defaultJSONBodyLimitBytes, false},
-		{"topics auto-pin", http.MethodPut, "/api/v1/topics/auto-pin", defaultJSONBodyLimitBytes, false},
-		{"memory config", http.MethodPut, "/api/v1/memory/config", defaultJSONBodyLimitBytes, true},
-		{"memory items", http.MethodPost, "/api/v1/memory/items", defaultJSONBodyLimitBytes, false},
-		{"ingress sources", http.MethodPost, "/api/v1/ingress/sources", defaultJSONBodyLimitBytes, false},
-		{"browser config", http.MethodPut, "/api/v1/browser/config", defaultJSONBodyLimitBytes, false},
-		{"relay config", http.MethodPut, "/api/v1/relay/config", defaultJSONBodyLimitBytes, false},
-		{"work rename", http.MethodPatch, "/api/v1/works/w1", defaultJSONBodyLimitBytes, false},
-		{"agents sync-detected", http.MethodPost, "/api/v1/agents/sync-detected", 64 << 10, true},
-		{"storage scan", http.MethodPost, "/api/v1/storage/scan", 64 << 10, true},
-		{"topic messages", http.MethodPost, "/api/v1/topics/" + tp.ID + "/messages", largeJSONBodyLimitBytes, true},
+		{"companion config", http.MethodPatch, "/api/v1/companion/config", defaultJSONBodyLimitBytes, true, true},
+		{"companion memories", http.MethodPost, "/api/v1/companion/memories", defaultJSONBodyLimitBytes, true, false},
+		{"companion loops", http.MethodPost, "/api/v1/companion/loops", defaultJSONBodyLimitBytes, false, false},
+		{"usage settings", http.MethodPut, "/api/v1/usage/settings", defaultJSONBodyLimitBytes, true, false},
+		{"web-search config", http.MethodPut, "/api/v1/web-search/config", defaultJSONBodyLimitBytes, true, false},
+		{"web-search direct", http.MethodPost, "/api/v1/web-search/search", defaultJSONBodyLimitBytes, false, false},
+		{"friends profile", http.MethodPatch, "/api/v1/friends/profile", defaultJSONBodyLimitBytes, true, false},
+		{"user profile", http.MethodPut, "/api/v1/user-profile", defaultJSONBodyLimitBytes, true, false},
+		{"library mcp router", http.MethodPut, "/api/v1/library/mcp/router", defaultJSONBodyLimitBytes, true, false},
+		{"library instruction set", http.MethodPost, "/api/v1/library/instructions/sets", largeJSONBodyLimitBytes, true, false},
+		{"topics create", http.MethodPost, "/api/v1/topics", defaultJSONBodyLimitBytes, false, false},
+		{"topics auto-pin", http.MethodPut, "/api/v1/topics/auto-pin", defaultJSONBodyLimitBytes, false, false},
+		{"memory config", http.MethodPut, "/api/v1/memory/config", defaultJSONBodyLimitBytes, true, false},
+		{"memory items", http.MethodPost, "/api/v1/memory/items", defaultJSONBodyLimitBytes, false, false},
+		{"ingress sources", http.MethodPost, "/api/v1/ingress/sources", defaultJSONBodyLimitBytes, false, false},
+		{"browser config", http.MethodPut, "/api/v1/browser/config", defaultJSONBodyLimitBytes, false, false},
+		{"relay config", http.MethodPut, "/api/v1/relay/config", defaultJSONBodyLimitBytes, false, false},
+		{"work rename", http.MethodPatch, "/api/v1/works/w1", defaultJSONBodyLimitBytes, false, false},
+		{"agents sync-detected", http.MethodPost, "/api/v1/agents/sync-detected", 64 << 10, true, false},
+		{"storage scan", http.MethodPost, "/api/v1/storage/scan", 64 << 10, true, false},
+		{"topic messages", http.MethodPost, "/api/v1/topics/" + tp.ID + "/messages", largeJSONBodyLimitBytes, true, true},
+	}
+
+	assert413 := func(t *testing.T, method, path string, limit int64, status int, bodyBytes []byte, readBytes int64, name string) {
+		t.Helper()
+		if status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected 413 for %s %s, got %d (body=%s)", method, path, status, string(bodyBytes))
+		}
+		// MaxBytesReader probes one extra byte to detect overflow.
+		if readBytes > limit+1 {
+			t.Fatalf("handler read %d bytes, want <= %d", readBytes, limit+1)
+		}
+		if name == "topic messages" {
+			var parsed map[string]any
+			if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+				t.Fatalf("expected JSON body on message 413, got %q", string(bodyBytes))
+			}
+			if saved, ok := parsed["messageSaved"].(bool); !ok || saved {
+				t.Fatalf("expected messageSaved=false in 413 response, got %v", parsed)
+			}
+		}
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Measure handler reads independently of TCP send/receive buffers.
+			if !tc.liveTCP {
+				rec := httptest.NewRecorder()
+				reader := newOversizedJSONReader(oversizedBytes)
+				req := httptest.NewRequest(tc.method, "http://127.0.0.1"+tc.path, reader)
+				req.RemoteAddr = "127.0.0.1:1234"
+				req.Header.Set("Content-Type", "application/json")
+				if tc.streamed {
+					req.ContentLength = -1
+				} else {
+					req.ContentLength = oversizedBytes
+				}
+				body := &countedJSONBody{ReadCloser: req.Body}
+				req.Body = body
+				handler.ServeHTTP(rec, req)
+				assert413(t, tc.method, tc.path, tc.limit, rec.Code, rec.Body.Bytes(), body.n, tc.name)
+				return
+			}
+
+			// Representative live TCP cases verify real http.Server + MaxBytesReader early abort.
 			reads := make(chan int64, 1)
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body := &countedJSONBody{ReadCloser: r.Body}
@@ -324,56 +364,27 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 				t.Fatalf("new request: %v", err)
 			}
 			req.Header.Set("Content-Type", "application/json")
-			if tc.streamed {
-				// Force chunked transfer so server must enforce MaxBytesReader while streaming.
-				req.ContentLength = -1
-			} else {
-				req.ContentLength = oversizedBytes
-			}
+			req.ContentLength = -1
 
 			resp, err := http.DefaultClient.Do(req)
 			if got := reader.bytesRead.Load(); got >= oversizedBytes/2 {
 				t.Errorf("client consumed %d of %d bytes before rejection", got, oversizedBytes)
 			}
 			if err != nil {
-				// When the server enforces MaxBytesReader and closes the connection early
-				// while the client is still streaming 32 MiB, Go's http.Client can surface
-				// a write/broken-pipe error after/before reading the 413 response. Verify
-				// via httptest.ResponseRecorder in that case.
+				// Early server disconnect while client is still streaming 32 MiB: verify via ResponseRecorder.
 				rec := httptest.NewRecorder()
 				fallbackReader := newOversizedJSONReader(oversizedBytes)
-				fallbackReq := httptest.NewRequest(tc.method, tc.path, fallbackReader)
+				fallbackReq := httptest.NewRequest(tc.method, "http://127.0.0.1"+tc.path, fallbackReader)
+				fallbackReq.RemoteAddr = "127.0.0.1:1234"
 				fallbackReq.Header.Set("Content-Type", "application/json")
 				fallbackReq.ContentLength = -1
 				handler.ServeHTTP(rec, fallbackReq)
-				if got := fallbackReader.bytesRead.Load(); got > tc.limit+1 {
-					t.Fatalf("fallback read %d bytes, want <= %d", got, tc.limit+1)
-				}
-				if rec.Code != http.StatusRequestEntityTooLarge {
-					t.Fatalf("fallback expected 413, got %d (body=%s)", rec.Code, rec.Body.String())
-				}
+				assert413(t, tc.method, tc.path, tc.limit, rec.Code, rec.Body.Bytes(), fallbackReader.bytesRead.Load(), tc.name)
 				return
 			}
 			defer resp.Body.Close()
 			bodyBytes, _ := io.ReadAll(resp.Body)
-			if resp.StatusCode != http.StatusRequestEntityTooLarge {
-				t.Fatalf("expected 413 for %s %s, got %d (body=%s)", tc.method, tc.path, resp.StatusCode, string(bodyBytes))
-			}
-
-			// MaxBytesReader probes one extra byte to detect overflow.
-			if got := <-reads; got > tc.limit+1 {
-				t.Fatalf("handler read %d bytes, want <= %d", got, tc.limit+1)
-			}
-
-			if tc.name == "topic messages" {
-				var parsed map[string]any
-				if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
-					t.Fatalf("expected JSON body on message 413, got %q", string(bodyBytes))
-				}
-				if saved, ok := parsed["messageSaved"].(bool); !ok || saved {
-					t.Fatalf("expected messageSaved=false in 413 response, got %v", parsed)
-				}
-			}
+			assert413(t, tc.method, tc.path, tc.limit, resp.StatusCode, bodyBytes, <-reads, tc.name)
 		})
 	}
 

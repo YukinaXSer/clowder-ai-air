@@ -382,6 +382,7 @@ func TestToolImageSnapshotAction(t *testing.T) {
 }
 
 func TestQueuedAttachmentAndRejectedPost(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _, _ := newAttachmentTestServer(t)
 	ctx := context.Background()
 	topic, err := st.CreateTopic(ctx, store.Topic{}, nil)
@@ -420,6 +421,7 @@ func TestQueuedAttachmentAndRejectedPost(t *testing.T) {
 }
 
 func TestPostFailureAfterSaveReportsMessageID(t *testing.T) {
+	t.Parallel()
 	srv, st, eng, _, _ := newAttachmentTestServer(t)
 	ctx := context.Background()
 	topic, err := st.CreateTopic(ctx, store.Topic{LeadAgentID: "coder"}, nil)

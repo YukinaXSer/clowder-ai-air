@@ -10,6 +10,7 @@ import (
 )
 
 func TestOrganizerPromptsIncludeThreeTierActFirstBoundary(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 20, 21, 0, 0, 0, time.UTC)
 
 	zhSys, zhUsr := buildOrganizerPrompts(now, i18n.LocaleZhCN, Config{}, nil, nil, nil, nil, nil, store.CommonsLessonsSnapshot{})
@@ -82,6 +83,7 @@ func TestOrganizerPromptsIncludeThreeTierActFirstBoundary(t *testing.T) {
 }
 
 func TestOrganizerPromptsProtectRoleSummaryAndRejectLogs(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	agents := []store.Agent{
 		{
@@ -127,6 +129,7 @@ func TestOrganizerPromptsProtectRoleSummaryAndRejectLogs(t *testing.T) {
 }
 
 func TestOrganizerPromptsIncludeLessonsGatesAndOverview(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 21, 19, 0, 0, 0, time.UTC)
 	snap := store.CommonsLessonsSnapshot{
 		TableExists: true,
@@ -198,6 +201,7 @@ func TestOrganizerPromptsIncludeLessonsGatesAndOverview(t *testing.T) {
 }
 
 func TestOrganizerPromptsNoiseControlAndAntiFalseClose(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
 	loops := []OpenLoop{
 		{
@@ -258,6 +262,7 @@ func TestOrganizerPromptsNoiseControlAndAntiFalseClose(t *testing.T) {
 }
 
 func TestOrganizerPromptsFoldLockedAgentProfiles(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
 	agents := []store.Agent{
 		{
@@ -363,6 +368,7 @@ func TestOrganizerPromptsFoldLockedAgentProfiles(t *testing.T) {
 }
 
 func TestOrganizerPromptsHotColdMemoryAndNoSlotWording(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 23, 0, 30, 0, 0, time.UTC)
 	mems := defaultPresetMemories("antigravity")
 

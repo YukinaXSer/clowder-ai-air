@@ -14,6 +14,7 @@ import (
 )
 
 func TestClaudeStreamParser(t *testing.T) {
+	t.Parallel()
 	p := &claudeStreamParser{streamedMsgIDs: map[string]bool{}}
 	var events []Event
 	emit := func(e Event) { events = append(events, e) }
@@ -58,6 +59,7 @@ func TestClaudeStreamParser(t *testing.T) {
 }
 
 func TestCodexAppServerParser(t *testing.T) {
+	t.Parallel()
 	p := &codexAppServerParser{streamedItems: map[string]bool{}}
 	var events []Event
 	emit := func(e Event) { events = append(events, e) }
@@ -111,6 +113,7 @@ func TestCodexAppServerParser(t *testing.T) {
 }
 
 func TestMockRunnerSteerAndUnsupported(t *testing.T) {
+	t.Parallel()
 	// 1. Static handler returns ErrSteerUnsupported.
 	m1 := NewMockRunner()
 	m1.Handler = func(ctx context.Context, req RunRequest, emit func(Event)) {
@@ -158,6 +161,7 @@ func TestMockRunnerSteerAndUnsupported(t *testing.T) {
 }
 
 func TestBuildClaudeArgsWithAdditionalDirs(t *testing.T) {
+	t.Parallel()
 	args := buildClaudeArgs(RunRequest{
 		Model:           "claude-opus-4-6",
 		ReasoningEffort: "xhigh",
@@ -190,6 +194,7 @@ func TestBuildClaudeArgsWithAdditionalDirs(t *testing.T) {
 }
 
 func TestBuildAntigravityArgs(t *testing.T) {
+	t.Parallel()
 	args := buildAntigravityArgs(RunRequest{
 		Model:           "gemini-4-neon-high",
 		ReasoningEffort: "xhigh",
@@ -217,6 +222,7 @@ func TestBuildAntigravityArgs(t *testing.T) {
 }
 
 func TestDevinACPRunnerWithSteerAndUsage(t *testing.T) {
+	t.Parallel()
 	if goruntime.GOOS == "windows" {
 		t.Skip("shell script fixture requires POSIX sh")
 	}
@@ -366,6 +372,7 @@ func TestSanitizeEnvEnsuresLoopbackNoProxy(t *testing.T) {
 }
 
 func TestSanitizeEnvPrependsClowderBinDirToPath(t *testing.T) {
+	t.Parallel()
 	findEnv := func(env []string, key string, fold bool) (string, string, int) {
 		count := 0
 		var foundK, foundV string
@@ -490,6 +497,7 @@ func TestResolveCLIBinaryPreferredDirs(t *testing.T) {
 }
 
 func TestClaudeStreamParserRateLimitObserver(t *testing.T) {
+	t.Parallel()
 	var seen []ClaudeRateLimitInfo
 	SetClaudeRateLimitObserver(func(context.Context) func(ClaudeRateLimitInfo) {
 		return func(info ClaudeRateLimitInfo) {
@@ -508,6 +516,7 @@ func TestClaudeStreamParserRateLimitObserver(t *testing.T) {
 }
 
 func TestMarshalClaudeUserFrameWithImageAttachments(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	pngPath := filepath.Join(tmp, "shot.png")
 	rawPNG, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -557,6 +566,7 @@ func TestMarshalClaudeUserFrameWithImageAttachments(t *testing.T) {
 }
 
 func TestBuildCodexUserInputWithLocalImages(t *testing.T) {
+	t.Parallel()
 	items := buildCodexUserInput("look at this", []Attachment{
 		{Name: "shot.png", MimeType: "image/png", Path: "/tmp/shot.png", IsImage: true},
 		{Name: "notes.txt", MimeType: "text/plain", Path: "/tmp/notes.txt", IsText: true},
@@ -573,6 +583,7 @@ func TestBuildCodexUserInputWithLocalImages(t *testing.T) {
 }
 
 func TestCodexResumeFailureReturnsErrSessionExpired(t *testing.T) {
+	t.Parallel()
 	if goruntime.GOOS == "windows" {
 		t.Skip("requires POSIX sh fake codex binary")
 	}
@@ -612,6 +623,7 @@ done
 }
 
 func TestClaudeParserEmitsToolResultAndResolvesName(t *testing.T) {
+	t.Parallel()
 	p := newClaudeStreamParser()
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -638,6 +650,7 @@ func TestClaudeParserEmitsToolResultAndResolvesName(t *testing.T) {
 }
 
 func TestCodexParserEmitsExitCodeAndFileChangeResult(t *testing.T) {
+	t.Parallel()
 	p := &codexAppServerParser{streamedItems: map[string]bool{}}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -660,6 +673,7 @@ func TestCodexParserEmitsExitCodeAndFileChangeResult(t *testing.T) {
 }
 
 func TestACPUsageUpdateIgnoresContextOccupancyAndReadsAntigravityTurnUsage(t *testing.T) {
+	t.Parallel()
 	p := &acpEventParser{
 		emittedTools: map[string]string{},
 		defaultModel: "gemini-4-neon",
@@ -729,6 +743,7 @@ func TestACPUsageUpdateIgnoresContextOccupancyAndReadsAntigravityTurnUsage(t *te
 }
 
 func TestCodexAppServerModelReroutedAndSettingsUpdated(t *testing.T) {
+	t.Parallel()
 	p := &codexAppServerParser{streamedItems: map[string]bool{}}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -776,6 +791,7 @@ func TestCodexAppServerModelReroutedAndSettingsUpdated(t *testing.T) {
 }
 
 func TestClaudeStreamEmitsLiveModelUpdate(t *testing.T) {
+	t.Parallel()
 	p := &claudeStreamParser{}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -795,6 +811,7 @@ func TestClaudeStreamEmitsLiveModelUpdate(t *testing.T) {
 }
 
 func TestClaudeStreamIgnoresSyntheticModel(t *testing.T) {
+	t.Parallel()
 	t.Run("preserves observed real model when synthetic API error frame arrives", func(t *testing.T) {
 		p := newClaudeStreamParser()
 		var events []Event
@@ -889,6 +906,7 @@ func TestClaudeStreamIgnoresSyntheticModel(t *testing.T) {
 }
 
 func TestClaudeStreamSuppressesSyntheticAPIErrorText(t *testing.T) {
+	t.Parallel()
 	t.Run("real stream-json snake_case API error emits single EventError without EventTextDelta", func(t *testing.T) {
 		p := newClaudeStreamParser()
 		var events []Event
@@ -978,6 +996,7 @@ func TestClaudeStreamSuppressesSyntheticAPIErrorText(t *testing.T) {
 }
 
 func TestClaudeStreamParsesDurationAndAPIDurationMS(t *testing.T) {
+	t.Parallel()
 	p := newClaudeStreamParser()
 	var got *Event
 	emit := func(ev Event) {
@@ -1001,6 +1020,7 @@ func TestClaudeStreamParsesDurationAndAPIDurationMS(t *testing.T) {
 }
 
 func TestACPUsagePreservesDurationAndAPIDurationSeparately(t *testing.T) {
+	t.Parallel()
 	t.Run("prompt result with both durationMs and apiDurationMs", func(t *testing.T) {
 		var got *Event
 		emitACPPromptResultUsage(json.RawMessage(`{"model":"grok-4.7","usage":{"inputTokens":200,"outputTokens":400,"durationMs":30000,"apiDurationMs":4800}}`), "", func(ev Event) {

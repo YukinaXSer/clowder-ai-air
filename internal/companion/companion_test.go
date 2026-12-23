@@ -105,6 +105,7 @@ func setupCompanionTest(t *testing.T) (*Manager, *store.Store, *stubLibrarySynce
 }
 
 func TestEnsureReadyAndSwitchMainCat(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, _, _ := setupCompanionTest(t)
 	ctx := context.Background()
 
@@ -169,6 +170,7 @@ func TestEnsureReadyAndSwitchMainCat(t *testing.T) {
 }
 
 func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
+	t.Parallel()
 	mgr, _, lib, _, _ := setupCompanionTest(t)
 	ctx := context.Background()
 	snap, err := mgr.EnsureReady(ctx)
@@ -276,6 +278,7 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 }
 
 func TestProactiveGateAndDeltaOrganize(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, sr, now := setupCompanionTest(t)
 	ctx := context.Background()
 	snap, err := mgr.EnsureReady(ctx)
@@ -383,6 +386,7 @@ func TestProactiveGateAndDeltaOrganize(t *testing.T) {
 }
 
 func TestOrganizerIncrementalBatchingAndBacklogContinuation(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, sr, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -463,6 +467,7 @@ func TestOrganizerIncrementalBatchingAndBacklogContinuation(t *testing.T) {
 }
 
 func TestOrganizerLongStreamingCompletionNotSkippedByTick(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, sr, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -520,6 +525,7 @@ func TestOrganizerLongStreamingCompletionNotSkippedByTick(t *testing.T) {
 }
 
 func TestOrganizerBacklogEarlyTrigger(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, sr, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -566,6 +572,7 @@ func TestOrganizerBacklogEarlyTrigger(t *testing.T) {
 }
 
 func TestOpenLoopSourceTopicBindingTargetedPromptAndSummary(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, sr, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -693,6 +700,7 @@ func TestOpenLoopSourceTopicBindingTargetedPromptAndSummary(t *testing.T) {
 }
 
 func TestOrganizerPromptEvidence(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 20, 14, 21, 0, 0, time.UTC)
 	short := "重跑再次命中同一无关竞态"
 	boundary := strings.Repeat("猫🐈", 210)
@@ -725,6 +733,7 @@ func TestOrganizerPromptEvidence(t *testing.T) {
 }
 
 func TestOrganizerDeadlineWithOrWithoutACPError(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
 	defer cancel()
 	for _, reason := range []string{"", "已取消执行"} {
@@ -740,6 +749,7 @@ func TestOrganizerDeadlineWithOrWithoutACPError(t *testing.T) {
 }
 
 func TestOrganizerRetryAndInterruption(t *testing.T) {
+	t.Parallel()
 	m, st, lib, r, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := m.EnsureReady(ctx); err != nil {
@@ -834,6 +844,7 @@ func TestOrganizerRetryAndInterruption(t *testing.T) {
 }
 
 func TestOrganizerEarlyErrorPublishesIdleSnapshot(t *testing.T) {
+	t.Parallel()
 	m, _, _, _, _ := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := m.EnsureReady(ctx); err != nil {
@@ -856,6 +867,7 @@ func TestOrganizerEarlyErrorPublishesIdleSnapshot(t *testing.T) {
 }
 
 func TestOrganizeNowInjectsCommonsLessonsSnapshot(t *testing.T) {
+	t.Parallel()
 	m, st, _, r, _ := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := m.EnsureReady(ctx); err != nil {
@@ -911,6 +923,7 @@ func TestOrganizeNowInjectsCommonsLessonsSnapshot(t *testing.T) {
 }
 
 func TestOrganizerLoopSourceTopicSettledEarlyTrigger(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, sr, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -1123,6 +1136,7 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 func TestOrganizerSkipsWhenMainAgentUnavailableAndResumesWhenReady(t *testing.T) {
+	t.Parallel()
 	m, st, _, r, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := m.EnsureReady(ctx); err != nil {
@@ -1217,6 +1231,7 @@ func TestOrganizerSkipsWhenMainAgentUnavailableAndResumesWhenReady(t *testing.T)
 }
 
 func TestOrganizerErrorSanitizationLegacyConfigAndAuthFeedback(t *testing.T) {
+	t.Parallel()
 	m, st, _, r, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := m.EnsureReady(ctx); err != nil {
@@ -1320,6 +1335,7 @@ func TestOrganizerErrorSanitizationLegacyConfigAndAuthFeedback(t *testing.T) {
 }
 
 func TestPostProactiveMessageConcurrentDailyCap(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, _, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -1403,6 +1419,7 @@ func TestPostProactiveMessageConcurrentDailyCap(t *testing.T) {
 }
 
 func TestPostProactiveMessageConcurrentCooldown(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, _, now := setupCompanionTest(t)
 	ctx := context.Background()
 	// Intentionally skip pre-calling EnsureReady to also exercise concurrent cold-start topic init.
@@ -1470,6 +1487,7 @@ func TestPostProactiveMessageConcurrentCooldown(t *testing.T) {
 }
 
 func TestPostProactiveMessageFailureRollback(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, _, now := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -1624,6 +1642,7 @@ func TestPostProactiveMessageFailureRollback(t *testing.T) {
 }
 
 func TestHandleAgentDeletedReassignsMainAndCleansVisibility(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	mgr, st, _, _, _ := setupCompanionTest(t)
 	eng := mgr.engine
@@ -1744,6 +1763,7 @@ func TestHandleAgentDeletedReassignsMainAndCleansVisibility(t *testing.T) {
 }
 
 func TestMemoryContentRejectsOverLimitNoSilentTruncation(t *testing.T) {
+	t.Parallel()
 	mgr, st, _, _, _ := setupCompanionTest(t)
 	ctx := context.Background()
 	if _, err := mgr.EnsureReady(ctx); err != nil {
@@ -1823,6 +1843,7 @@ func TestMemoryContentRejectsOverLimitNoSilentTruncation(t *testing.T) {
 }
 
 func TestBackfillDecisionsPresetIdempotentAndRespectsUserChanges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
 	compDir := filepath.Join(tmp, "companion")
@@ -1917,6 +1938,7 @@ func TestBackfillDecisionsPresetIdempotentAndRespectsUserChanges(t *testing.T) {
 }
 
 func TestLegacyHypothesesTitleUpgradeAndCustomPreserved(t *testing.T) {
+	t.Parallel()
 	// 1. Direct LocalizedMemoryDisplay cases: legacy zh/en titles (with whitespace) upgrade transparently;
 	// custom title is preserved verbatim in both locales.
 	cases := []struct {

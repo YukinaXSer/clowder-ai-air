@@ -14,6 +14,7 @@ import (
 )
 
 func TestLANFilterExcludesFakeIPAndSelfAddresses(t *testing.T) {
+	t.Parallel()
 	if isUsableLANIPv4(net.ParseIP("198.18.0.1")) {
 		t.Fatal("expected 198.18.0.1 (TUN fake-IP) to be rejected")
 	}
@@ -34,6 +35,7 @@ func TestLANFilterExcludesFakeIPAndSelfAddresses(t *testing.T) {
 }
 
 func TestLAN403CollisionFallsBackToRelayDelivery(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	defer hub.Close()
 	hubSrv := httptest.NewServer(hub.Handler())
@@ -89,6 +91,7 @@ func TestLAN403CollisionFallsBackToRelayDelivery(t *testing.T) {
 }
 
 func TestSendMessageRetriesTransientLocalDisconnect(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	defer hub.Close()
 	hubSrv := httptest.NewServer(hub.Handler())

@@ -32,6 +32,7 @@ func TestCommonsEndpointsAndLiveWatcher(t *testing.T) {
 	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
 
 	srv := New(st, eng, reg)
+	srv.commonsState.debounce = 30 * time.Millisecond
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -174,6 +175,7 @@ func TestCommonsReadDoesNotTriggerWatcherLoop(t *testing.T) {
 	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
 
 	srv := New(st, eng, reg)
+	srv.commonsState.debounce = 30 * time.Millisecond
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -204,7 +206,7 @@ func TestCommonsReadDoesNotTriggerWatcherLoop(t *testing.T) {
 
 drained:
 	// Let any trailing write debounce settle, then drain channel.
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(80 * time.Millisecond)
 	for len(subCh) > 0 {
 		<-subCh
 	}
@@ -226,7 +228,7 @@ drained:
 		if _, err := store.CommonsSchema(context.Background(), dbPath); err != nil {
 			t.Fatalf("CommonsSchema #%d: %v", i, err)
 		}
-		time.Sleep(350 * time.Millisecond)
+		time.Sleep(70 * time.Millisecond)
 	}
 
 	for len(subCh) > 0 {
@@ -269,7 +271,7 @@ func waitCommonsChanged(t *testing.T, subCh <-chan engine.SSEEvent, label string
 }
 
 func drainCommonsEvents(subCh <-chan engine.SSEEvent) {
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(80 * time.Millisecond)
 	for len(subCh) > 0 {
 		<-subCh
 	}
@@ -308,6 +310,7 @@ func TestCommonsWatcherImmediateFirstCreateWithoutPriorOverview(t *testing.T) {
 	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
 
 	srv := New(st, eng, reg)
+	srv.commonsState.debounce = 30 * time.Millisecond
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -354,6 +357,7 @@ func TestCommonsWatcherLifecycleFromEmptyAndDropToZero(t *testing.T) {
 	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
 
 	srv := New(st, eng, reg)
+	srv.commonsState.debounce = 30 * time.Millisecond
 	t.Cleanup(func() { _ = srv.Close() })
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)

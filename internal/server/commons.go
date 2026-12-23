@@ -56,7 +56,11 @@ func (s *Server) ensureCommonsWatcher() {
 	if s.commonsState.watcher != nil {
 		return
 	}
-	w := newCommonsWatcher(dataPath, commonsWatchDebounce, func(ev engine.SSEEvent) {
+	debounce := s.commonsState.debounce
+	if debounce <= 0 {
+		debounce = commonsWatchDebounce
+	}
+	w := newCommonsWatcher(dataPath, debounce, func(ev engine.SSEEvent) {
 		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	})
 	s.commonsState.watcher = w

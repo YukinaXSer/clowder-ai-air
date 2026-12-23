@@ -45,6 +45,7 @@ func TestResolveCLIBinaryDiscoversNvmWindows(t *testing.T) {
 }
 
 func TestPathIncludesSystemDirsWindows(t *testing.T) {
+	t.Parallel()
 	if pathIncludesSystemDirs(`C:\Users\demo\temp-isolated-bin`) {
 		t.Fatalf("isolated test PATH must not match system dirs")
 	}

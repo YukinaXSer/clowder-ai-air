@@ -20,6 +20,7 @@ import (
 )
 
 func TestAgentRemoveCLIByIDNameAliasAndGuards(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "agent_rm.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -147,6 +148,7 @@ func TestWorkRemoveCLIByIDAndSlug(t *testing.T) {
 }
 
 func TestCompanionLoopAndMemoryRemoveCLIRespectsLockedMemory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "companion_rm.db"))
 	if err != nil {
@@ -212,6 +214,7 @@ func TestCompanionLoopAndMemoryRemoveCLIRespectsLockedMemory(t *testing.T) {
 }
 
 func TestFriendRemoveCLIByNameAndDeviceID(t *testing.T) {
+	t.Parallel()
 	list := []friends.FriendView{
 		{DeviceID: "dev-1", Name: "Alice", DeviceName: "AliceMac"},
 		{DeviceID: "dev-2", Name: "Bob"},

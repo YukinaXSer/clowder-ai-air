@@ -58,6 +58,7 @@ func TestResolveCLIBinaryKimiNativePriority(t *testing.T) {
 }
 
 func TestParseVersionToken(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -126,6 +127,7 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 }
 
 func TestParseClaudeInitResponse(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"type":"control_response","response":{"subtype":"success","request_id":"clowder-probe-init","response":{"models":[` +
 		`{"value":"default","resolvedModel":"devin/swe-2-1[1m]","displayName":"Default","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},` +
 		`{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable","description":"Fable 5.2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},` +
@@ -150,6 +152,7 @@ func TestParseClaudeInitResponse(t *testing.T) {
 }
 
 func TestParseCodexModelsPayload(t *testing.T) {
+	t.Parallel()
 	raw := []codexModelPayload{
 		{
 			ID:                     "gpt-6.3-astra",
@@ -176,6 +179,7 @@ func TestParseCodexModelsPayload(t *testing.T) {
 }
 
 func TestParseAntigravityModelsOutput(t *testing.T) {
+	t.Parallel()
 	raw := "\r\x1b[32mFetching available models...\x1b[0m\r\n" +
 		"gemini-4-neon-high\tGemini 4 Neon (High)\r\n" +
 		"claude-opus-5-5-medium   Claude Opus 5.5 (Medium)\r\n" +
@@ -193,6 +197,7 @@ func TestParseAntigravityModelsOutput(t *testing.T) {
 }
 
 func TestParseDevinModelsOutput(t *testing.T) {
+	t.Parallel()
 	raw := `Available models (2 families)
 
 SWE-2.1 (swe-2.1)
@@ -354,6 +359,7 @@ func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 }
 
 func TestRunProbeOutputCancelRaceFree(t *testing.T) {
+	t.Parallel()
 	if goruntime.GOOS == "windows" {
 		t.Skip("requires POSIX sh sleep script")
 	}
@@ -420,6 +426,7 @@ func TestDetectReadyAdaptersExcludesLoggedOut(t *testing.T) {
 }
 
 func TestFilterACPErrorStderrStripsMCPStartupNoise(t *testing.T) {
+	t.Parallel()
 	noisy := strings.Join([]string{
 		"[llm-deepseek-account] model listing from https://api.deepseek.com/models loaded 2 model(s), skipped 0 row(s)",
 		"chrome-devtools-mcp exposes content of the browser instance to the MCP clients allowing them to inspect,",
@@ -448,6 +455,7 @@ func TestFilterACPErrorStderrStripsMCPStartupNoise(t *testing.T) {
 }
 
 func TestACPIsAuthErrorWordBoundary(t *testing.T) {
+	t.Parallel()
 	if acpIsAuthError(errors.New("Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0'")) {
 		t.Fatalf("NODE_TLS_REJECT_UNAUTHORIZED must not be classified as auth error")
 	}
@@ -468,6 +476,7 @@ func TestACPIsAuthErrorWordBoundary(t *testing.T) {
 }
 
 func TestFormatACPTurnErrorReplacesClosedSentinel(t *testing.T) {
+	t.Parallel()
 	stderr := strings.Join([]string{
 		"[ACP] Server started: http://127.0.0.1:59683",
 		"(node:50676) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.",
@@ -595,6 +604,7 @@ func TestOfficialCLIInstallDirs(t *testing.T) {
 }
 
 func TestParseClaudeInitResolvedAlias(t *testing.T) {
+	t.Parallel()
 	res, ok := parseClaudeInitResponse([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"clowder-probe-init","response":{"models":[
  {"value":"default","displayName":"Default (recommended)","resolvedModel":"kitcoding-claude/claude-opus-5-5"},
  {"value":"opus","displayName":"Opus 5.5","resolvedModel":"kitcoding-claude/claude-opus-5-5"},

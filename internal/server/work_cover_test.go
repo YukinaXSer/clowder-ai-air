@@ -47,6 +47,7 @@ func writeTempPPTX(t *testing.T, files map[string]string) string {
 }
 
 func TestExtractPPTXCover_RealStructureAndIgnoresThumbnailAndAppXML(t *testing.T) {
+	t.Parallel()
 	p := writeTempPPTX(t, map[string]string{
 		"docProps/thumbnail.jpeg": "FAKE_WHITE_JPEG",
 		"docProps/app.xml":        `<Properties><Slides>0</Slides></Properties>`,
@@ -105,6 +106,7 @@ func TestExtractPPTXCover_RealStructureAndIgnoresThumbnailAndAppXML(t *testing.T
 }
 
 func TestExtractPPTXCover_PrefersTitlePlaceholder(t *testing.T) {
+	t.Parallel()
 	p := writeTempPPTX(t, map[string]string{
 		"ppt/presentation.xml":            `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="1" r:id="rId1"/></p:sldIdLst></p:presentation>`,
 		"ppt/_rels/presentation.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="/ppt/slides/slide1.xml"/></Relationships>`,
@@ -127,6 +129,7 @@ func TestExtractPPTXCover_PrefersTitlePlaceholder(t *testing.T) {
 }
 
 func TestExtractPPTXCover_RejectsMalformedAndUnsafePackages(t *testing.T) {
+	t.Parallel()
 	// 1. Corrupt zip
 	corrupt := filepath.Join(t.TempDir(), "corrupt.pptx")
 	if err := os.WriteFile(corrupt, []byte("not a zip"), 0o600); err != nil {
@@ -205,6 +208,7 @@ func TestExtractPPTXCover_RejectsMalformedAndUnsafePackages(t *testing.T) {
 }
 
 func TestHandleGetWorkVersionCover_HTTP(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 	st, err := store.Open(dbPath)

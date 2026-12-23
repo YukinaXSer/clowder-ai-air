@@ -48,6 +48,7 @@ func buildTestTarGz(t *testing.T, binBytes []byte) ([]byte, string) {
 }
 
 func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	binName := "clowder"
 	if runtime.GOOS == "windows" {
@@ -176,6 +177,7 @@ func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 }
 
 func TestServiceConfigRoundTripAndLogTail(t *testing.T) {
+	t.Parallel()
 	plist := renderLaunchdPlist("/Users/me/.local/bin/clowder", "127.0.0.1:3030", "/Users/me/.clowder-l/clowder.db", "/Users/me/.clowder-l/server.log", "/opt/homebrew/bin:/usr/bin")
 	var parsedDarwin installedOSService
 	parseServiceConfig("launchd", plist, &parsedDarwin)
@@ -223,6 +225,7 @@ func buildTestZip(t *testing.T, name string, binBytes []byte) ([]byte, string) {
 }
 
 func TestReleaseAssetNameAndZipExtraction(t *testing.T) {
+	t.Parallel()
 	if got := releaseAssetName("v2.1.0", "windows", "amd64"); got != "clowder_v2.1.0_windows_amd64.zip" {
 		t.Fatalf("unexpected windows asset name: %q", got)
 	}

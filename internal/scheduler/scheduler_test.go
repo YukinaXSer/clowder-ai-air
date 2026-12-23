@@ -39,6 +39,7 @@ func setupSchedulerTest(t *testing.T) (*store.Store, *engine.Engine, *Scheduler)
 }
 
 func TestSchedulerMissedRunSkippedAndDueRunFires(t *testing.T) {
+	t.Parallel()
 	st, eng, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -122,6 +123,7 @@ func TestSchedulerMissedRunSkippedAndDueRunFires(t *testing.T) {
 }
 
 func TestPaseoImportAndFreshSession(t *testing.T) {
+	t.Parallel()
 	st, eng, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -190,6 +192,7 @@ func TestPaseoImportAndFreshSession(t *testing.T) {
 }
 
 func TestSchedulerTickReconcilesStaleRunningStatus(t *testing.T) {
+	t.Parallel()
 	st, _, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -231,6 +234,7 @@ func TestSchedulerTickReconcilesStaleRunningStatus(t *testing.T) {
 }
 
 func TestSchedulerObserveTopicUpdateIgnoresStaleIdleSnapshotWhileWorking(t *testing.T) {
+	t.Parallel()
 	st, _, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -289,6 +293,7 @@ func TestSchedulerObserveTopicUpdateIgnoresStaleIdleSnapshotWhileWorking(t *test
 }
 
 func TestSchedulerTickStaysRunningWhileTurnBlockedAndSettlesAfterCompletion(t *testing.T) {
+	t.Parallel()
 	st, _, _ := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -364,6 +369,7 @@ func TestSchedulerTickStaysRunningWhileTurnBlockedAndSettlesAfterCompletion(t *t
 }
 
 func TestSchedulerReconcileRunningListIgnoresStaleUnboundSnapshot(t *testing.T) {
+	t.Parallel()
 	st, _, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -410,6 +416,7 @@ func TestSchedulerReconcileRunningListIgnoresStaleUnboundSnapshot(t *testing.T) 
 }
 
 func TestSchedulerDeletedReuseTopicFailsWithoutCreatingTopic(t *testing.T) {
+	t.Parallel()
 	st, _, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -480,6 +487,7 @@ func TestSchedulerDeletedReuseTopicFailsWithoutCreatingTopic(t *testing.T) {
 }
 
 func TestSchedulerTickHandlesLegacyInvalidTimezoneGracefully(t *testing.T) {
+	t.Parallel()
 	st, _, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -510,6 +518,7 @@ func TestSchedulerTickHandlesLegacyInvalidTimezoneGracefully(t *testing.T) {
 }
 
 func TestSchedulerMissingProjectDirBlocksExecutionAndRecordsError(t *testing.T) {
+	t.Parallel()
 	st, eng, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 

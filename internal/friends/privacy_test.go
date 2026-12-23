@@ -25,6 +25,7 @@ func setupPrivacyTestHost(t *testing.T) (*Manager, []store.Agent) {
 }
 
 func TestFriendPrivacySettings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fm, _ := setupPrivacyTestHost(t)
 	peer := Friend{DeviceID: "peer", Name: "阿澈", Cats: []FriendCat{{ID: "old", Name: "旧猫"}}}
@@ -88,6 +89,7 @@ func TestFriendPrivacySettings(t *testing.T) {
 }
 
 func TestSyncPeerInfoExplicitEmptyCatsClearsCachedResidue(t *testing.T) {
+	t.Parallel()
 	fm, _ := setupPrivacyTestHost(t)
 	peer := Friend{
 		DeviceID: "peer-hs",
@@ -119,6 +121,7 @@ func TestSyncPeerInfoExplicitEmptyCatsClearsCachedResidue(t *testing.T) {
 }
 
 func TestExposedCatsForFriendSingleDefaultWhenGlobalDefaultUncallable(t *testing.T) {
+	t.Parallel()
 	fm, _ := setupPrivacyTestHost(t)
 	ctx := context.Background()
 	// Global default cat hidden is exposed but not callable.
@@ -143,6 +146,7 @@ func TestExposedCatsForFriendSingleDefaultWhenGlobalDefaultUncallable(t *testing
 }
 
 func TestFriendReplyPolicy(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{"": "auto", "auto": "auto", "ask_before_send": "ask_before_send", "future": "ask_before_send", " ": "ask_before_send"} {
 		if got := EffectiveReplyPolicy(Friend{ReplyPolicy: raw}); got != want {
 			t.Errorf("%q: got %q", raw, got)

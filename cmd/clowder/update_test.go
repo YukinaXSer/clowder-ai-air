@@ -21,6 +21,7 @@ import (
 )
 
 func TestResolveCLIUpdateChannel(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 
 	// Missing DB file defaults to stable without creating the file.
@@ -210,6 +211,7 @@ func TestRunRestartCLIUsesCLOWDERAPIURLForHotHandover(t *testing.T) {
 }
 
 func TestProbeUpdatedServerHealthDetectsDeadlockedEndpoint(t *testing.T) {
+	t.Parallel()
 	unblock := make(chan struct{})
 	defer close(unblock)
 

@@ -22,19 +22,15 @@ import (
 // to a newly compiled successor via `clowder reload`, keeps the turn alive without marking
 // it interrupted, and exits cleanly once the turn finishes.
 func TestHotReloadPreservesRunningSession(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	binOld := filepath.Join(tmpDir, "clowder-v1")
 	binNew := filepath.Join(tmpDir, "clowder-v2")
 
-	buildBin := func(outPath, ver string) {
-		t.Helper()
-		cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+ver, "-o", outPath, ".")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build %s failed: %v\n%s", ver, err, string(out))
-		}
-	}
-	buildBin(binOld, "v2.0.0-old")
-	buildBin(binNew, "v2.0.0-new")
+	buildBinsParallel(t, [][2]string{
+		{binOld, "v2.0.0-old"},
+		{binNew, "v2.0.0-new"},
+	})
 
 	dbPath := filepath.Join(tmpDir, "clowder.db")
 	fakeHome := filepath.Join(tmpDir, "home")
@@ -43,7 +39,7 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 
 	// Start old server on an ephemeral loopback port.
 	oldCmd := exec.Command(binOld, "serve", "--addr", "127.0.0.1:0", "--data", dbPath)
-	oldCmd.Env = append(append([]string(nil), isolatedEnv...), "CLOWDER_MOCK_DELAY_MS=1800")
+	oldCmd.Env = append(append([]string(nil), isolatedEnv...), "CLOWDER_MOCK_DELAY_MS=1100")
 	var oldLog bytes.Buffer
 	oldCmd.Stdout = &oldLog
 	oldCmd.Stderr = &oldLog
@@ -201,22 +197,38 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 // TestHotReloadChainedPreservesRunningSession verifies back-to-back hot reloads (v1 -> v2 -> v3)
 // while an agent turn in v1 is still draining: v2 exits cleanly with 0 local turns, v3 spares
 // v1's active slot during startup recovery, and v1 finishes cleanly without interrupting the topic.
+func buildBinsParallel(t *testing.T, specs [][2]string) {
+	t.Helper()
+	errs := make(chan error, len(specs))
+	for _, spec := range specs {
+		go func(outPath, ver string) {
+			cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+ver, "-o", outPath, ".")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				errs <- &exec.Error{Name: ver + ": " + string(out), Err: err}
+				return
+			}
+			errs <- nil
+		}(spec[0], spec[1])
+	}
+	for range specs {
+		if err := <-errs; err != nil {
+			t.Fatalf("build binary failed: %v", err)
+		}
+	}
+}
+
 func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	binV1 := filepath.Join(tmpDir, "clowder-v1")
 	binV2 := filepath.Join(tmpDir, "clowder-v2")
 	binV3 := filepath.Join(tmpDir, "clowder-v3")
 
-	buildBin := func(outPath, ver string) {
-		t.Helper()
-		cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+ver, "-o", outPath, ".")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build %s failed: %v\n%s", ver, err, string(out))
-		}
-	}
-	buildBin(binV1, "v1.0.0")
-	buildBin(binV2, "v2.0.0")
-	buildBin(binV3, "v3.0.0")
+	buildBinsParallel(t, [][2]string{
+		{binV1, "v1.0.0"},
+		{binV2, "v2.0.0"},
+		{binV3, "v3.0.0"},
+	})
 
 	dbPath := filepath.Join(tmpDir, "clowder.db")
 	fakeHome := filepath.Join(tmpDir, "home")
@@ -224,7 +236,7 @@ func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
 	isolatedEnv := append(os.Environ(), "HOME="+fakeHome, "CLOWDER_HOST_HOME=")
 
 	v1Cmd := exec.Command(binV1, "serve", "--addr", "127.0.0.1:0", "--data", dbPath)
-	v1Cmd.Env = append(append([]string(nil), isolatedEnv...), "CLOWDER_MOCK_DELAY_MS=4000")
+	v1Cmd.Env = append(append([]string(nil), isolatedEnv...), "CLOWDER_MOCK_DELAY_MS=2200")
 	var v1Log bytes.Buffer
 	v1Cmd.Stdout = &v1Log
 	v1Cmd.Stderr = &v1Log

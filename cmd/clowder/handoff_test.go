@@ -18,6 +18,7 @@ import (
 )
 
 func TestHandoffCLIRoundTripLoop(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "handoff-cli.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -94,6 +95,7 @@ func TestHandoffCLIRoundTripLoop(t *testing.T) {
 }
 
 func TestHandoffCLIEffortAndSingleReturn(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "handoff-effort-then.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -180,6 +182,7 @@ func TestHandoffCLIEffortAndSingleReturn(t *testing.T) {
 }
 
 func TestHandoffCLIDoubleDashPreservesDashGoal(t *testing.T) {
+	t.Parallel()
 	var gotGoals []string
 	var gotTargets [][]string
 	var gotEfforts []string

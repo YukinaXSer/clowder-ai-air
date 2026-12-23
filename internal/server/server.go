@@ -99,6 +99,7 @@ type serverSuggestState struct {
 type serverCommonsState struct {
 	mu           sync.Mutex
 	pathOverride string
+	debounce     time.Duration
 	watcher      *commonsWatcher
 }
 

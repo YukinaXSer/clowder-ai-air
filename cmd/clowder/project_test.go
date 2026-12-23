@@ -17,6 +17,7 @@ import (
 )
 
 func TestProjectCLIAddListAndRemoveByIDPathName(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "cli_project.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -83,6 +84,7 @@ func TestProjectCLIAddListAndRemoveByIDPathName(t *testing.T) {
 }
 
 func TestProjectCLIRemoveRejectsAmbiguousOrInvalidWithoutPartialDelete(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "cli_project_ambig.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

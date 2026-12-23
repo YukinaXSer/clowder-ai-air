@@ -12,6 +12,7 @@ import (
 )
 
 func TestLibraryCLIWorkflow(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
 	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)

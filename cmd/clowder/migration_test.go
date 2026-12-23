@@ -200,6 +200,7 @@ func TestAgentCreateUpdateHelpAndBoundaries(t *testing.T) {
 }
 
 func TestHandParsedSubcommandsHelp(t *testing.T) {
+	t.Parallel()
 	t.Run("migrate subcommands", func(t *testing.T) {
 		cases := [][]string{
 			{"-h"},

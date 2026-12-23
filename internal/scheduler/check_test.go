@@ -84,6 +84,7 @@ func itoa(n int) string {
 }
 
 func TestRunCheckExitCodeContract(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	wd := t.TempDir()
 
@@ -152,6 +153,7 @@ func TestRunCheckExitCodeContract(t *testing.T) {
 }
 
 func TestSchedulerConditionalTriggerAndOutputInjection(t *testing.T) {
+	t.Parallel()
 	st, eng, sched := setupSchedulerTest(t)
 	ctx := context.Background()
 
@@ -428,6 +430,7 @@ func TestRunCheckMissingProjectDirDoesNotFallbackToHome(t *testing.T) {
 }
 
 func TestRunCheckCancelDistinguishedFromTimeoutAndError(t *testing.T) {
+	t.Parallel()
 	wd := t.TempDir()
 	marker := filepath.Join(wd, "started")
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -461,6 +464,7 @@ func TestRunCheckCancelDistinguishedFromTimeoutAndError(t *testing.T) {
 }
 
 func TestSchedulerCancelDuringCheckBlocksWakeForTickAndManual(t *testing.T) {
+	t.Parallel()
 	t.Run("tick delete mid-check cancels process and creates no topic", func(t *testing.T) {
 		st, eng, sched := setupSchedulerTest(t)
 		ctx := context.Background()

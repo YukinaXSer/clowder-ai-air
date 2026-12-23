@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestParseDueAtStructuredAndRejectsInvalid(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 
 	// RFC3339 timestamp.
@@ -154,6 +155,7 @@ func TestCompanionLocaleSwitchPreservesHistoryAndLocalizesPresetsNonDestructivel
 }
 
 func TestNormalizeLegacyDailyTopicTitle(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in      string
 		want    string

@@ -15,6 +15,7 @@ import (
 )
 
 func TestEmitCLILocalAndDedup(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)

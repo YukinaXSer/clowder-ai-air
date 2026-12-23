@@ -98,6 +98,7 @@ func TestDSHDesktopDiscoveryPriorityAndVersion(t *testing.T) {
 }
 
 func TestResolveWindowsDSHDesktopRootDirectElectronLaunch(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "DeepSeek Harness")
 	dshCmd := filepath.Join(root, "resources", "runtime", "cli", "bin", "dsh.cmd")
 	runtimeJSON := filepath.Join(root, "resources", "runtime", "primary-runtime", "runtime.json")
@@ -148,6 +149,7 @@ func TestResolveWindowsDSHDesktopRootDirectElectronLaunch(t *testing.T) {
 }
 
 func TestParseACPGroupedModelOptionsDSH(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`{
 		"sessionId": "s1",
 		"configOptions": [{
@@ -220,6 +222,7 @@ func dshSnapshot(in, out, read, write int) string {
 
 // TestDeepSeekSnapshotACPHelper acts as a deterministic mock DSH ACP server.
 func TestDeepSeekSnapshotACPHelper(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("GO_WANT_DSH_SNAPSHOT_HELPER") == "" {
 		return
 	}
@@ -328,6 +331,7 @@ func snapshotUsageEvent(t *testing.T, events []Event) *Event {
 }
 
 func TestDeepSeekSnapshotUsage(t *testing.T) {
+	t.Parallel()
 	const tuple = `["deepseek-official","deepseek-v4-flash"]`
 	tests := []struct {
 		name, scenario string
@@ -365,6 +369,7 @@ func TestDeepSeekSnapshotUsage(t *testing.T) {
 }
 
 func TestDSHMissingModelMetadataStopsPrompt(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, "unexpected.json")
 	runner := DeepSeekRunner{Binary: os.Args[0], Args: []string{"-test.run=TestDeepSeekSnapshotACPHelper"}}

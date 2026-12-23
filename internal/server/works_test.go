@@ -74,6 +74,7 @@ func assertWorksHTMLCSP(t *testing.T, csp string) {
 }
 
 func TestWorksPublishVersionRawAndDelete(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 
@@ -363,6 +364,7 @@ func TestDocExcerpt(t *testing.T) {
 }
 
 func TestWorksLegacyExcerpt(t *testing.T) {
+	t.Parallel()
 	db := filepath.Join(t.TempDir(), "clowder.db")
 	st, err := store.Open(db)
 	if err != nil {
@@ -903,6 +905,7 @@ func TestWorksVersionRawCanceledRequestReturns499Without5xxLog(t *testing.T) {
 }
 
 func TestDeleteWorkDoesNotFollowSymlinkToAnotherWorkSnapshot(t *testing.T) {
+	t.Parallel()
 	srv, _, eng, _, _ := newAttachmentTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

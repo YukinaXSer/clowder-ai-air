@@ -30,6 +30,7 @@ func decodeErrField(t *testing.T, resp *http.Response) string {
 }
 
 func TestPatchTopicStatusValidation(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "patch-status-validation.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +115,7 @@ func TestPatchTopicStatusValidation(t *testing.T) {
 }
 
 func TestPatchTopicStatusIdleRejectedWhileWorking(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "patch-status-active.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +179,7 @@ func TestPatchTopicStatusIdleRejectedWhileWorking(t *testing.T) {
 }
 
 func TestTopicAgentEffortsValidation(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "topic-efforts-validation.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -369,6 +372,7 @@ func TestTopicAgentEffortsValidation(t *testing.T) {
 }
 
 func TestTopicAgentAndSourceReferenceValidation(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "topic-refs-validation.db"))
 	if err != nil {
 		t.Fatal(err)

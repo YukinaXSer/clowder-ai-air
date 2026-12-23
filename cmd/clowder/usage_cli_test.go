@@ -13,6 +13,7 @@ import (
 )
 
 func TestUsageCLIQuotasAndSummary(t *testing.T) {
+	t.Parallel()
 	resetAt := time.Now().Add(3*time.Hour + 25*time.Minute).UTC()
 	var seenPath, seenQuery string
 

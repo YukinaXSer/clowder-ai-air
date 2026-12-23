@@ -15,6 +15,7 @@ import (
 )
 
 func TestTerminalRESTAndWebSocketRoundTrip(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTestSecurityServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

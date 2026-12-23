@@ -361,6 +361,7 @@ func TestUpdateChannelEndpointsAndSwitching(t *testing.T) {
 }
 
 func TestUpdateChangelogEndpoint(t *testing.T) {
+	t.Parallel()
 	s := newUpdateTestServer(t)
 	s.SetVersion("v2.0.26")
 
@@ -402,6 +403,7 @@ func TestUpdateChangelogEndpoint(t *testing.T) {
 }
 
 func TestServerSelfUpdateDownloadAuthRequiredTransitionsToAuthState(t *testing.T) {
+	t.Parallel()
 	s := newUpdateTestServer(t)
 	pluginsDir := filepath.Join(t.TempDir(), "plugins")
 	pluginDir := filepath.Join(pluginsDir, "custom-upd")

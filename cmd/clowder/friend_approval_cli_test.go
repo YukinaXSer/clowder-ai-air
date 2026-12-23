@@ -11,6 +11,7 @@ import (
 )
 
 func TestFriendSendCLIPendingApproval202Succeeds(t *testing.T) {
+	t.Parallel()
 	const raw = `{"status":"pending_approval","approvalId":"apr_test","delivered":false}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/friends/send" {

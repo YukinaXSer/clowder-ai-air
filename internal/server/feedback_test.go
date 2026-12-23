@@ -673,6 +673,7 @@ func TestFeedbackHistoryWriteFailureStillReturnsIssueLink(t *testing.T) {
 }
 
 func TestHelperFeedbackHook(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("CLOWDER_FEEDBACK_HOOK_HELPER") != "1" {
 		return
 	}
@@ -783,6 +784,7 @@ func TestFeedbackHostPluginOverridesStatusSubmitAndPrompt(t *testing.T) {
 }
 
 func TestFeedbackHostPluginBrowserAuthFlow(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Fatalf("node is required for plugin hook test: %v", err)
 	}

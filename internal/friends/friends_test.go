@@ -64,6 +64,7 @@ func waitConnected(t *testing.T, rm *relay.Manager) {
 }
 
 func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -274,6 +275,7 @@ func itoa(n int) string {
 }
 
 func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -452,6 +454,7 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 }
 
 func TestStartLANServerUsesLoopbackUnderGoTest(t *testing.T) {
+	t.Parallel()
 	if got := lanListenHostFor(false); got != "0.0.0.0" {
 		t.Fatalf("lanListenHostFor(false) = %q, want 0.0.0.0", got)
 	}
@@ -472,6 +475,7 @@ func TestStartLANServerUsesLoopbackUnderGoTest(t *testing.T) {
 }
 
 func TestFriendsLANPortConflictGuards(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// Helper to reserve an ephemeral loopback port held by another listener.
@@ -601,6 +605,7 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 }
 
 func TestSanitizeFriendCatAvatarAndExposedCats(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		in   string
@@ -697,6 +702,7 @@ func TestSanitizeFriendCatAvatarAndExposedCats(t *testing.T) {
 }
 
 func TestSendMessageTransientRelayRetryAndContextCancel(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()

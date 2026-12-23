@@ -38,6 +38,7 @@ func windowsShortPathForServerTest(p string) (string, bool) {
 }
 
 func TestHTTPProjectPathWindowsAliases(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "http-win-aliases.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

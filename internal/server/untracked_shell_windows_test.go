@@ -13,6 +13,7 @@ import (
 )
 
 func TestRemoveLinkShellDirWindowsPreservesTarget(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	targetDir := filepath.Join(root, "real-node-modules")
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
@@ -54,6 +55,7 @@ func TestRemoveLinkShellDirWindowsPreservesTarget(t *testing.T) {
 }
 
 func TestRemoveLinkShellDirWindowsRejectsExtraFiles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	targetDir := filepath.Join(root, "real-nm")
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {

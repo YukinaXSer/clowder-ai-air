@@ -27,6 +27,7 @@ func skipIfWindowsSymlinkPrivilegeErr(t *testing.T, err error) {
 }
 
 func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 	repoDir := filepath.Join(tmp, "repo")
@@ -342,6 +343,7 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 }
 
 func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
 	repoDir := filepath.Join(tmp, "repo")

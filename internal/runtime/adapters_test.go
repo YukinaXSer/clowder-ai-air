@@ -15,6 +15,7 @@ import (
 )
 
 func TestBuiltinSpecsSingleSourceOfTruth(t *testing.T) {
+	t.Parallel()
 	reg := NewDefaultRegistry()
 	specs := BuiltinSpecs()
 	seen := map[string]bool{}
@@ -140,6 +141,7 @@ func TestACPParserWarningLineBuffer(t *testing.T) {
 }
 
 func TestHelperACPWarningErrorProcess(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("CLOWDER_TEST_ACP_WARN_HELPER") != "1" {
 		return
 	}
@@ -203,6 +205,7 @@ func TestAntigravityACPWarningErrorEndToEnd(t *testing.T) {
 }
 
 func TestAntigravityACPRunnerAndHelpers(t *testing.T) {
+	t.Parallel()
 	if got := extractACPExecutorError("partial\n⚠ agent executor error: rate limited\n"); got != "agent executor error: rate limited" {
 		t.Fatalf("expected trailing executor error extracted, got %q", got)
 	}
@@ -310,6 +313,7 @@ done
 }
 
 func TestPiRunnerRPCAndProbe(t *testing.T) {
+	t.Parallel()
 	// Unit-test probe parser (including unknown/unknown filtering).
 	res, ok := parsePiProbeResponses(
 		json.RawMessage(`{"thinkingLevel":"high","model":{"provider":"magpie","id":"codex/gpt-6.1-sol","name":"GPT-6.1 Sol"}}`),
@@ -398,6 +402,7 @@ done
 }
 
 func TestKimiConfigProbe(t *testing.T) {
+	t.Parallel()
 	toml := `
 default_model = "kimi-k2-thinking"
 [models.kimi-k2-thinking]
@@ -440,6 +445,7 @@ func TestOpenCodeConfigAndSkipVersionProbe(t *testing.T) {
 }
 
 func TestACPAndDeepSeekDSHRunner(t *testing.T) {
+	t.Parallel()
 	// Verify npx cache discovery for @deepseek-ai/dsh (cross-platform, runs on Windows too).
 	cacheRoot := t.TempDir()
 	pkgDir := filepath.Join(cacheRoot, "_npx", "hash1", "node_modules", "@deepseek-ai", "dsh")
@@ -549,6 +555,7 @@ done
 }
 
 func TestLiveLocalHarnessesAndRunners(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("CLOWDER_LIVE_SMOKE") != "1" {
 		t.Skip("set CLOWDER_LIVE_SMOKE=1 to run against locally installed CLIs")
 	}
@@ -666,6 +673,7 @@ func TestLiveLocalHarnessesAndRunners(t *testing.T) {
 }
 
 func TestFormatJSONRPCErrorPreservesDataDetail(t *testing.T) {
+	t.Parallel()
 	got := formatJSONRPCError(-32603, "Internal error", json.RawMessage(`"NOT_FOUND (code 404): Requested entity was not found."`))
 	if !strings.Contains(got, "Internal error") || !strings.Contains(got, "Requested entity was not found") {
 		t.Fatalf("expected data detail preserved, got %q", got)
@@ -683,6 +691,7 @@ func TestFormatJSONRPCErrorPreservesDataDetail(t *testing.T) {
 }
 
 func TestGeminiParserResultAndTopLevelErrors(t *testing.T) {
+	t.Parallel()
 	var got []Event
 	emit := func(ev Event) { got = append(got, ev) }
 
@@ -698,6 +707,7 @@ func TestGeminiParserResultAndTopLevelErrors(t *testing.T) {
 }
 
 func TestGrokRunnerAndProbe(t *testing.T) {
+	t.Parallel()
 	// 1. Verify ACP CLI argument construction and subcommand ordering (`stdio` last).
 	args := buildGrokACPArgs(RunRequest{
 		Cwd:             "/tmp/repo",

@@ -85,6 +85,7 @@ func runACPLoginHelper() {
 }
 
 func TestParseLoginOutput(t *testing.T) {
+	t.Parallel()
 	// 1. Grok OAuth output with callback paste prompt.
 	oauthRaw := "\nSigning in with Grok...\n\nOpen this URL to sign in:\n  https://auth.x.ai/oauth2/authorize?response_type=code&client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A57671%2Fcallback\n\nPaste the URL here if it doesn't connect:\n"
 	u, code, accepts := parseLoginOutput(oauthRaw)
@@ -127,6 +128,7 @@ func TestParseLoginOutput(t *testing.T) {
 }
 
 func TestLoginManagerLifecycle(t *testing.T) {
+	t.Parallel()
 	if goruntime.GOOS == "windows" {
 		t.Skip("requires POSIX sh fake login CLI")
 	}
@@ -250,6 +252,7 @@ func TestCheckGrokAuth(t *testing.T) {
 }
 
 func TestAllAdaptersHaveAuthCheckAndModelProbe(t *testing.T) {
+	t.Parallel()
 	specs := BuiltinSpecs()
 	if len(specs) < 10 {
 		t.Fatalf("expected >=10 builtin specs, got %d", len(specs))
@@ -265,6 +268,7 @@ func TestAllAdaptersHaveAuthCheckAndModelProbe(t *testing.T) {
 }
 
 func TestParseAntigravityAndDevinAuthOutputs(t *testing.T) {
+	t.Parallel()
 	st := parseAntigravityAuthOutput("Signed in as alice@example.com (Google OAuth).\n", true)
 	if st.State != AuthStateLoggedIn || st.Account != "alice@example.com" {
 		t.Fatalf("unexpected agy logged-in status: %+v", st)
@@ -605,6 +609,7 @@ func TestLoginManagerACPLifecycle(t *testing.T) {
 }
 
 func TestIngestACPChunkIgnoresNoiseAndExtractsShimURL(t *testing.T) {
+	t.Parallel()
 	f := &loginFlow{
 		snap: LoginFlowSnapshot{Status: "starting"},
 	}

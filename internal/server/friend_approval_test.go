@@ -17,6 +17,7 @@ import (
 )
 
 func TestFriendSendApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hs := httptest.NewServer(hub.Handler())

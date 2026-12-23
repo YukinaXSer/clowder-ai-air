@@ -15,6 +15,7 @@ import (
 )
 
 func TestPluginUpdateJSON(t *testing.T) {
+	t.Parallel()
 	db := filepath.Join(t.TempDir(), "test.db")
 	pm := plugins.NewManager(plugins.DefaultPluginsDir(db), nil)
 	src := t.TempDir()

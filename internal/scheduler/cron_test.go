@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseCronAndNext(t *testing.T) {
+	t.Parallel()
 	sh, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +93,7 @@ func TestParseCronAndNext(t *testing.T) {
 }
 
 func TestValidateTimezoneAndComputeNextRun(t *testing.T) {
+	t.Parallel()
 	// Empty defaults to Asia/Shanghai
 	tz, loc, err := ValidateTimezone("")
 	if err != nil || tz != DefaultTimezone || loc == nil {
@@ -146,6 +148,7 @@ func TestValidateTimezoneAndComputeNextRun(t *testing.T) {
 }
 
 func TestNextAcrossClockChanges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ zone, expr, after, want string }{
 		{"America/New_York", "0 3 * * *", "2027-11-07 04:59", "2027-11-07 08:00"},
 		{"America/New_York", "30 1 * * *", "2027-11-07 05:30", "2027-11-07 06:30"},

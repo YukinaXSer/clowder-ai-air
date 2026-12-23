@@ -121,6 +121,7 @@ func TestStorageEndpoints(t *testing.T) {
 }
 
 func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	repo := t.TempDir()
 	mustRunGit(t, repo, "init", "-b", "main")
@@ -197,6 +198,7 @@ func TestStorageRechecksGitBeforeRemoval(t *testing.T) {
 }
 
 func TestStorageConflictCodes(t *testing.T) {
+	t.Parallel()
 	for code, err := range map[string]error{"cleaning_busy": storage.ErrBusy, "scanning_busy": storage.ErrScanning, "stale_target": storage.ErrUnsafe} {
 		w := httptest.NewRecorder()
 		storageConflict(w, err)

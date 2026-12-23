@@ -13,6 +13,7 @@ import (
 )
 
 func TestDSHBridgePaths(t *testing.T) {
+	t.Parallel()
 	if !AdapterSupportsSteer("deepseek") {
 		t.Fatal("missing steer capability")
 	}
@@ -58,6 +59,7 @@ func TestDSHBridgePaths(t *testing.T) {
 }
 
 func TestDSHBridgeHelper(t *testing.T) {
+	t.Parallel()
 	mode := os.Getenv("GO_TEST_DSH_BRIDGE")
 	if mode == "" {
 		return

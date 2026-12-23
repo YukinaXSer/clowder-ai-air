@@ -20,6 +20,7 @@ import (
 )
 
 func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
 	if err != nil {
@@ -472,6 +473,7 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 }
 
 func TestDeleteAgentApprovalGuardsAndScheduleAgentValidation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "guards.db"))
 	if err != nil {
@@ -794,6 +796,7 @@ func TestDeleteAgentApprovalGuardsAndScheduleAgentValidation(t *testing.T) {
 }
 
 func TestDeleteRunningAgentCancelsTurnAndAvoidsGhostSessionWriteback(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "running.db"))
 	if err != nil {

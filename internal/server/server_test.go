@@ -22,6 +22,7 @@ import (
 )
 
 func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "http.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -111,6 +112,7 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 }
 
 func TestHTTPPeerDMEndpoint(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "dm.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -153,6 +155,7 @@ func TestHTTPPeerDMEndpoint(t *testing.T) {
 }
 
 func TestHTTPPingReadDismissAndGlobalEvents(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "ping.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -258,6 +261,7 @@ func TestHTTPPingReadDismissAndGlobalEvents(t *testing.T) {
 }
 
 func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "fs.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -349,6 +353,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 }
 
 func TestSearchEndpoint(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -397,6 +402,7 @@ func TestSearchEndpoint(t *testing.T) {
 }
 
 func TestUpdateAgentReasoningEffort(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "effort.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -455,6 +461,7 @@ func TestUpdateAgentReasoningEffort(t *testing.T) {
 }
 
 func TestTopicAgentEffortsAPI(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "topic-efforts-api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -529,6 +536,7 @@ func TestTopicAgentEffortsAPI(t *testing.T) {
 }
 
 func TestTopicArchiveLifecycle(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "archive.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -798,6 +806,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 }
 
 func TestTopicTitleSourceAPI(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "title-source.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -851,6 +860,7 @@ func TestTopicTitleSourceAPI(t *testing.T) {
 }
 
 func TestPatchTopicTitleValidation(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "patch-title-validation.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -953,6 +963,7 @@ func TestPatchTopicTitleValidation(t *testing.T) {
 }
 
 func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "hydrate-http.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1101,6 +1112,7 @@ func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
 }
 
 func TestReorderAgentsAPI(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "reorder-api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1185,6 +1197,7 @@ func TestReorderAgentsAPI(t *testing.T) {
 }
 
 func TestReorderTopicsAPIAndSSE(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
@@ -1333,6 +1346,7 @@ func TestReorderTopicsAPIAndSSE(t *testing.T) {
 }
 
 func TestCreateTopicPinned(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1408,6 +1422,7 @@ func TestCreateTopicPinned(t *testing.T) {
 }
 
 func TestCreateTopicIgnoresStaleProjectID(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -1514,6 +1529,7 @@ func (r *blockingMockRunner) Run(ctx context.Context, _ runtime.RunRequest) (run
 }
 
 func TestListTopicsIncludesActiveAgentIDs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(":memory:")
 	if err != nil {

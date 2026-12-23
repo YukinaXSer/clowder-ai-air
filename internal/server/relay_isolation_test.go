@@ -299,6 +299,7 @@ func dialPairedTestTunnel(t *testing.T, handler http.Handler) func(method, targe
 }
 
 func TestRemoteTunnelIsolationEndToEnd(t *testing.T) {
+	t.Parallel()
 	srv, tp, repoDir, otherProjDir, outsideDir, outsideFile, visualFile, attachFile, workID := setupRelayIsolationServer(t)
 
 	var openCalled, revealCalled int
@@ -612,6 +613,7 @@ func TestLocalRequestsBlockUNCAndDirectHandlersRejectTunnel(t *testing.T) {
 }
 
 func TestRemoteTunnelRejectsProjectPathsRegistration(t *testing.T) {
+	t.Parallel()
 	srv, tp, _, _, outsideDir, outsideFile, _, _, _ := setupRelayIsolationServer(t)
 
 	// Seed a tool image attachment so ?resolve=1 over tunnel can be verified too.

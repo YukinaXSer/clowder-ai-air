@@ -16,6 +16,7 @@ import (
 )
 
 func TestAskAndScheduleProposeCLI(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "cli-approvals.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -112,6 +113,7 @@ func TestAskAndScheduleProposeCLI(t *testing.T) {
 }
 
 func TestAskCLIWorkAttachmentOrderAndPinning(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "cli-ask-works.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -291,6 +293,7 @@ func TestAskCLIWorkAttachmentOrderAndPinning(t *testing.T) {
 }
 
 func TestScheduleCheckCLIProposeTestAndRun(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "cli-sched-check.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -415,6 +418,7 @@ func TestScheduleCheckCLIProposeTestAndRun(t *testing.T) {
 }
 
 func TestAskCLIDoubleDashPreservesDashTitle(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "cli-ask-dd.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -467,6 +471,7 @@ func TestAskCLIDoubleDashPreservesDashTitle(t *testing.T) {
 }
 
 func TestApproveCLIRejectsUnknownActionAndSurfacesExecFailure(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "cli-approve-unregistered.db")
 	st, err := store.Open(dbPath)
 	if err != nil {

@@ -386,6 +386,7 @@ func TestBrowserUninstallFolderBehavior(t *testing.T) {
 }
 
 func TestDesktopBrowserCredential(t *testing.T) {
+	t.Parallel()
 	s := &Server{browserState: serverBrowserState{relay: browser.NewRelay()}}
 	defer s.browserState.relay.Close()
 	db := filepath.Join(t.TempDir(), "local.db")

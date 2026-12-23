@@ -15,6 +15,7 @@ import (
 )
 
 func TestPermanentFriendIDAndCardParsing(t *testing.T) {
+	t.Parallel()
 	id, err := relay.GenerateIdentityKey()
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +90,7 @@ func TestPermanentFriendIDAndCardParsing(t *testing.T) {
 }
 
 func TestPermanentIDApprovalRejectMutualDisableOfflineSyncAndAntiSpoof(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -225,6 +227,7 @@ func TestPermanentIDApprovalRejectMutualDisableOfflineSyncAndAntiSpoof(t *testin
 }
 
 func TestOfflineAcceptAutoSyncOnReconnect(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -307,6 +310,7 @@ func TestOfflineAcceptAutoSyncOnReconnect(t *testing.T) {
 }
 
 func TestLookupIDFirstAndAmbiguityRejection(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -472,6 +476,7 @@ func TestLookupIDFirstAndAmbiguityRejection(t *testing.T) {
 }
 
 func TestCancelRequestSyncAndAcceptRejectsCancelledNoOneWayFriend(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -594,6 +599,7 @@ func TestCancelRequestSyncAndAcceptRejectsCancelledNoOneWayFriend(t *testing.T) 
 }
 
 func TestReAddExistingFriendPreservesLocalAliasAndRefreshesMetadata(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
