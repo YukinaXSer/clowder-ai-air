@@ -198,6 +198,7 @@ export interface LibraryBuiltinInstrTemplate {
 export interface LibraryMCPServer {
   allAgents?: boolean;
   name: string;
+  pluginId?: string;
   transport: "stdio" | "http" | "sse" | string;
   command?: string;
   args?: string[];
@@ -467,6 +468,8 @@ export const libraryApi = {
       `/api/v1/library/instructions/presets/${encodeURIComponent(id)}/restore`,
       { method: "POST" },
     ),
+  getLibraryMCP: (name: string) =>
+    req<LibraryMCPServer>(`/api/v1/library/mcp/${encodeURIComponent(name)}`),
   upsertLibraryMCP: (srv: LibraryMCPServer) =>
     req<LibraryMutationResponse>("/api/v1/library/mcp", {
       method: "POST",
