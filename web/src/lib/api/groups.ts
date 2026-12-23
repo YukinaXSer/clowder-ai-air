@@ -17,6 +17,7 @@ export interface CatGroupMember {
   deviceId: string;
   signPub?: string;
   displayName: string;
+  avatar?: string;
   cats: CatGroupCat[];
   online: boolean;
   joinedAt: string;

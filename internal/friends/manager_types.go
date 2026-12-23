@@ -62,6 +62,7 @@ type FriendView struct {
 	ShareNote      string       `json:"shareNote,omitempty"`
 	ExposedCatIDs  []string     `json:"exposedCatIds"`
 	Name           string       `json:"name"`
+	Avatar         string       `json:"avatar,omitempty"`
 	DeviceName     string       `json:"deviceName,omitempty"`
 	RelayURL       string       `json:"relayUrl,omitempty"`
 	LANAddrs       []string     `json:"lanAddrs"`
@@ -81,6 +82,7 @@ type FriendRequestView struct {
 	FriendID    string      `json:"friendId"`
 	Fingerprint string      `json:"fingerprint"`
 	Name        string      `json:"name"`
+	Avatar      string      `json:"avatar,omitempty"`
 	DeviceName  string      `json:"deviceName,omitempty"`
 	Alias       string      `json:"alias,omitempty"`
 	Note        string      `json:"note,omitempty"`
@@ -175,6 +177,7 @@ type IncomingHandler func(ctx context.Context, msg IncomingMessage) (IncomingRes
 type friendRequestPayload struct {
 	ReqID      string      `json:"reqId"`
 	Name       string      `json:"name"`
+	Avatar     string      `json:"avatar,omitempty"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	Note       string      `json:"note,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
@@ -186,6 +189,7 @@ type friendRequestRespPayload struct {
 	ReqID      string      `json:"reqId"`
 	Status     string      `json:"status"` // "pending" | "accepted"
 	Name       string      `json:"name"`
+	Avatar     string      `json:"avatar,omitempty"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
@@ -195,6 +199,7 @@ type friendRequestRespPayload struct {
 type friendAcceptPayload struct {
 	ReqID      string      `json:"reqId"`
 	Name       string      `json:"name"`
+	Avatar     string      `json:"avatar,omitempty"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
@@ -213,6 +218,7 @@ type friendRejectPayload struct {
 type pingPayload struct {
 	ReqID      string      `json:"reqId"`
 	Name       string      `json:"name"`
+	Avatar     string      `json:"avatar,omitempty"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
 	Cats       []FriendCat `json:"cats"`
@@ -227,6 +233,7 @@ type messagePayload struct {
 	ToCatName      string      `json:"toCatName,omitempty"`
 	Text           string      `json:"text"`
 	SenderName     string      `json:"senderName,omitempty"`
+	SenderAvatar   string      `json:"senderAvatar,omitempty"`
 	SenderLANAddrs []string    `json:"senderLanAddrs,omitempty"`
 	SenderCats     []FriendCat `json:"senderCats"`
 }
@@ -235,6 +242,7 @@ type messageAckPayload struct {
 	ReqID     string      `json:"reqId"`
 	Accepted  bool        `json:"accepted"`
 	TargetCat string      `json:"targetCat,omitempty"`
+	Avatar    string      `json:"avatar,omitempty"`
 	LANAddrs  []string    `json:"lanAddrs,omitempty"`
 	Cats      []FriendCat `json:"cats"`
 }

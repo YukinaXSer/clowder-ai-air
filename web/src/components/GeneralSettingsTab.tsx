@@ -7,6 +7,7 @@ import { AppearanceSection } from "./general/AppearanceSection";
 import { ChatArchiveSection } from "./general/ChatArchiveSection";
 import { NotificationsSection } from "./general/NotificationsSection";
 import { SystemSection } from "./general/SystemSection";
+import { UserProfileSection } from "./general/UserProfileSection";
 import "./GeneralSettingsTab.css";
 
 interface GeneralSettingsTabProps {
@@ -62,6 +63,8 @@ export function GeneralSettingsTab({
 }: GeneralSettingsTabProps) {
   return (
     <div className="settings-body settings-body-general">
+      <UserProfileSection />
+
       <AppearanceSection
         themePref={themePref}
         uiStyle={uiStyle}

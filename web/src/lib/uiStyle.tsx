@@ -1,8 +1,35 @@
 import { createContext, useContext } from "react";
-import type { CatCafePreset, Locale, UIStyle } from "./api";
+import type { CatCafePreset, Locale, UIStyle, UserProfile } from "./api";
 
 export const AVATAR_GLYPH_SENTINEL = "glyph:";
 export const UI_STYLE_STORAGE_KEY = "clowder-ui-style";
+export const USER_PROFILE_STORAGE_KEY = "clowder-user-profile";
+
+export const DEFAULT_USER_PROFILE: UserProfile = { name: "", avatar: "" };
+
+export function readCachedUserProfile(): UserProfile {
+  if (typeof window === "undefined") return DEFAULT_USER_PROFILE;
+  try {
+    const raw = localStorage.getItem(USER_PROFILE_STORAGE_KEY);
+    if (!raw) return DEFAULT_USER_PROFILE;
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : "",
+      avatar: typeof parsed.avatar === "string" ? parsed.avatar : "",
+    };
+  } catch {
+    return DEFAULT_USER_PROFILE;
+  }
+}
+
+export function writeCachedUserProfile(prof: UserProfile): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(USER_PROFILE_STORAGE_KEY, JSON.stringify(prof));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /** Fallback mirror of backend BuiltinCatCafePresets (synced live from GET /api/v1/ui-style). */
 export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
@@ -146,15 +173,27 @@ export function writeCachedUIStyle(style: UIStyle): void {
 export interface UIStyleContextValue {
   uiStyle: UIStyle;
   presets: CatCafePreset[];
+  userProfile: UserProfile;
+  updateUserProfile: (patch: { name?: string; avatar?: string }) => Promise<UserProfile>;
 }
 
 export const UIStyleContext = createContext<UIStyleContextValue>({
   uiStyle: "catcafe",
   presets: DEFAULT_CAT_CAFE_PRESETS,
+  userProfile: DEFAULT_USER_PROFILE,
+  updateUserProfile: async (patch) => ({
+    name: patch.name ?? "",
+    avatar: patch.avatar ?? "",
+  }),
 });
 
 export function useUIStyle(): UIStyleContextValue {
   return useContext(UIStyleContext);
+}
+
+export function useUserProfile(): Pick<UIStyleContextValue, "userProfile" | "updateUserProfile"> {
+  const { userProfile, updateUserProfile } = useContext(UIStyleContext);
+  return { userProfile, updateUserProfile };
 }
 
 export function findCatCafePreset(

@@ -31,17 +31,15 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 	}
 
 	mgr.SetProviders(
-		func(ctx context.Context) (string, []store.CatGroupCat, error) {
-			displayName := "我的猫咖"
-			if s.remoteState.friends != nil {
-				snap := s.remoteState.friends.Snapshot(ctx)
-				if strings.TrimSpace(snap.Profile.DisplayName) != "" {
-					displayName = strings.TrimSpace(snap.Profile.DisplayName)
-				}
+		func(ctx context.Context) (string, string, []store.CatGroupCat, error) {
+			prof := s.resolveUserProfile(ctx)
+			displayName := prof.Name
+			if strings.TrimSpace(displayName) == "" {
+				displayName = "我的猫咖"
 			}
 			agents, err := s.listResolvedAgents(ctx)
 			if err != nil {
-				return displayName, nil, err
+				return displayName, prof.Avatar, nil, err
 			}
 			cats := make([]store.CatGroupCat, 0, len(agents))
 			for _, a := range agents {
@@ -61,7 +59,7 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 					Model:   a.Model,
 				})
 			}
-			return displayName, cats, nil
+			return displayName, prof.Avatar, cats, nil
 		},
 		func(deviceID string) bool {
 			if s.remoteState.friends == nil {
@@ -652,6 +650,7 @@ func (s *Server) resolveFriendInviteTargets(ctx context.Context, queries []strin
 					DeviceID:    f.DeviceID,
 					SignPub:     f.SignPub,
 					DisplayName: f.Name,
+					Avatar:      f.Avatar,
 					Cats:        cats,
 				})
 				break

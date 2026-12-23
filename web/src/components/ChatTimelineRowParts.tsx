@@ -35,7 +35,9 @@ import {
   writeTextToClipboard,
 } from "../lib/messageCopy";
 import { openWebLink } from "../lib/openRouter";
+import { useUserProfile } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
+import { HumanAvatar } from "../ui/HumanAvatar";
 import { useFileActions } from "../ui/FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import type { OpenWork } from "../ui/MessageWorkCard";
@@ -620,6 +622,7 @@ export interface UserMessageRowProps {
 export function UserMessageRow(props: UserMessageRowProps) {
   const { m, topicId, agents, works, isHighlighted, isCopied } = props;
   const { L } = useI18n();
+  const { userProfile } = useUserProfile();
   const { copiedAttId, handleCopyImageAttachment, handleCopyFileAttachment } =
     useAttachmentCopyFeedback();
   const atts: Attachment[] = m.attachments ?? [];
@@ -650,6 +653,8 @@ export function UserMessageRow(props: UserMessageRowProps) {
     .filter(Boolean)
     .join(" ");
 
+  const selfName = userProfile.name.trim() || (m.senderName ?? "").trim() || L("我", "Me");
+
   return (
     <div
       className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
@@ -673,31 +678,41 @@ export function UserMessageRow(props: UserMessageRowProps) {
               : undefined
           }
         />
-        <div className={bubbleClass}>
-          <UserAttachmentImages
-            imgAtts={imgAtts}
-            copiedAttId={copiedAttId}
-            onOpenLightbox={props.onOpenLightbox}
-            onCopyImage={handleCopyImageAttachment}
-          />
-          <UserAttachmentFiles
-            fileAtts={fileAtts}
-            copiedAttId={copiedAttId}
-            onOpenFile={props.onOpenFile}
-            onCopyFile={handleCopyFileAttachment}
-          />
-          {m.content && (
-            <MarkdownContent
-              content={m.content}
-              topicId={topicId}
-              agents={agents}
-              works={works}
-              compact
-              onOpenFile={props.onOpenFile}
-              onOpenWork={props.onOpenWork}
+        <div className="msg-user-main">
+          <div className={bubbleClass}>
+            <UserAttachmentImages
+              imgAtts={imgAtts}
+              copiedAttId={copiedAttId}
               onOpenLightbox={props.onOpenLightbox}
+              onCopyImage={handleCopyImageAttachment}
             />
-          )}
+            <UserAttachmentFiles
+              fileAtts={fileAtts}
+              copiedAttId={copiedAttId}
+              onOpenFile={props.onOpenFile}
+              onCopyFile={handleCopyFileAttachment}
+            />
+            {m.content && (
+              <MarkdownContent
+                content={m.content}
+                topicId={topicId}
+                agents={agents}
+                works={works}
+                compact
+                onOpenFile={props.onOpenFile}
+                onOpenWork={props.onOpenWork}
+                onOpenLightbox={props.onOpenLightbox}
+              />
+            )}
+          </div>
+          <HumanAvatar
+            name={selfName}
+            avatar={userProfile.avatar}
+            seed="me"
+            size={AVATAR_SIZE.message}
+            className="msg-user-avatar"
+            title={selfName}
+          />
         </div>
       </div>
       {directInfo ? (

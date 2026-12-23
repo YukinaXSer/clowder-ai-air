@@ -504,6 +504,7 @@ function ChatPaneTimelineSlot({
       spawnedByMessage={derived.spawnedByMessage}
       isCompanionTopic={derived.isCompanionTopic}
       isFriendTopic={derived.isFriendTopicView}
+      groupMembers={props.groupCtx?.group.members}
       friendHostCatName={derived.friendHostCat?.displayName || derived.friendHostCat?.name}
       friendTargets={friendTargets}
       orderedMessages={scroll.orderedMessages}

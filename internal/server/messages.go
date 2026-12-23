@@ -367,9 +367,13 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		s.handlePostGroupTopicMessage(w, r, tp, body.SenderName, body.Content, attachments)
 		return
 	}
+	senderName := strings.TrimSpace(body.SenderName)
+	if senderName == "" {
+		senderName = s.resolveUserProfile(r.Context()).Name
+	}
 	res, err := s.engine.PostUserMessage(r.Context(), engine.PostInput{
 		TopicID:     topicID,
-		SenderName:  body.SenderName,
+		SenderName:  senderName,
 		Content:     body.Content,
 		Attachments: attachments,
 		Delivery:    body.Delivery,

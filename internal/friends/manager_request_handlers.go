@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // probeOutgoingRequest checks whether a peer who received our outgoing request has already
@@ -66,6 +67,7 @@ func (m *Manager) probeOutgoingRequest(deviceID string) {
 		DeviceID:   curReq.DeviceID,
 		SignPub:    curReq.SignPub,
 		Name:       displayName,
+		Avatar:     store.SanitizeUserAvatarLenient(rep.Avatar),
 		DeviceName: sanitizeDisplayLabel(rep.DeviceName, 64),
 		RelayURL:   curReq.RelayURL,
 		LANAddrs:   cleanAddrList(append(append([]string(nil), rep.LANAddrs...), curReq.LANAddrs...)),
@@ -125,10 +127,10 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 		if existing.SignPub != relay.B64U(opened.FromSignPub) {
 			return nil, ErrUnauthorizedPeer
 		}
-		_ = m.store.syncPeerInfo(existing.DeviceID, sanitizeDisplayLabel(req.DeviceName, 64), req.LANAddrs, sanitizeFriendCats(req.Cats), false)
+		_ = m.store.syncPeerInfo(existing.DeviceID, sanitizeDisplayLabel(req.DeviceName, 64), req.Avatar, req.LANAddrs, sanitizeFriendCats(req.Cats), false)
 		m.recordLiveState(existing.DeviceID, via, 0, "", via == ViaRelay)
 		m.notifyUpdated()
-		return m.sealFriendRequestResp(id, existing.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, myCats)
+		return m.sealFriendRequestResp(id, existing.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, st.Profile.Avatar, myCats)
 	}
 
 	// Case 2: Mutual request (we previously sent an outgoing request to this peer) -> auto-accept!
@@ -144,6 +146,7 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 			DeviceID:   opened.FromDeviceID,
 			SignPub:    relay.B64U(opened.FromSignPub),
 			Name:       displayName,
+			Avatar:     store.SanitizeUserAvatarLenient(req.Avatar),
 			DeviceName: sanitizeDisplayLabel(req.DeviceName, 64),
 			RelayURL:   relayURL,
 			LANAddrs:   cleanAddrList(append(append([]string(nil), req.LANAddrs...), outReq.LANAddrs...)),
@@ -158,7 +161,7 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
 		m.reconcileRelayDemand()
 		m.notifyUpdated()
-		return m.sealFriendRequestResp(id, friend.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, myCats)
+		return m.sealFriendRequestResp(id, friend.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, st.Profile.Avatar, myCats)
 	}
 
 	// Case 3: New request from stranger -> enforce AcceptRequests switch.
@@ -170,6 +173,7 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 		DeviceID:    opened.FromDeviceID,
 		SignPub:     relay.B64U(opened.FromSignPub),
 		Name:        senderName,
+		Avatar:      store.SanitizeUserAvatarLenient(req.Avatar),
 		DeviceName:  sanitizeDisplayLabel(req.DeviceName, 64),
 		Note:        sanitizeDisplayLabel(req.Note, 120),
 		RelayURL:    relayURL,
@@ -183,11 +187,12 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 	m.reconcileRelayDemand()
 	m.notifyUpdated()
 
-	// When pending, only share display name (do not expose LAN addrs or cats before approval).
+	// When pending, only share display name & avatar (do not expose LAN addrs or cats before approval).
 	respBytes, err := json.Marshal(friendRequestRespPayload{
 		ReqID:  req.ReqID,
 		Status: "pending",
 		Name:   st.Profile.DisplayName,
+		Avatar: st.Profile.Avatar,
 	})
 	if err != nil {
 		return nil, err
@@ -195,11 +200,12 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 	return SealPacket(id, opened.FromDeviceID, opened.FromSignPub, KindReply, respBytes)
 }
 
-func (m *Manager) sealFriendRequestResp(id *relay.IdentityKey, toDeviceID string, toPub []byte, reqID, status, displayName string, cats []FriendCat) ([]byte, error) {
+func (m *Manager) sealFriendRequestResp(id *relay.IdentityKey, toDeviceID string, toPub []byte, reqID, status, displayName, avatar string, cats []FriendCat) ([]byte, error) {
 	respBytes, err := json.Marshal(friendRequestRespPayload{
 		ReqID:      reqID,
 		Status:     status,
 		Name:       displayName,
+		Avatar:     avatar,
 		DeviceName: m.relayMgr.Status().DeviceName,
 		RelayURL:   m.relayMgr.EffectiveRelayURL(),
 		LANAddrs:   m.localLANAddrs(),
@@ -256,6 +262,7 @@ func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string,
 			DeviceID:   outReq.DeviceID,
 			SignPub:    outReq.SignPub,
 			Name:       displayName,
+			Avatar:     store.SanitizeUserAvatarLenient(payload.Avatar),
 			DeviceName: sanitizeDisplayLabel(payload.DeviceName, 64),
 			RelayURL:   relayURL,
 			LANAddrs:   cleanAddrList(append(append([]string(nil), payload.LANAddrs...), outReq.LANAddrs...)),
@@ -271,7 +278,7 @@ func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string,
 		m.reconcileRelayDemand()
 		m.notifyUpdated()
 	} else {
-		_ = m.store.syncPeerInfo(existingFriend.DeviceID, sanitizeDisplayLabel(payload.DeviceName, 64), payload.LANAddrs, sanitizeFriendCats(payload.Cats), false)
+		_ = m.store.syncPeerInfo(existingFriend.DeviceID, sanitizeDisplayLabel(payload.DeviceName, 64), payload.Avatar, payload.LANAddrs, sanitizeFriendCats(payload.Cats), false)
 		m.recordLiveState(existingFriend.DeviceID, via, 0, "", via == ViaRelay)
 		m.notifyUpdated()
 	}

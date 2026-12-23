@@ -303,13 +303,15 @@ type CatGroup struct {
 
 // CatGroupMember represents one member device inside a cat group.
 type CatGroupMember struct {
-	GroupID     string        `json:"groupId"`
-	DeviceID    string        `json:"deviceId"`
-	SignPub     string        `json:"signPub,omitempty"`
-	DisplayName string        `json:"displayName"`
-	Cats        []CatGroupCat `json:"cats"`
-	Online      bool          `json:"online"`
-	JoinedAt    time.Time     `json:"joinedAt"`
+	GroupID       string        `json:"groupId"`
+	DeviceID      string        `json:"deviceId"`
+	SignPub       string        `json:"signPub,omitempty"`
+	DisplayName   string        `json:"displayName"`
+	Avatar        string        `json:"avatar,omitempty"`
+	ReplaceAvatar bool          `json:"-"`
+	Cats          []CatGroupCat `json:"cats"`
+	Online        bool          `json:"online"`
+	JoinedAt      time.Time     `json:"joinedAt"`
 }
 
 type TopicRelationRole string

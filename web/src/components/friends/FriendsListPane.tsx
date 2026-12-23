@@ -1,14 +1,15 @@
 import { Check, Plus, QrCode, X } from "lucide-react";
 import type { Agent, FriendRequestView, FriendsSnapshot, FriendView } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import { useUserProfile } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatar } from "../../ui/HumanAvatar";
 import { friendCatToAgent, ME_SELECTION } from "./friendsUtils";
 
 export interface FriendsListPaneProps {
   snapshot: FriendsSnapshot | null;
   loading: boolean;
   selectedId: string;
-  myInitial: string;
   localExposedAgents: Agent[];
   onlineFriendsCount: number;
   loadingCard: boolean;
@@ -25,17 +26,18 @@ export interface FriendsListPaneProps {
 function FriendsMeCard({
   snapshot,
   selected,
-  myInitial,
   localExposedAgents,
   onSelect,
 }: {
   snapshot: FriendsSnapshot | null;
   selected: boolean;
-  myInitial: string;
   localExposedAgents: Agent[];
   onSelect: () => void;
 }) {
   const { L } = useI18n();
+  const { userProfile } = useUserProfile();
+  const myName = userProfile.name.trim() || snapshot?.profile.displayName || L("本机名片", "My Card");
+  const myAvatar = userProfile.avatar || snapshot?.profile.avatar || "";
   const statusClass = snapshot?.lanListening
     ? "is-lan"
     : snapshot?.relayConnected
@@ -51,13 +53,16 @@ function FriendsMeCard({
       className={`friends-me-card${selected ? " is-selected" : ""}`}
       onClick={onSelect}
     >
-      <span className="friends-host-badge is-sm">
-        {myInitial}
-        <span className={`friends-status-dot ${statusClass}`} />
-      </span>
+      <HumanAvatar
+        name={myName}
+        avatar={myAvatar}
+        seed="me"
+        size={30}
+        badge={<span className={`friends-status-dot ${statusClass}`} />}
+      />
       <span className="friends-me-meta">
         <span className="friends-me-name" style={{ display: "block" }}>
-          {snapshot?.profile.displayName || L("本机名片", "My Card")}
+          {myName}
         </span>
         <span className="friends-me-sub" style={{ display: "block" }}>
           {L(
@@ -92,7 +97,7 @@ function IncomingRequestRow({
   return (
     <div className="friends-req-row">
       <div className="friends-req-top">
-        <span className="friends-host-badge is-sm">{(req.name || "?").slice(0, 1)}</span>
+        <HumanAvatar name={req.name} avatar={req.avatar} seed={req.deviceId || req.name} size={30} fallbackInitial="?" />
         <div className="friends-row-meta">
           <div className="friends-row-name">{req.name}</div>
           <div className="friends-row-sub">
@@ -139,7 +144,7 @@ function OutgoingRequestRow({
   return (
     <div className="friends-req-row is-outgoing">
       <div className="friends-req-top">
-        <span className="friends-host-badge is-sm">{(req.alias || req.name || "?").slice(0, 1)}</span>
+        <HumanAvatar name={req.alias || req.name} avatar={req.avatar} seed={req.deviceId || req.name} size={30} fallbackInitial="?" />
         <div className="friends-row-meta">
           <div className="friends-row-name">{req.alias || req.name}</div>
           <div className="friends-row-sub">{L("等待对方同意", "Waiting for approval")}</div>
@@ -181,10 +186,14 @@ function FriendsContactRow({
       className={`friends-row${selected ? " is-selected" : ""}`}
       onClick={onSelect}
     >
-      <span className="friends-host-badge">
-        {(f.name || "?").slice(0, 1)}
-        <span className={`friends-status-dot is-${f.status}`} />
-      </span>
+      <HumanAvatar
+        name={f.name}
+        avatar={f.avatar}
+        seed={f.deviceId || f.name}
+        size={34}
+        fallbackInitial="?"
+        badge={<span className={`friends-status-dot is-${f.status}`} />}
+      />
       <span className="friends-row-meta">
         <span className="friends-row-name" style={{ display: "block" }}>
           {f.name}
@@ -209,7 +218,6 @@ export function FriendsListPane({
   snapshot,
   loading,
   selectedId,
-  myInitial,
   localExposedAgents,
   onlineFriendsCount,
   loadingCard,
@@ -251,7 +259,6 @@ export function FriendsListPane({
       <FriendsMeCard
         snapshot={snapshot}
         selected={selectedId === ME_SELECTION}
-        myInitial={myInitial}
         localExposedAgents={localExposedAgents}
         onSelect={() => onSelect(ME_SELECTION)}
       />

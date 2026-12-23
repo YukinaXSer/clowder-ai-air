@@ -2,14 +2,15 @@ import { ArrowLeft, Check, Copy, QrCode, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent, api, FriendsSnapshot } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
+import { useUserProfile } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatarPicker } from "../../ui/HumanAvatarPicker";
 import { parseLanPortDraft, resolveLanPortRollback } from "./friendsUtils";
 
 export interface MyProfilePaneProps {
   agents: Agent[];
   snapshot: FriendsSnapshot | null;
   remoteMode: boolean;
-  myInitial: string;
   localExposedAgents: Agent[];
   defaultLocalAgent: Agent | null;
   loadingCard: boolean;
@@ -217,23 +218,34 @@ function MyTransportCardSection({
 
 function MyProfileHero({
   snapshot,
-  myInitial,
+  displayName,
+  avatar,
   loadingCard,
   onOpenCard,
   onCopyText,
-}: Pick<MyProfilePaneProps, "snapshot" | "myInitial" | "loadingCard" | "onOpenCard" | "onCopyText">) {
+  onChangeAvatar,
+}: Pick<MyProfilePaneProps, "snapshot" | "loadingCard" | "onOpenCard" | "onCopyText"> & {
+  displayName: string;
+  avatar: string;
+  onChangeAvatar: (nextAvatar: string) => Promise<void>;
+}) {
   const { L } = useI18n();
   const friendId = snapshot?.friendId || snapshot?.fingerprint || "";
   return (
     <div className="friends-hero">
       <div className="friends-hero-left">
-        <span className="friends-host-badge is-lg">
-          {myInitial}
-          <span className={`friends-status-dot ${snapshot?.lanListening ? "is-lan" : snapshot?.relayConnected ? "is-relay" : "is-offline"}`} />
-        </span>
+        <div className="friends-hero-avatar-box">
+          <HumanAvatarPicker
+            name={displayName}
+            avatar={avatar}
+            seed="me"
+            size={AVATAR_SIZE.hero}
+            onChangeAvatar={onChangeAvatar}
+          />
+        </div>
         <div style={{ minWidth: 0 }}>
           <div className="friends-hero-title-row">
-            <span className="friends-hero-name">{snapshot?.profile.displayName || L("我的猫咖", "My Clowder")}</span>
+            <span className="friends-hero-name">{displayName || L("我的猫咖", "My Clowder")}</span>
           </div>
           {friendId ? (
             <button
@@ -260,26 +272,31 @@ function MyProfileHero({
 }
 
 export function MyProfilePane({
-  agents, snapshot, remoteMode, myInitial, localExposedAgents, defaultLocalAgent,
+  agents, snapshot, remoteMode, localExposedAgents, defaultLocalAgent,
   loadingCard, highlightExposedCats, returnFriendName, onReturnToFriend,
   onOpenCard, onCopyText, onRefresh, onSaveProfile, onFlashNotice,
 }: MyProfilePaneProps) {
   const { L } = useI18n();
-  const [displayNameDraft, setDisplayNameDraft] = useState(snapshot?.profile.displayName || "");
+  const { userProfile } = useUserProfile();
+  const effectiveName = userProfile.name.trim() || snapshot?.profile.displayName || "";
+  const effectiveAvatar = userProfile.avatar || snapshot?.profile.avatar || "";
+  const [displayNameDraft, setDisplayNameDraft] = useState(effectiveName);
   const [lanPortDraft, setLanPortDraft] = useState(String(snapshot?.profile.lanPort ?? 18991));
 
-  const syncedDisplayNameRef = useRef<string | null>(snapshot ? snapshot.profile.displayName || "" : null);
+  const syncedDisplayNameRef = useRef<string | null>(effectiveName || null);
   const syncedLanPortRef = useRef<number | null>(snapshot ? (snapshot.profile.lanPort ?? 18991) : null);
-  const serverDisplayName = snapshot?.profile.displayName;
   const serverLanPort = snapshot?.profile.lanPort;
 
   useEffect(() => {
-    if (!snapshot) return;
-    const nextName = serverDisplayName || "";
-    if (syncedDisplayNameRef.current !== nextName) { syncedDisplayNameRef.current = nextName; setDisplayNameDraft(nextName); }
-    const nextPort = serverLanPort ?? 18991;
-    if (syncedLanPortRef.current !== nextPort) { syncedLanPortRef.current = nextPort; setLanPortDraft(String(nextPort)); }
-  }, [Boolean(snapshot), serverDisplayName, serverLanPort]);
+    if (effectiveName && syncedDisplayNameRef.current !== effectiveName) {
+      syncedDisplayNameRef.current = effectiveName;
+      setDisplayNameDraft(effectiveName);
+    }
+    if (snapshot) {
+      const nextPort = serverLanPort ?? 18991;
+      if (syncedLanPortRef.current !== nextPort) { syncedLanPortRef.current = nextPort; setLanPortDraft(String(nextPort)); }
+    }
+  }, [Boolean(snapshot), effectiveName, serverLanPort]);
 
   const handleSetDefaultCat = useCallback((agentId: string) => {
     const prevExposed = snapshot?.profile.exposedCatIds ?? [];
@@ -301,14 +318,19 @@ export function MyProfilePane({
 
   const handleCommitDisplayName = useCallback(async () => {
     const trimmed = displayNameDraft.trim();
-    if (trimmed && trimmed !== snapshot?.profile.displayName) {
+    if (trimmed && trimmed !== effectiveName) {
       const ok = await onSaveProfile({ displayName: trimmed });
       if (!ok) {
-        const fallbackName = syncedDisplayNameRef.current ?? snapshot?.profile.displayName ?? "";
+        const fallbackName = syncedDisplayNameRef.current ?? effectiveName;
         setDisplayNameDraft((cur) => (cur.trim() === trimmed ? fallbackName : cur));
       }
     }
-  }, [displayNameDraft, snapshot, onSaveProfile]);
+  }, [displayNameDraft, effectiveName, onSaveProfile]);
+
+  const handleChangeAvatar = useCallback(async (nextAvatar: string) => {
+    const ok = await onSaveProfile({ avatar: nextAvatar }, L("头像已同步更新", "Avatar updated"));
+    if (!ok) throw new Error(L("头像保存失败，请重试", "Failed to save avatar"));
+  }, [onSaveProfile, L]);
 
   const handleCommitLanPort = useCallback(async () => {
     const serverPort = syncedLanPortRef.current ?? snapshot?.profile.lanPort ?? 18991;
@@ -347,10 +369,12 @@ export function MyProfilePane({
       {!remoteMode && (
       <MyProfileHero
         snapshot={snapshot}
-        myInitial={myInitial}
+        displayName={effectiveName}
+        avatar={effectiveAvatar}
         loadingCard={loadingCard}
         onOpenCard={onOpenCard}
         onCopyText={onCopyText}
+        onChangeAvatar={handleChangeAvatar}
       />
       )}
 

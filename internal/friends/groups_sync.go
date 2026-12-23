@@ -15,6 +15,61 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+func sanitizeGroupCats(cats []store.CatGroupCat) []store.CatGroupCat {
+	if len(cats) == 0 {
+		return []store.CatGroupCat{}
+	}
+	out := make([]store.CatGroupCat, 0, len(cats))
+	for _, c := range cats {
+		name := sanitizeDisplayLabel(c.Name, 48)
+		if name == "" {
+			continue
+		}
+		out = append(out, store.CatGroupCat{
+			ID:      strings.TrimSpace(c.ID),
+			Name:    name,
+			Color:   sanitizeDisplayLabel(c.Color, 24),
+			Avatar:  sanitizeFriendCatAvatar(c.Avatar),
+			Adapter: sanitizeDisplayLabel(c.Adapter, 32),
+			Model:   sanitizeDisplayLabel(c.Model, 64),
+		})
+	}
+	return out
+}
+
+// BroadcastLocalProfile updates this host's member row across all joined groups and
+// broadcasts a lightweight "profile" frame so peers immediately see name/avatar changes.
+func (m *GroupManager) BroadcastLocalProfile(ctx context.Context) {
+	groups, err := m.store.ListCatGroups(ctx)
+	if err != nil || len(groups) == 0 {
+		return
+	}
+	myID := m.myDeviceID()
+	myName, myAvatar, _ := m.localProfile(ctx)
+	for _, g := range groups {
+		myCats := m.filterMyCats(ctx, g.MyCatIDs)
+		if myID != "" {
+			_ = m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
+				GroupID:       g.ID,
+				DeviceID:      myID,
+				DisplayName:   myName,
+				Avatar:        myAvatar,
+				ReplaceAvatar: true,
+				Cats:          myCats,
+				Online:        true,
+			})
+		}
+		_, _ = m.sendWireMessage(ctx, g, WireMessage{
+			Version:      1,
+			Kind:         "profile",
+			SenderName:   myName,
+			SenderAvatar: myAvatar,
+			SenderCats:   myCats,
+		})
+	}
+	m.notifyUpdated(ctx)
+}
+
 // SyncAll discovers offline invites via /relay/rooms/mine and pulls missed messages for every joined group.
 func (m *GroupManager) SyncAll(ctx context.Context) error {
 	m.syncMu.Lock()
@@ -70,7 +125,7 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 		myCatIDs = existing.MyCatIDs
 		wakePolicy = existing.WakePolicy
 	} else {
-		_, allCats := m.localProfile(ctx)
+		_, _, allCats := m.localProfile(ctx)
 		if len(allCats) > 0 {
 			myCatIDs = []string{allCats[0].ID}
 		}
@@ -110,27 +165,31 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 			DeviceID:    hint.DeviceID,
 			SignPub:     hint.SignPub,
 			DisplayName: hint.DisplayName,
-			Cats:        hint.Cats,
+			Avatar:      store.SanitizeUserAvatarLenient(hint.Avatar),
+			Cats:        sanitizeGroupCats(hint.Cats),
 		})
 	}
-	myName, _ := m.localProfile(ctx)
+	myName, myAvatar, _ := m.localProfile(ctx)
 	myCats := m.filterMyCats(ctx, g.MyCatIDs)
 	_ = m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
-		GroupID:     g.ID,
-		DeviceID:    m.myDeviceID(),
-		SignPub:     relay.B64U(m.relayMgr.Identity().PublicBytes()),
-		DisplayName: myName,
-		Cats:        myCats,
-		Online:      true,
+		GroupID:       g.ID,
+		DeviceID:      m.myDeviceID(),
+		SignPub:       relay.B64U(m.relayMgr.Identity().PublicBytes()),
+		DisplayName:   myName,
+		Avatar:        myAvatar,
+		ReplaceAvatar: true,
+		Cats:          myCats,
+		Online:        true,
 	})
 	_ = m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+g.ID+"/invite/ack", map[string]any{}, nil)
-	// Broadcast our display name & exposed cats into the group so existing members see our cats immediately.
+	// Broadcast our display name, avatar & exposed cats into the group so existing members see them immediately.
 	if gerr != nil {
 		_, _ = m.sendWireMessage(ctx, g, WireMessage{
-			Version:    1,
-			Kind:       "profile",
-			SenderName: myName,
-			SenderCats: myCats,
+			Version:      1,
+			Kind:         "profile",
+			SenderName:   myName,
+			SenderAvatar: myAvatar,
+			SenderCats:   myCats,
 		})
 	}
 	return nil
@@ -193,14 +252,16 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 	if err := json.Unmarshal(plain, &wire); err != nil {
 		return err
 	}
-	// Update sender profile & exposed cats from every message.
-	if rec.SenderDeviceID != "" && (wire.SenderName != "" || len(wire.SenderCats) > 0) {
+	// Update sender profile, avatar & exposed cats from every message.
+	if rec.SenderDeviceID != "" && (wire.SenderName != "" || wire.SenderAvatar != "" || len(wire.SenderCats) > 0 || wire.Kind == "profile") {
 		_ = m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
-			GroupID:     g.ID,
-			DeviceID:    rec.SenderDeviceID,
-			DisplayName: wire.SenderName,
-			Cats:        wire.SenderCats,
-			Online:      true,
+			GroupID:       g.ID,
+			DeviceID:      rec.SenderDeviceID,
+			DisplayName:   wire.SenderName,
+			Avatar:        store.SanitizeUserAvatarLenient(wire.SenderAvatar),
+			ReplaceAvatar: wire.Kind == "profile",
+			Cats:          sanitizeGroupCats(wire.SenderCats),
+			Online:        true,
 		})
 	}
 	if wire.Kind == "rename" && strings.TrimSpace(wire.GroupName) != "" {

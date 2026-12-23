@@ -174,21 +174,27 @@ func (s *Store) UpsertCatGroupMember(ctx context.Context, m CatGroupMember) erro
 	if m.Online {
 		onlineInt = 1
 	}
+	replaceAvatarInt := 0
+	if m.ReplaceAvatar {
+		replaceAvatarInt = 1
+	}
+	cleanAvatar := SanitizeUserAvatarLenient(m.Avatar)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO cat_group_members (group_id, device_id, sign_pub, display_name, cats_json, online, joined_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO cat_group_members (group_id, device_id, sign_pub, display_name, avatar, cats_json, online, joined_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(group_id, device_id) DO UPDATE SET
 			sign_pub = CASE WHEN excluded.sign_pub != '' THEN excluded.sign_pub ELSE cat_group_members.sign_pub END,
 			display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE cat_group_members.display_name END,
+			avatar = CASE WHEN ? = 1 OR excluded.avatar != '' THEN excluded.avatar ELSE cat_group_members.avatar END,
 			cats_json = CASE WHEN excluded.cats_json != '[]' THEN excluded.cats_json ELSE cat_group_members.cats_json END,
 			online = excluded.online
 	`, m.GroupID, m.DeviceID, strings.TrimSpace(m.SignPub), strings.TrimSpace(m.DisplayName),
-		marshalJSON(m.Cats, "[]"), onlineInt, formatSortableTimestamp(m.JoinedAt))
+		cleanAvatar, marshalJSON(m.Cats, "[]"), onlineInt, formatSortableTimestamp(m.JoinedAt), replaceAvatarInt)
 	return err
 }
 
 // ReplaceCatGroupMembers reconciles the membership list for a group against the authoritative relay roster,
-// preserving known display names, cats and online flags for continuing members.
+// preserving known display names, avatars, cats and online flags for continuing members.
 func (s *Store) ReplaceCatGroupMembers(ctx context.Context, groupID string, roster []CatGroupMember) error {
 	groupID = strings.TrimSpace(groupID)
 	existing, err := s.ListCatGroupMembers(ctx, groupID)
@@ -216,6 +222,10 @@ func (s *Store) ReplaceCatGroupMembers(ctx context.Context, groupID string, rost
 		if displayName == "" {
 			displayName = prev.DisplayName
 		}
+		avatar := SanitizeUserAvatarLenient(item.Avatar)
+		if !item.ReplaceAvatar && avatar == "" {
+			avatar = prev.Avatar
+		}
 		cats := item.Cats
 		if len(cats) == 0 && len(prev.Cats) > 0 {
 			cats = prev.Cats
@@ -240,9 +250,9 @@ func (s *Store) ReplaceCatGroupMembers(ctx context.Context, groupID string, rost
 			signPub = prev.SignPub
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO cat_group_members (group_id, device_id, sign_pub, display_name, cats_json, online, joined_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, groupID, item.DeviceID, signPub, displayName, marshalJSON(cats, "[]"), onlineInt, formatSortableTimestamp(joined)); err != nil {
+			INSERT INTO cat_group_members (group_id, device_id, sign_pub, display_name, avatar, cats_json, online, joined_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, groupID, item.DeviceID, signPub, displayName, avatar, marshalJSON(cats, "[]"), onlineInt, formatSortableTimestamp(joined)); err != nil {
 			return err
 		}
 	}
@@ -252,7 +262,7 @@ func (s *Store) ReplaceCatGroupMembers(ctx context.Context, groupID string, rost
 // ListCatGroupMembers returns all members for a given group.
 func (s *Store) ListCatGroupMembers(ctx context.Context, groupID string) ([]CatGroupMember, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT group_id, device_id, sign_pub, display_name, cats_json, online, joined_at
+		SELECT group_id, device_id, sign_pub, display_name, avatar, cats_json, online, joined_at
 		FROM cat_group_members
 		WHERE group_id = ?
 		ORDER BY joined_at ASC
@@ -269,7 +279,7 @@ func (s *Store) ListCatGroupMembers(ctx context.Context, groupID string) ([]CatG
 			onlineInt int
 			joinedRaw string
 		)
-		if err := rows.Scan(&m.GroupID, &m.DeviceID, &m.SignPub, &m.DisplayName, &catsRaw, &onlineInt, &joinedRaw); err != nil {
+		if err := rows.Scan(&m.GroupID, &m.DeviceID, &m.SignPub, &m.DisplayName, &m.Avatar, &catsRaw, &onlineInt, &joinedRaw); err != nil {
 			return nil, err
 		}
 		m.Cats = []CatGroupCat{}

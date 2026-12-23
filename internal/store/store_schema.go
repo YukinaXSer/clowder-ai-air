@@ -326,6 +326,7 @@ CREATE TABLE IF NOT EXISTS cat_group_members (
 	device_id TEXT NOT NULL,
 	sign_pub TEXT NOT NULL DEFAULT '',
 	display_name TEXT NOT NULL DEFAULT '',
+	avatar TEXT NOT NULL DEFAULT '',
 	cats_json TEXT NOT NULL DEFAULT '[]',
 	online INTEGER NOT NULL DEFAULT 0,
 	joined_at TEXT NOT NULL,

@@ -11,6 +11,7 @@ import {
 import type {
   Agent,
   Approval,
+  CatGroupMember,
   Message,
   Topic,
   Work,
@@ -438,6 +439,7 @@ export function EventMessageRow({
   m,
   topicId,
   agents,
+  groupMembers,
   works,
   isHighlighted,
   onOpenFile,
@@ -447,6 +449,7 @@ export function EventMessageRow({
   m: Message;
   topicId: string;
   agents: Agent[];
+  groupMembers?: readonly CatGroupMember[];
   works?: readonly Work[];
   isHighlighted: boolean;
   onOpenFile: (fileRef: string) => void;
@@ -461,6 +464,7 @@ export function EventMessageRow({
         m={m}
         topicId={topicId}
         agents={agents}
+        groupMembers={groupMembers}
         works={works}
         isHighlighted={isHighlighted}
         onOpenFile={onOpenFile}

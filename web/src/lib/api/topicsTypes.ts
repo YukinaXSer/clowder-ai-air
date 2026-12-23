@@ -17,12 +17,18 @@ export interface CatCafePreset {
   accentColor: string;
 }
 
+export interface UserProfile {
+  name: string;
+  avatar: string;
+}
+
 export interface UIStyleSnapshot {
   style: UIStyle;
   locale?: LocalePref;
   resolvedLocale?: Locale;
   presets: CatCafePreset[];
   agents?: Agent[];
+  userProfile?: UserProfile;
 }
 
 export interface RoleTemplate {

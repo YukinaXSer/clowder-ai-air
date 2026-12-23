@@ -22,6 +22,7 @@ import type {
   TopicQueueSnapshot,
   UIStyleSnapshot,
   Usage,
+  UserProfile,
 } from "./topics.ts";
 import type { UsageQuotasResponse } from "./usage.ts";
 import type { Work, WorkCardRef } from "./works.ts";
@@ -215,6 +216,7 @@ export interface GlobalSSEHandlers {
   onProjectsChanged?: (d: { projects?: Project[]; deletedProjectId?: string }) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: UIStyleSnapshot) => void;
+  onUserProfileUpdated?: (p: UserProfile) => void;
   onAutoCheck?: (enabled: boolean) => void;
   onUpdateChannel?: (channel: UpdateChannel) => void;
   onUpdateState?: (st: UpdateStatus) => void;
@@ -270,6 +272,7 @@ const GLOBAL_SSE_DISPATCHERS: Record<string, (val: unknown) => void> = {
   projects_changed: (v) => dispatchGlobal((s, d) => s.onProjectsChanged?.(d), v as { projects?: Project[]; deletedProjectId?: string }),
   agents_changed: (v) => dispatchGlobal((s, d) => s.onAgentsChanged?.(d), v as { agents?: Agent[] }),
   ui_style_changed: (v) => dispatchGlobal((s, d) => s.onUIStyleChanged?.(d), v as UIStyleSnapshot),
+  user_profile_updated: (v) => dispatchGlobal((s, d) => s.onUserProfileUpdated?.(d), v as UserProfile),
   update_auto_check: (v) => dispatchGlobal((s, d) => s.onAutoCheck?.(d), (v as { enabled: boolean }).enabled),
   update_channel: (v) => dispatchGlobal((s, d) => s.onUpdateChannel?.(d), (v as { channel: UpdateChannel }).channel),
   update_state: (v) => dispatchGlobal((s, d) => s.onUpdateState?.(d), v as UpdateStatus),
@@ -371,6 +374,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "projects_changed",
     "agents_changed",
     "ui_style_changed",
+    "user_profile_updated",
     "update_auto_check",
     "update_channel",
     "update_state",

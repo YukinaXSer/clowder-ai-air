@@ -458,6 +458,7 @@ func (s *Server) buildUIStyleSnapshot(ctx context.Context) (map[string]any, erro
 		"resolvedLocale": resolvedLocale,
 		"presets":        store.AllCatCafePresetsForLocale(resolvedLocale),
 		"agents":         agents,
+		"userProfile":    s.resolveUserProfile(ctx),
 	}, nil
 }
 

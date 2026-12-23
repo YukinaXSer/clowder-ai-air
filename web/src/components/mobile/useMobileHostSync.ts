@@ -15,6 +15,7 @@ import {
   type Topic,
   type UIStyle,
   type UIStyleSnapshot,
+  type UserProfile,
 } from "../../lib/api";
 import {
   createI18nContextValue,
@@ -30,6 +31,7 @@ import { reconcileHostTopicsSnapshot } from "../../lib/mobileSyncReconcile";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import {
   DEFAULT_CAT_CAFE_PRESETS,
+  DEFAULT_USER_PROFILE,
   localizeCatCafePresets,
   readCachedUIStyle,
   writeCachedUIStyle,
@@ -414,6 +416,7 @@ function useMobileHostAppearance(
   const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
     localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, detectBrowserLocale()),
   );
+  const [userProfile, setUserProfile] = useState<UserProfile>(DEFAULT_USER_PROFILE);
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readThemeChoice());
   const viewportStyle = useMobileAppearanceSync(uiStyle, themeChoice);
 
@@ -426,6 +429,7 @@ function useMobileHostAppearance(
       setResolvedLocale(nextResolved);
       if (hostId) writeCachedLocale(nextPref, nextResolved, hostId);
       if (styleSnap.presets?.length) setCatPresets(styleSnap.presets);
+      if (styleSnap.userProfile) setUserProfile(styleSnap.userProfile);
       if (styleSnap.agents) setAgents(styleSnap.agents);
     },
     [setAgents],
@@ -450,11 +454,28 @@ function useMobileHostAppearance(
     setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, cached.resolvedLocale));
   }, [activeHostId, hostLoadSeqRef]);
 
+  const handleUpdateUserProfile = useCallback(
+    async (patch: { name?: string; avatar?: string }) => {
+      const updated = await api.updateUserProfile(patch);
+      setUserProfile(updated);
+      return updated;
+    },
+    [],
+  );
+
   const i18nCtxValue = useMemo(
     () => createI18nContextValue(localePref, resolvedLocale),
     [localePref, resolvedLocale],
   );
-  const styleCtxVal = useMemo(() => ({ uiStyle, presets: catPresets }), [uiStyle, catPresets]);
+  const styleCtxVal = useMemo(
+    () => ({
+      uiStyle,
+      presets: catPresets,
+      userProfile,
+      updateUserProfile: handleUpdateUserProfile,
+    }),
+    [uiStyle, catPresets, userProfile, handleUpdateUserProfile],
+  );
 
   return {
     themeChoice, setThemeChoice, viewportStyle, resolvedLocale,

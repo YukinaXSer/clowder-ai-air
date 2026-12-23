@@ -4,19 +4,8 @@
   margin-top: 8px;
 }
 
-.grp-peer-ava {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: var(--selected);
-  color: var(--ink-strong);
-  font-size: 0.82143rem;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
+.grp-peer-ava-wrap {
+  margin-top: 1px;
 }
 
 .grp-peer-human {

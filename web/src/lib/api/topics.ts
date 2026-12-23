@@ -41,6 +41,7 @@ import type {
   ToolEvent,
   UIStyle,
   UIStyleSnapshot,
+  UserProfile,
 } from "./topicsTypes.ts";
 
 export * from "./topicsTypes.ts";
@@ -83,6 +84,14 @@ export const topicsApi = {
       method: "PUT",
       body: JSON.stringify({ locale }),
       timeoutMs: opts?.timeoutMs ?? 10_000,
+    }),
+
+  // Unified Human User Profile
+  getUserProfile: () => req<UserProfile>("/api/v1/user-profile"),
+  updateUserProfile: (patch: { name?: string; avatar?: string }) =>
+    req<UserProfile>("/api/v1/user-profile", {
+      method: "PUT",
+      body: JSON.stringify(patch),
     }),
 
   // Agents

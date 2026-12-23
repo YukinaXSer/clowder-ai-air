@@ -827,6 +827,8 @@ func TestIsAllowedRemoteRequestAllowlist(t *testing.T) {
 		{http.MethodGet, "/api/v1/health"},
 		{http.MethodGet, "/api/v1/events"},
 		{http.MethodGet, "/api/v1/ui-style"},
+		{http.MethodGet, "/api/v1/user-profile"},
+		{http.MethodPut, "/api/v1/user-profile"},
 		{http.MethodGet, "/api/v1/relay/status"},
 		{http.MethodGet, "/api/v1/agents"},
 		{http.MethodGet, "/api/v1/harnesses?refresh=0"},

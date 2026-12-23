@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // GetCard returns this host's permanent Friend ID (XXXX-XXXX-XXXX-XXXX) and permanent
@@ -67,6 +68,7 @@ func (m *Manager) GetCard(ctx context.Context) (FriendCard, error) {
 		QRHasCenter:    qrHasCenter,
 		CardQRSVG:      cardQRSVG,
 		DisplayName:    st.Profile.DisplayName,
+		Avatar:         st.Profile.Avatar,
 		LANAddrs:       lanAddrs,
 		RelayURL:       relayURL,
 		ExposedCats:    cats,
@@ -285,6 +287,7 @@ func (m *Manager) sendFriendRequestPacket(
 	reqBody, err := json.Marshal(friendRequestPayload{
 		ReqID:      reqID,
 		Name:       st.Profile.DisplayName,
+		Avatar:     st.Profile.Avatar,
 		DeviceName: m.relayMgr.Status().DeviceName,
 		Note:       note,
 		RelayURL:   m.relayMgr.EffectiveRelayURL(),
@@ -343,6 +346,7 @@ func buildFriendFromCardResp(card CardPayload, resp friendRequestRespPayload, al
 		DeviceID:   card.DeviceID,
 		SignPub:    card.SignPub,
 		Name:       displayName,
+		Avatar:     store.SanitizeUserAvatarLenient(resp.Avatar),
 		DeviceName: sanitizeDisplayLabel(resp.DeviceName, 64),
 		RelayURL:   relayURL,
 		LANAddrs:   lanAddrs,
@@ -383,6 +387,7 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 		DeviceID:   req.DeviceID,
 		SignPub:    req.SignPub,
 		Name:       displayName,
+		Avatar:     store.SanitizeUserAvatarLenient(req.Avatar),
 		DeviceName: sanitizeDisplayLabel(req.DeviceName, 64),
 		RelayURL:   relayURL,
 		LANAddrs:   cleanAddrList(req.LANAddrs),
@@ -405,6 +410,7 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 		body, merr := json.Marshal(friendAcceptPayload{
 			ReqID:      reqID,
 			Name:       st.Profile.DisplayName,
+			Avatar:     st.Profile.Avatar,
 			DeviceName: m.relayMgr.Status().DeviceName,
 			RelayURL:   m.relayMgr.EffectiveRelayURL(),
 			LANAddrs:   m.localLANAddrs(),
@@ -611,7 +617,7 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 		return FriendView{}, err
 	}
 
-	_ = m.store.syncPeerInfo(f.DeviceID, sanitizeDisplayLabel(verifiedRep.DeviceName, 64), verifiedRep.LANAddrs, sanitizeFriendCats(verifiedRep.Cats), false)
+	_ = m.store.syncPeerInfo(f.DeviceID, sanitizeDisplayLabel(verifiedRep.DeviceName, 64), verifiedRep.Avatar, verifiedRep.LANAddrs, sanitizeFriendCats(verifiedRep.Cats), false)
 	m.recordLiveState(f.DeviceID, via, latency, activeAddr, via == ViaRelay)
 	m.notifyUpdated()
 
@@ -634,6 +640,7 @@ func (m *Manager) sendPingPacket(ctx context.Context, id *relay.IdentityKey, tar
 	body, err := json.Marshal(pingPayload{
 		ReqID:      reqID,
 		Name:       st.Profile.DisplayName,
+		Avatar:     st.Profile.Avatar,
 		DeviceName: m.relayMgr.Status().DeviceName,
 		LANAddrs:   m.localLANAddrs(),
 		Cats:       myCats,

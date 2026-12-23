@@ -23,6 +23,7 @@ export interface FriendCat {
 
 export interface FriendProfileConfig {
   displayName: string;
+  avatar?: string;
   defaultCatId?: string;
   exposedCatIds?: string[];
   acceptRequests?: boolean;
@@ -36,6 +37,7 @@ export interface FriendView {
   friendId: string;
   fingerprint: string;
   name: string;
+  avatar?: string;
   deviceName?: string;
   relayUrl?: string;
   lanAddrs: string[];
@@ -57,6 +59,7 @@ export interface FriendRequestView {
   friendId: string;
   fingerprint: string;
   name: string;
+  avatar?: string;
   deviceName?: string;
   alias?: string;
   note?: string;
@@ -93,6 +96,7 @@ export interface FriendCard {
   qrHasCenter?: boolean;
   cardQrSvg?: string;
   displayName: string;
+  avatar?: string;
   lanAddrs: string[];
   relayUrl: string;
   exposedCats: FriendCat[];
@@ -177,6 +181,7 @@ export const friendsApi = {
   getFriendCard: () => req<FriendCard>("/api/v1/friends/card"),
   updateFriendsProfile: (patch: {
     displayName?: string;
+    avatar?: string;
     defaultCatId?: string;
     exposedCatIds?: string[];
     acceptRequests?: boolean;

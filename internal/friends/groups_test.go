@@ -36,7 +36,9 @@ func setupTestGroupPeer(t *testing.T, relayURL, displayName string, cats []store
 	var mu sync.Mutex
 	var received []IncomingMessageEvent
 	gm.SetProviders(
-		func(ctx context.Context) (string, []store.CatGroupCat, error) { return displayName, cats, nil },
+		func(ctx context.Context) (string, string, []store.CatGroupCat, error) {
+			return displayName, "", cats, nil
+		},
 		func(deviceID string) bool { return true },
 		func(ctx context.Context, groupID, name string) (store.Topic, error) {
 			return st.CreateTopic(ctx, store.Topic{

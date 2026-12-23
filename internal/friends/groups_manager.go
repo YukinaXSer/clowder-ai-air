@@ -30,11 +30,12 @@ type InviteTarget struct {
 	DeviceID    string
 	SignPub     string
 	DisplayName string
+	Avatar      string
 	Cats        []store.CatGroupCat
 }
 
-// LocalProfileProvider returns this host's display name and locally configured cats.
-type LocalProfileProvider func(ctx context.Context) (displayName string, cats []store.CatGroupCat, err error)
+// LocalProfileProvider returns this host's display name, human avatar, and locally configured cats.
+type LocalProfileProvider func(ctx context.Context) (displayName string, avatar string, cats []store.CatGroupCat, err error)
 
 // FriendCheckProvider reports whether a deviceID is in the local trusted friends list.
 type FriendCheckProvider func(deviceID string) bool
@@ -167,25 +168,25 @@ func (m *GroupManager) defaultHubURL() string {
 	return strings.TrimRight(strings.TrimSpace(m.relayMgr.EffectiveRelayURL()), "/")
 }
 
-func (m *GroupManager) localProfile(ctx context.Context) (string, []store.CatGroupCat) {
+func (m *GroupManager) localProfile(ctx context.Context) (string, string, []store.CatGroupCat) {
 	m.mu.RLock()
 	fn := m.profileFn
 	m.mu.RUnlock()
 	if fn == nil {
-		return "我的猫咖", nil
+		return "我的猫咖", "", nil
 	}
-	name, cats, err := fn(ctx)
+	name, avatar, cats, err := fn(ctx)
 	if err != nil {
-		return "我的猫咖", nil
+		return "我的猫咖", "", nil
 	}
 	if strings.TrimSpace(name) == "" {
 		name = "我的猫咖"
 	}
-	return strings.TrimSpace(name), cats
+	return strings.TrimSpace(name), store.SanitizeUserAvatarLenient(avatar), sanitizeGroupCats(cats)
 }
 
 func (m *GroupManager) filterMyCats(ctx context.Context, selectedIDs []string) []store.CatGroupCat {
-	_, all := m.localProfile(ctx)
+	_, _, all := m.localProfile(ctx)
 	if len(selectedIDs) == 0 {
 		return []store.CatGroupCat{}
 	}
@@ -263,7 +264,7 @@ func (m *GroupManager) doHubJSON(ctx context.Context, hubURL, method, reqPath st
 func (m *GroupManager) resolvedMembers(ctx context.Context, g store.CatGroup) []store.CatGroupMember {
 	members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
 	myID := m.myDeviceID()
-	myName, _ := m.localProfile(ctx)
+	myName, myAvatar, _ := m.localProfile(ctx)
 	myCats := m.filterMyCats(ctx, g.MyCatIDs)
 	foundMe := false
 	for i := range members {
@@ -273,6 +274,7 @@ func (m *GroupManager) resolvedMembers(ctx context.Context, g store.CatGroup) []
 			if myName != "" {
 				members[i].DisplayName = myName
 			}
+			members[i].Avatar = myAvatar
 			members[i].Cats = myCats
 		}
 	}
@@ -281,6 +283,7 @@ func (m *GroupManager) resolvedMembers(ctx context.Context, g store.CatGroup) []
 			GroupID:     g.ID,
 			DeviceID:    myID,
 			DisplayName: myName,
+			Avatar:      myAvatar,
 			Cats:        myCats,
 			Online:      true,
 		})
@@ -389,7 +392,7 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 	if err != nil {
 		return GroupView{}, err
 	}
-	myName, allCats := m.localProfile(ctx)
+	myName, myAvatar, allCats := m.localProfile(ctx)
 	if len(myCatIDs) == 0 && len(allCats) > 0 {
 		myCatIDs = []string{allCats[0].ID}
 	}
@@ -421,12 +424,14 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 	myID := m.myDeviceID()
 	myPub := relay.B64U(m.relayMgr.Identity().PublicBytes())
 	_ = m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
-		GroupID:     g.ID,
-		DeviceID:    myID,
-		SignPub:     myPub,
-		DisplayName: myName,
-		Cats:        m.filterMyCats(ctx, myCatIDs),
-		Online:      true,
+		GroupID:       g.ID,
+		DeviceID:      myID,
+		SignPub:       myPub,
+		DisplayName:   myName,
+		Avatar:        myAvatar,
+		ReplaceAvatar: true,
+		Cats:          m.filterMyCats(ctx, myCatIDs),
+		Online:        true,
 	})
 
 	for _, t := range targets {
@@ -435,14 +440,15 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 		}
 		_ = m.InviteMember(ctx, g.ID, t)
 	}
-	// Send initial profile/system announcement so all invitees know group name & creator cats.
+	// Send initial profile/system announcement so all invitees know group name, creator avatar & cats.
 	_, _ = m.sendWireMessage(ctx, g, WireMessage{
-		Version:    1,
-		Kind:       "system",
-		SenderName: myName,
-		GroupName:  name,
-		SenderCats: m.filterMyCats(ctx, myCatIDs),
-		Text:       fmt.Sprintf("%s 创建了猫猫群「%s」（无群主平等群，全员退群自动解散）", myName, name),
+		Version:      1,
+		Kind:         "system",
+		SenderName:   myName,
+		SenderAvatar: myAvatar,
+		GroupName:    name,
+		SenderCats:   m.filterMyCats(ctx, myCatIDs),
+		Text:         fmt.Sprintf("%s 创建了猫猫群「%s」（无群主平等群，全员退群自动解散）", myName, name),
 	})
 
 	m.reconcileRelayWatch(ctx)
@@ -464,14 +470,15 @@ func (m *GroupManager) InviteMember(ctx context.Context, groupID string, target 
 	if strings.TrimSpace(target.DeviceID) == "" || strings.TrimSpace(target.SignPub) == "" {
 		return errors.New("缺少好友设备公钥信息")
 	}
-	myName, _ := m.localProfile(ctx)
-	members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
+	myName, myAvatar, _ := m.localProfile(ctx)
+	members := m.resolvedMembers(ctx, g)
 	hints := make([]InviteMemberHint, 0, len(members)+1)
 	for _, mem := range members {
 		hints = append(hints, InviteMemberHint{
 			DeviceID:    mem.DeviceID,
 			SignPub:     mem.SignPub,
 			DisplayName: mem.DisplayName,
+			Avatar:      mem.Avatar,
 			Cats:        mem.Cats,
 		})
 	}
@@ -507,15 +514,17 @@ func (m *GroupManager) InviteMember(ctx context.Context, groupID string, target 
 		DeviceID:    target.DeviceID,
 		SignPub:     target.SignPub,
 		DisplayName: target.DisplayName,
-		Cats:        target.Cats,
+		Avatar:      store.SanitizeUserAvatarLenient(target.Avatar),
+		Cats:        sanitizeGroupCats(target.Cats),
 	})
 	if resp.Added {
 		_, _ = m.sendWireMessage(ctx, g, WireMessage{
-			Version:    1,
-			Kind:       "system",
-			SenderName: myName,
-			SenderCats: m.filterMyCats(ctx, g.MyCatIDs),
-			Text:       fmt.Sprintf("%s 邀请了 %s 加入群聊", myName, strings.TrimSpace(target.DisplayName)),
+			Version:      1,
+			Kind:         "system",
+			SenderName:   myName,
+			SenderAvatar: myAvatar,
+			SenderCats:   m.filterMyCats(ctx, g.MyCatIDs),
+			Text:         fmt.Sprintf("%s 邀请了 %s 加入群聊", myName, strings.TrimSpace(target.DisplayName)),
 		})
 	}
 	m.reconcileRelayWatch(ctx)
@@ -529,7 +538,7 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 	if err != nil {
 		return GroupView{}, err
 	}
-	myName, _ := m.localProfile(ctx)
+	myName, myAvatar, _ := m.localProfile(ctx)
 	renamed := false
 	catsChanged := false
 	if name != nil {
@@ -552,11 +561,13 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 	}
 	myCats := m.filterMyCats(ctx, updated.MyCatIDs)
 	_ = m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
-		GroupID:     updated.ID,
-		DeviceID:    m.myDeviceID(),
-		DisplayName: myName,
-		Cats:        myCats,
-		Online:      true,
+		GroupID:       updated.ID,
+		DeviceID:      m.myDeviceID(),
+		DisplayName:   myName,
+		Avatar:        myAvatar,
+		ReplaceAvatar: true,
+		Cats:          myCats,
+		Online:        true,
 	})
 	if renamed {
 		m.mu.RLock()
@@ -566,19 +577,21 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 			_ = renameFn(ctx, updated.TopicID, updated.Name)
 		}
 		_, _ = m.sendWireMessage(ctx, updated, WireMessage{
-			Version:    1,
-			Kind:       "rename",
-			SenderName: myName,
-			GroupName:  updated.Name,
-			SenderCats: myCats,
-			Text:       fmt.Sprintf("%s 将群名修改为「%s」", myName, updated.Name),
+			Version:      1,
+			Kind:         "rename",
+			SenderName:   myName,
+			SenderAvatar: myAvatar,
+			GroupName:    updated.Name,
+			SenderCats:   myCats,
+			Text:         fmt.Sprintf("%s 将群名修改为「%s」", myName, updated.Name),
 		})
 	} else if catsChanged {
 		_, _ = m.sendWireMessage(ctx, updated, WireMessage{
-			Version:    1,
-			Kind:       "profile",
-			SenderName: myName,
-			SenderCats: myCats,
+			Version:      1,
+			Kind:         "profile",
+			SenderName:   myName,
+			SenderAvatar: myAvatar,
+			SenderCats:   myCats,
 		})
 	}
 	m.notifyUpdated(ctx)
@@ -596,7 +609,7 @@ func (m *GroupManager) LeaveGroup(ctx context.Context, groupID string) (dissolve
 	if err != nil {
 		return false, err
 	}
-	myName, _ := m.localProfile(ctx)
+	myName, _, _ := m.localProfile(ctx)
 	_, _ = m.sendWireMessage(ctx, g, WireMessage{
 		Version:    1,
 		Kind:       "system",
@@ -633,7 +646,7 @@ func (m *GroupManager) SendHumanMessage(ctx context.Context, groupID, text strin
 	if text == "" && len(files) == 0 {
 		return relay.RoomMessageRecord{}, WireMessage{}, errors.New("消息内容不能为空")
 	}
-	myName, _ := m.localProfile(ctx)
+	myName, _, _ := m.localProfile(ctx)
 	members := m.resolvedMembers(ctx, g)
 	wire := WireMessage{
 		Version:    1,
@@ -665,7 +678,7 @@ func (m *GroupManager) SendCatMessage(ctx context.Context, groupID, catID, catNa
 	if text == "" && len(files) == 0 {
 		return relay.RoomMessageRecord{}, WireMessage{}, nil
 	}
-	myName, _ := m.localProfile(ctx)
+	myName, _, _ := m.localProfile(ctx)
 	members := m.resolvedMembers(ctx, g)
 	wire := WireMessage{
 		Version:    1,
@@ -698,7 +711,7 @@ func (m *GroupManager) BroadcastWorking(ctx context.Context, groupID, catID, cat
 	if err != nil {
 		return
 	}
-	myName, _ := m.localProfile(ctx)
+	myName, _, _ := m.localProfile(ctx)
 	payload := WorkingPayload{
 		DeviceID:  m.myDeviceID(),
 		OwnerName: myName,

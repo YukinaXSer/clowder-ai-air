@@ -270,6 +270,7 @@ func TestWriteContractMalformedJSONMatrix(t *testing.T) {
 		// System & Built-in MCP
 		{"system restart", http.MethodPost, "/api/v1/system/restart"},
 		{"ui style", http.MethodPut, "/api/v1/ui-style"},
+		{"user profile", http.MethodPut, "/api/v1/user-profile"},
 		{"update channel", http.MethodPut, "/api/v1/update/channel"},
 		{"companion config", http.MethodPatch, "/api/v1/companion/config"},
 		{"browser uninstall", http.MethodPost, "/api/v1/browser/uninstall"},
@@ -356,6 +357,7 @@ func TestWriteContractFailClosedValidationMatrix(t *testing.T) {
 		{"cli install unknown id", http.MethodPost, "/api/v1/cli-updates/unknown-cli-xyz/install", `{}`},
 		{"system restart invalid mode", http.MethodPost, "/api/v1/system/restart", `{"mode":"teleport"}`},
 		{"ui style invalid", http.MethodPut, "/api/v1/ui-style", `{"style":"baroque"}`},
+		{"user profile invalid avatar", http.MethodPut, "/api/v1/user-profile", `{"avatar":"data:image/svg+xml,<svg/>"}`},
 		{"update channel invalid", http.MethodPut, "/api/v1/update/channel", `{"channel":"nightly-mars"}`},
 	}
 

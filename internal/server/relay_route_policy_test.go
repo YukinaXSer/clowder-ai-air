@@ -118,6 +118,8 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"POST /api/v1/accounts/providers/{id}/keys/{keyId}/probe": relayPolicyLocalOnly,
 	"GET /api/v1/ui-style":                                    relayPolicyAllowed,
 	"PUT /api/v1/ui-style":                                    relayPolicyLocalOnly,
+	"GET /api/v1/user-profile":                                relayPolicyAllowed,
+	"PUT /api/v1/user-profile":                                relayPolicyAllowed,
 	"GET /api/v1/relay/status":                                relayPolicyAllowed,
 	"PUT /api/v1/relay/config":                                relayPolicyLocalOnly,
 	"POST /api/v1/relay/pair":                                 relayPolicyLocalOnly,

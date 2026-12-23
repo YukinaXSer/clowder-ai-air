@@ -3,11 +3,13 @@ import {
   parseGroupEventMeta,
   type Agent,
   type Attachment,
+  type CatGroupMember,
   type Message,
   type Work,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
+import { HumanAvatar } from "../ui/HumanAvatar";
 import { formatTime } from "./ChatTimelineRowParts";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import type { OpenWork } from "../ui/MessageWorkCard";
@@ -54,6 +56,7 @@ export interface GroupMessageRowProps {
   m: Message;
   topicId: string;
   agents: Agent[];
+  groupMembers?: readonly CatGroupMember[];
   works?: readonly Work[];
   isHighlighted: boolean;
   onOpenFile: (fileRef: string) => void;
@@ -62,10 +65,11 @@ export interface GroupMessageRowProps {
 }
 
 export function GroupMessageRow(props: GroupMessageRowProps) {
-  const { m, topicId, agents, works, isHighlighted, onOpenFile, onOpenWork, onOpenLightbox } = props;
+  const { m, topicId, agents, groupMembers, works, isHighlighted, onOpenFile, onOpenWork, onOpenLightbox } = props;
   const { L } = useI18n();
   const gm = parseGroupEventMeta(m.eventMeta?.title);
-  const owner = gm.owner || m.senderName || L("群友", "Member");
+  const matchedMember = groupMembers?.find((mem) => gm.dev && mem.deviceId === gm.dev);
+  const owner = matchedMember?.displayName?.trim() || gm.owner || m.senderName || L("群友", "Member");
   const atts = m.attachments ?? [];
 
   const bodyEl = m.content ? (
@@ -83,11 +87,15 @@ export function GroupMessageRow(props: GroupMessageRowProps) {
 
   if (gm.kind === "cat") {
     const catName = gm.cat || m.senderName || L("群友猫", "Group Cat");
+    const matchedCat = matchedMember?.cats?.find(
+      (c) => c.name.trim().toLowerCase() === catName.trim().toLowerCase(),
+    );
     const remoteAgent = groupCatToAgent({
-      id: `remote-${gm.dev}-${catName}`,
+      id: matchedCat?.id || `remote-${gm.dev}-${catName}`,
       name: catName,
-      color: gm.color || "#D97757",
-      adapter: gm.adapter || "mock",
+      avatar: matchedCat?.avatar || "",
+      color: matchedCat?.color || gm.color || "#D97757",
+      adapter: matchedCat?.adapter || gm.adapter || "mock",
     });
     return (
       <article
@@ -95,9 +103,7 @@ export function GroupMessageRow(props: GroupMessageRowProps) {
         id={`msg-${m.id}`}
         data-scroll-anchor={m.id}
       >
-        <span className="agent-avatar-wrap">
-          <AgentAvatar agent={remoteAgent} size={AVATAR_SIZE.message} />
-        </span>
+        <AgentAvatar agent={remoteAgent} size={AVATAR_SIZE.message} showHarnessCorner />
         <div className="msg-agent-col">
           <div className="msg-agent-head">
             <div className="msg-agent-head-left">
@@ -123,7 +129,14 @@ export function GroupMessageRow(props: GroupMessageRowProps) {
       id={`msg-${m.id}`}
       data-scroll-anchor={m.id}
     >
-      <span className="grp-peer-ava">{owner.slice(0, 1)}</span>
+      <HumanAvatar
+        name={owner}
+        avatar={matchedMember?.avatar}
+        seed={gm.dev || owner}
+        size={AVATAR_SIZE.message}
+        className="grp-peer-ava-wrap"
+        title={owner}
+      />
       <div className="grp-peer-human-col">
         <div className="grp-peer-human-head">
           <span className="grp-peer-human-name">{owner}</span>

@@ -294,35 +294,6 @@
   flex-shrink: 0;
 }
 
-.friends-host-badge {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--subtle);
-  color: var(--ink-strong);
-  font-size: 0.92857rem;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  position: relative;
-}
-
-.friends-host-badge.is-sm {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  font-size: 0.82143rem;
-}
-
-.friends-host-badge.is-lg {
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  font-size: 1.07143rem;
-}
-
 .friends-status-dot {
   position: absolute;
   right: -2px;

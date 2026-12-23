@@ -326,6 +326,8 @@ func matchRemoteAPIV1Route(method string, rest []string) bool {
 	switch rest[0] {
 	case "health", "events", "ui-style", "agents", "harnesses", "projects", "inbox", "search":
 		return method == http.MethodGet && len(rest) == 1
+	case "user-profile":
+		return (method == http.MethodGet || method == http.MethodPut) && len(rest) == 1
 	case "relay":
 		return method == http.MethodGet && len(rest) == 2 && rest[1] == "status"
 	case "approvals":

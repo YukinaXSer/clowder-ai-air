@@ -166,6 +166,7 @@ func (m *Manager) sealOutgoingMessagePacket(
 		ToCatName:      sanitizeDisplayLabel(req.TargetCat, 48),
 		Text:           text,
 		SenderName:     st.Profile.DisplayName,
+		SenderAvatar:   st.Profile.Avatar,
 		SenderLANAddrs: m.localLANAddrs(),
 		SenderCats:     myCats,
 	})
@@ -197,7 +198,7 @@ func (m *Manager) finalizeOutgoingSend(
 	if targetCat == "" && len(f.Cats) > 0 {
 		targetCat = f.Cats[0].Name
 	}
-	_ = m.store.syncPeerInfo(f.DeviceID, "", verifiedAck.LANAddrs, sanitizeFriendCats(verifiedAck.Cats), true)
+	_ = m.store.syncPeerInfo(f.DeviceID, "", verifiedAck.Avatar, verifiedAck.LANAddrs, sanitizeFriendCats(verifiedAck.Cats), true)
 
 	if req.LocalTopicID != "" {
 		_ = m.store.saveThread(ThreadRoute{
@@ -337,7 +338,7 @@ func (m *Manager) handleRelayPeerStatus(deviceID string, online bool, deviceName
 	m.mu.Unlock()
 
 	if clean := sanitizeDisplayLabel(deviceName, 64); clean != "" {
-		_ = m.store.syncPeerInfo(deviceID, clean, nil, nil, false)
+		_ = m.store.syncPeerInfo(deviceID, clean, "", nil, nil, false)
 	}
 	if online {
 		if _, pending := m.store.getOutgoingRequest(deviceID); pending {
@@ -500,7 +501,7 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		if err := json.Unmarshal(opened.Plaintext, &req); err != nil {
 			return nil, errors.New("invalid ping payload")
 		}
-		_ = m.store.syncPeerInfo(friend.DeviceID, sanitizeDisplayLabel(req.DeviceName, 64), req.LANAddrs, sanitizeFriendCats(req.Cats), false)
+		_ = m.store.syncPeerInfo(friend.DeviceID, sanitizeDisplayLabel(req.DeviceName, 64), req.Avatar, req.LANAddrs, sanitizeFriendCats(req.Cats), false)
 		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
 		m.notifyUpdated()
 		st := m.store.snapshot()
@@ -508,6 +509,7 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		repBytes, err := json.Marshal(pingPayload{
 			ReqID:      req.ReqID,
 			Name:       st.Profile.DisplayName,
+			Avatar:     st.Profile.Avatar,
 			DeviceName: m.relayMgr.Status().DeviceName,
 			LANAddrs:   m.localLANAddrs(),
 			Cats:       myCats,
@@ -552,7 +554,7 @@ func (m *Manager) processIncomingMessage(
 	req messagePayload,
 	via TransportVia,
 ) ([]byte, error) {
-	_ = m.store.syncPeerInfo(friend.DeviceID, "", req.SenderLANAddrs, sanitizeFriendCats(req.SenderCats), true)
+	_ = m.store.syncPeerInfo(friend.DeviceID, "", req.SenderAvatar, req.SenderLANAddrs, sanitizeFriendCats(req.SenderCats), true)
 	if refreshed, exists := m.store.getFriend(friend.DeviceID); exists {
 		friend = refreshed
 	}
@@ -633,11 +635,13 @@ func (m *Manager) processIncomingMessage(
 	m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
 	m.notifyUpdated()
 
+	st := m.store.snapshot()
 	myCats, _ := m.ExposedCatsForFriend(ctx, friend.DeviceID)
 	ackBytes, err := json.Marshal(messageAckPayload{
 		ReqID:     req.ReqID,
 		Accepted:  true,
 		TargetCat: targetCatName,
+		Avatar:    st.Profile.Avatar,
 		LANAddrs:  m.localLANAddrs(),
 		Cats:      myCats,
 	})

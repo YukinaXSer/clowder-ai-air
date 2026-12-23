@@ -10,6 +10,7 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatar } from "../../ui/HumanAvatar";
 import "./GroupInspectorPanel.css";
 
 interface GroupCreateModalProps {
@@ -54,10 +55,13 @@ function GroupFriendPickList({
             className={`grp-modal-row${picked ? " is-picked" : ""}`}
             onClick={() => onToggle(f.deviceId)}
           >
-            <span className="grp-human-ava is-sm">
-              {(f.name || "?").slice(0, 1)}
-              <span className={`grp-h-dot${f.status !== "offline" ? " is-online" : ""}`} />
-            </span>
+            <HumanAvatar
+              name={f.name}
+              avatar={f.avatar}
+              seed={f.deviceId || f.name}
+              size={24}
+              badge={<span className={`grp-h-dot${f.status !== "offline" ? " is-online" : ""}`} />}
+            />
             <span className="grp-modal-row-meta">
               <span className="grp-modal-row-name">{f.name}</span>
               <span className="grp-modal-row-sub">

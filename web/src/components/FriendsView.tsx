@@ -202,7 +202,6 @@ function useFriendsActions({
 }
 
 export function FriendsView({ remoteMode = false, agents, snapshot, onSnapshotChange, onOpenFriendTopic }: FriendsViewProps) {
-  const { L } = useI18n();
   const [selectedId, setSelectedId] = useState<string>(ME_SELECTION);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [returnFriendId, setReturnFriendId] = useState<string | null>(null);
@@ -254,7 +253,6 @@ export function FriendsView({ remoteMode = false, agents, snapshot, onSnapshotCh
     const defId = snapshot?.profile.defaultCatId;
     return agents.find((a) => a.id === defId) ?? localExposedAgents[0] ?? agents[0] ?? null;
   }, [agents, localExposedAgents, snapshot]);
-  const myInitial = (snapshot?.profile.displayName || L("我", "M")).slice(0, 1);
 
   const handleGoToMyProfile = useCallback((friendId: string) => {
     setReturnFriendId(friendId);
@@ -279,7 +277,6 @@ export function FriendsView({ remoteMode = false, agents, snapshot, onSnapshotCh
         snapshot={snapshot}
         loading={actions.loading}
         selectedId={selectedId}
-        myInitial={myInitial}
         localExposedAgents={localExposedAgents}
         onlineFriendsCount={onlineFriendsCount}
         loadingCard={actions.loadingCard}
@@ -303,7 +300,6 @@ export function FriendsView({ remoteMode = false, agents, snapshot, onSnapshotCh
               agents={agents}
               snapshot={snapshot}
               remoteMode={remoteMode}
-              myInitial={myInitial}
               localExposedAgents={localExposedAgents}
               defaultLocalAgent={defaultLocalAgent}
               loadingCard={actions.loadingCard}

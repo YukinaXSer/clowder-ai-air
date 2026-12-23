@@ -5,6 +5,7 @@ import {
   type ActiveAgentState,
   type Agent,
   type Approval,
+  type CatGroupMember,
   type Message,
   type Topic,
   type Work,
@@ -235,6 +236,7 @@ interface TimelineMessageRowProps {
   spawnedTopics?: Topic[];
   onSpawnFromMessage?: (message: Message) => void;
   onSelectTopic?: (topicId: string) => void;
+  groupMembers?: readonly CatGroupMember[];
   friendTargets?: readonly FriendDirectTarget[];
   friendHostCatName?: string;
   humanDirectAlreadyResent?: boolean;
@@ -481,6 +483,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
         m={m}
         topicId={props.topicId}
         agents={props.agents}
+        groupMembers={props.groupMembers}
         works={props.works}
         isHighlighted={props.isHighlighted}
         onOpenFile={props.onOpenFile}

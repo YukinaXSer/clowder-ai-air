@@ -90,9 +90,11 @@ func (s *Server) registerAccountAndCollaborationRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/accounts/providers/{id}/keys/{keyId}", s.handleDeleteAPIProviderKey)
 	s.mux.HandleFunc("POST /api/v1/accounts/providers/{id}/keys/{keyId}/probe", s.handleProbeAPIProviderKey)
 
-	// UI Style (Cat Cafe default / Minimal)
+	// UI Style (Cat Cafe default / Minimal) & Unified Human User Profile
 	s.mux.HandleFunc("GET /api/v1/ui-style", s.handleGetUIStyle)
 	s.mux.HandleFunc("PUT /api/v1/ui-style", s.handleSetUIStyle)
+	s.mux.HandleFunc("GET /api/v1/user-profile", s.handleGetUserProfile)
+	s.mux.HandleFunc("PUT /api/v1/user-profile", s.handlePutUserProfile)
 
 	// Remote Devices (E2EE Relay Tunnel & QR Pairing)
 	s.mux.HandleFunc("GET /api/v1/relay/status", s.handleGetRelayStatus)

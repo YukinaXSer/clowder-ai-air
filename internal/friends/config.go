@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 const (
@@ -71,6 +72,7 @@ type FriendCat struct {
 // ProfileConfig stores the local host's public card and LAN direct listener settings.
 type ProfileConfig struct {
 	DisplayName    string   `json:"displayName"`
+	Avatar         string   `json:"avatar,omitempty"`
 	DefaultCatID   string   `json:"defaultCatId,omitempty"`
 	ExposedCatIDs  []string `json:"exposedCatIds,omitempty"`
 	AcceptRequests *bool    `json:"acceptRequests,omitempty"`
@@ -90,6 +92,7 @@ type Friend struct {
 	DeviceID       string      `json:"deviceId"`
 	SignPub        string      `json:"signPub"`
 	Name           string      `json:"name"`
+	Avatar         string      `json:"avatar,omitempty"`
 	DeviceName     string      `json:"deviceName,omitempty"`
 	RelayURL       string      `json:"relayUrl,omitempty"`
 	LANAddrs       []string    `json:"lanAddrs,omitempty"`
@@ -109,6 +112,7 @@ type FriendRequest struct {
 	DeviceID    string      `json:"deviceId"`
 	SignPub     string      `json:"signPub"`
 	Name        string      `json:"name"`
+	Avatar      string      `json:"avatar,omitempty"`
 	DeviceName  string      `json:"deviceName,omitempty"`
 	Alias       string      `json:"alias,omitempty"`
 	Note        string      `json:"note,omitempty"`
@@ -152,6 +156,7 @@ type FriendCard struct {
 	QRHasCenter    bool        `json:"qrHasCenter,omitempty"`
 	CardQRSVG      string      `json:"cardQrSvg,omitempty"`
 	DisplayName    string      `json:"displayName"`
+	Avatar         string      `json:"avatar,omitempty"`
 	LANAddrs       []string    `json:"lanAddrs"`
 	RelayURL       string      `json:"relayUrl"`
 	ExposedCats    []FriendCat `json:"exposedCats"`
@@ -393,6 +398,9 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 			if strings.TrimSpace(f.Name) == "" {
 				f.Name = existing.Name
 			}
+			if strings.TrimSpace(f.Avatar) == "" {
+				f.Avatar = existing.Avatar
+			}
 			if f.AddedAt == "" {
 				f.AddedAt = existing.AddedAt
 			}
@@ -458,7 +466,7 @@ func (fs *fileStore) updateFriendMeta(deviceID string, name *string, manualLANAd
 	return Friend{}, false, nil
 }
 
-func (fs *fileStore) syncPeerInfo(deviceID, deviceName string, lanAddrs []string, cats []FriendCat, touchContact bool) error {
+func (fs *fileStore) syncPeerInfo(deviceID, deviceName, avatar string, lanAddrs []string, cats []FriendCat, touchContact bool) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	for i := range fs.state.Friends {
@@ -467,6 +475,9 @@ func (fs *fileStore) syncPeerInfo(deviceID, deviceName string, lanAddrs []string
 		}
 		if strings.TrimSpace(deviceName) != "" {
 			fs.state.Friends[i].DeviceName = strings.TrimSpace(deviceName)
+		}
+		if cleanAva := store.SanitizeUserAvatarLenient(avatar); cleanAva != "" {
+			fs.state.Friends[i].Avatar = cleanAva
 		}
 		if lanAddrs != nil {
 			fs.state.Friends[i].LANAddrs = cleanAddrList(lanAddrs)

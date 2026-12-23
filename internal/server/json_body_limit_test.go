@@ -291,6 +291,7 @@ func TestJSONBodyLimitReturns413AcrossWriteEndpoints(t *testing.T) {
 		{"web-search config", http.MethodPut, "/api/v1/web-search/config", defaultJSONBodyLimitBytes, true},
 		{"web-search direct", http.MethodPost, "/api/v1/web-search/search", defaultJSONBodyLimitBytes, false},
 		{"friends profile", http.MethodPatch, "/api/v1/friends/profile", defaultJSONBodyLimitBytes, true},
+		{"user profile", http.MethodPut, "/api/v1/user-profile", defaultJSONBodyLimitBytes, true},
 		{"library mcp router", http.MethodPut, "/api/v1/library/mcp/router", defaultJSONBodyLimitBytes, true},
 		{"library instruction set", http.MethodPost, "/api/v1/library/instructions/sets", largeJSONBodyLimitBytes, true},
 		{"topics create", http.MethodPost, "/api/v1/topics", defaultJSONBodyLimitBytes, false},

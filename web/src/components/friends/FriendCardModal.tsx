@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { FriendCard } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatar } from "../../ui/HumanAvatar";
 import { friendCatToAgent } from "./friendsUtils";
 
 export interface FriendCardModalProps {
@@ -84,18 +85,24 @@ function FriendPassTicket({
 
         <div className="friends-pass-bottom">
           <span className="friends-pass-host">
+            <HumanAvatar
+              name={card.displayName}
+              avatar={card.avatar}
+              seed={card.deviceId || card.displayName}
+              size={22}
+            />
+            <span className="friends-pass-host-name">
+              {card.displayName}
+              {card.exposedCats.length > 0
+                ? L(` · ${card.exposedCats.length} 只猫`, ` · ${card.exposedCats.length} cats`)
+                : ""}
+            </span>
             <span className="friends-cat-stack">
               {card.exposedCats.slice(0, 4).map((c) => (
                 <span key={c.id || c.name} title={c.name}>
                   <AgentAvatar agent={friendCatToAgent(c)} size={AVATAR_SIZE.compact} />
                 </span>
               ))}
-            </span>
-            <span className="friends-pass-host-name">
-              {card.displayName}
-              {card.exposedCats.length > 0
-                ? L(` · ${card.exposedCats.length} 只猫`, ` · ${card.exposedCats.length} cats`)
-                : ""}
             </span>
           </span>
           <span className="friends-pass-e2ee">E2EE</span>

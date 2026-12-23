@@ -24,6 +24,19 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 	if len(reserved) > 0 {
 		mgr.SetReservedPorts(reserved...)
 	}
+	// Sync persisted user profile (settings table) into friends.json on startup if set.
+	if prof, err := s.store.GetUserProfile(context.Background()); err == nil && (prof.Name != "" || prof.Avatar != "") {
+		var namePtr, avatarPtr *string
+		if prof.Name != "" {
+			n := prof.Name
+			namePtr = &n
+		}
+		if prof.Avatar != "" {
+			a := prof.Avatar
+			avatarPtr = &a
+		}
+		_, _ = mgr.UpdateUserProfile(context.Background(), namePtr, avatarPtr)
+	}
 	if s.engine != nil {
 		mgr.SetIncomingHandler(func(ctx context.Context, msg friends.IncomingMessage) (friends.IncomingResult, error) {
 			var matchedTopicID string
@@ -110,7 +123,11 @@ func (s *Server) handleGetFriends(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.remoteState.friends.Snapshot(r.Context()))
+	snap := s.remoteState.friends.Snapshot(r.Context())
+	prof := s.resolveUserProfile(r.Context())
+	snap.Profile.DisplayName = prof.Name
+	snap.Profile.Avatar = prof.Avatar
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +137,7 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 	}
 	var body struct {
 		DisplayName    *string   `json:"displayName"`
+		Avatar         *string   `json:"avatar"`
 		DefaultCatID   *string   `json:"defaultCatId"`
 		ExposedCatIDs  *[]string `json:"exposedCatIds"`
 		AcceptRequests *bool     `json:"acceptRequests"`
@@ -131,11 +149,24 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		writeDecodeErr(w, err, "invalid json body")
 		return
 	}
+	var cleanNamePtr *string
 	if body.DisplayName != nil {
-		if err := store.CheckMaxRunes("displayName", *body.DisplayName, store.MaxTitleRunes); err != nil {
+		if err := store.CheckMaxRunes("displayName", *body.DisplayName, store.MaxUserNameRunes); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if clean := store.SanitizeUserName(*body.DisplayName); clean != "" {
+			cleanNamePtr = &clean
+		}
+	}
+	var cleanAvatarPtr *string
+	if body.Avatar != nil {
+		clean, err := store.SanitizeUserAvatar(*body.Avatar)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		cleanAvatarPtr = &clean
 	}
 	snap, err := s.remoteState.friends.UpdateProfile(
 		r.Context(),
@@ -151,6 +182,19 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if cleanAvatarPtr != nil {
+		if updatedSnap, aerr := s.remoteState.friends.UpdateUserProfile(r.Context(), nil, cleanAvatarPtr); aerr == nil {
+			snap = updatedSnap
+		}
+	}
+	if cleanNamePtr != nil || cleanAvatarPtr != nil {
+		_, _ = s.store.SetUserProfile(r.Context(), cleanNamePtr, cleanAvatarPtr)
+		resolved := s.resolveUserProfile(r.Context())
+		snap.Profile.DisplayName = resolved.Name
+		snap.Profile.Avatar = resolved.Avatar
+		s.publishUserProfileUpdated(resolved)
+		s.broadcastGroupProfileAsync()
+	}
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -164,6 +208,9 @@ func (s *Server) handleGetFriendCard(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	prof := s.resolveUserProfile(r.Context())
+	card.DisplayName = prof.Name
+	card.Avatar = prof.Avatar
 	writeJSON(w, http.StatusOK, card)
 }
 

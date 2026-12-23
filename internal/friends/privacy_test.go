@@ -78,7 +78,7 @@ func TestFriendPrivacySettings(t *testing.T) {
 		t.Fatalf("clear failed: %+v", cats)
 	}
 	for i, list := range [][]FriendCat{nil, {}, nil} {
-		if err := fm.store.syncPeerInfo(peer.DeviceID, "", nil, sanitizeFriendCats(list), false); err != nil {
+		if err := fm.store.syncPeerInfo(peer.DeviceID, "", "", nil, sanitizeFriendCats(list), false); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := fm.GetFriend(peer.DeviceID); (len(got.Cats) > 0) != (i == 0) {
@@ -98,7 +98,7 @@ func TestSyncPeerInfoExplicitEmptyCatsClearsCachedResidue(t *testing.T) {
 	if err := fm.store.upsertFriend(peer); err != nil {
 		t.Fatal(err)
 	}
-	if err := fm.store.syncPeerInfo(peer.DeviceID, "", nil, sanitizeFriendCats([]FriendCat{}), false); err != nil {
+	if err := fm.store.syncPeerInfo(peer.DeviceID, "", "", nil, sanitizeFriendCats([]FriendCat{}), false); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := fm.GetFriend(peer.DeviceID)
@@ -106,10 +106,10 @@ func TestSyncPeerInfoExplicitEmptyCatsClearsCachedResidue(t *testing.T) {
 		t.Fatalf("explicit [] from peer sync must clear cached cats, got %#v", got.Cats)
 	}
 	// Restore and verify nil omission preserves existing cats.
-	if err := fm.store.syncPeerInfo(peer.DeviceID, "", nil, []FriendCat{{ID: "old", Name: "旧猫"}}, false); err != nil {
+	if err := fm.store.syncPeerInfo(peer.DeviceID, "", "", nil, []FriendCat{{ID: "old", Name: "旧猫"}}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := fm.store.syncPeerInfo(peer.DeviceID, "", nil, sanitizeFriendCats(nil), false); err != nil {
+	if err := fm.store.syncPeerInfo(peer.DeviceID, "", "", nil, sanitizeFriendCats(nil), false); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = fm.GetFriend(peer.DeviceID)

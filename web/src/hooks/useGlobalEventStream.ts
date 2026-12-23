@@ -189,6 +189,7 @@ function buildGlobalEventHandlers(params: {
       if (!snap.agents) void workspace.refreshAgents();
       if (!snap.presets?.length) void prefs.refreshUIStyle();
     },
+    onUserProfileUpdated: prefs.applyUserProfile,
     onCompanionUpdated: extras.setCompanion,
     onFriendsUpdated: extras.setFriendsSnapshot,
     onGroupsUpdated: extras.setGroupsSnapshot,
@@ -330,6 +331,7 @@ export function useGlobalEventStream({
     );
   }, [
     prefs.applyUIStyleSnapshot,
+    prefs.applyUserProfile,
     workspace.applyGroups,
     prefs.refreshUIStyle,
     workspace.refreshAgents,

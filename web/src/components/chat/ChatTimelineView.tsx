@@ -5,6 +5,7 @@ import {
   type ActiveAgentState,
   type Agent,
   type Approval,
+  type CatGroupMember,
   type DetectedHarness,
   type Message,
   type Topic,
@@ -62,6 +63,7 @@ interface ChatTimelineViewProps {
   spawnedByMessage: Map<string, Topic[]>;
   isCompanionTopic: boolean;
   isFriendTopic: boolean;
+  groupMembers?: readonly CatGroupMember[];
   friendHostCatName?: string;
   friendTargets?: readonly FriendDirectTarget[];
   orderedMessages?: readonly Message[];
@@ -127,6 +129,7 @@ function TimelineEmptyState({
   harnesses: DetectedHarness[];
   isCompanionTopic: boolean;
   isFriendTopic: boolean;
+  groupMembers?: readonly CatGroupMember[];
   friendHostCatName?: string;
   friendTargets?: readonly FriendDirectTarget[];
   onMigrationStarted?: (topic: Topic) => void;
@@ -303,6 +306,7 @@ function TimelineItemEntry({
       onSpawnFromMessage={viewProps.onSpawnFromMessage}
       onSelectTopic={viewProps.onSelectTopic}
       friendTargets={viewProps.friendTargets}
+      groupMembers={viewProps.groupMembers}
       friendHostCatName={viewProps.friendHostCatName}
       humanDirectAlreadyResent={humanDirectAlreadyResent}
       onContinueDirect={viewProps.onContinueDirect}

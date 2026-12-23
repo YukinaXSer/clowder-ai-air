@@ -12,6 +12,7 @@ import {
 import { resolveGroupMemberOwnerTags } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatar } from "../../ui/HumanAvatar";
 import { GroupCreateModal } from "./GroupCreateModal";
 import "./GroupInspectorPanel.css";
 
@@ -57,10 +58,13 @@ function GroupMembersSection({
           return (
             <div key={m.deviceId} className="grp-member-row">
               <div className="grp-member-top">
-                <span className="grp-human-ava is-sm">
-                  {displayName.slice(0, 1)}
-                  <span className={`grp-h-dot${m.online || isMe ? " is-online" : ""}`} />
-                </span>
+                <HumanAvatar
+                  name={displayName}
+                  avatar={m.avatar}
+                  seed={isMe ? "me" : m.deviceId || displayName}
+                  size={24}
+                  badge={<span className={`grp-h-dot${m.online || isMe ? " is-online" : ""}`} />}
+                />
                 <span className="grp-member-name">
                   {ownerTag}
                   {isMe ? L("（我）", " (You)") : ""}

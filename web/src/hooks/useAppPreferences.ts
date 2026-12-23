@@ -8,6 +8,7 @@ import {
   type LocalePref,
   type UIStyle,
   type UIStyleSnapshot,
+  type UserProfile,
 } from "../lib/api";
 import { syncDesktopWindowAppearance } from "../lib/desktopBridge";
 import { installDesktopExternalLinkInterceptor } from "../lib/externalLink";
@@ -53,7 +54,9 @@ import {
   DEFAULT_CAT_CAFE_PRESETS,
   localizeCatCafePresets,
   readCachedUIStyle,
+  readCachedUserProfile,
   writeCachedUIStyle,
+  writeCachedUserProfile,
 } from "../lib/uiStyle";
 
 function readInitialTheme(): ThemePref {
@@ -167,16 +170,23 @@ function useUIStyleAndLocale(onAgentsSnapshot: (agents: Agent[]) => void) {
   const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
     localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, initialLocaleCache.resolvedLocale),
   );
+  const [userProfile, setUserProfile] = useState<UserProfile>(readCachedUserProfile);
   const onAgentsSnapshotRef = useRef(onAgentsSnapshot);
   onAgentsSnapshotRef.current = onAgentsSnapshot;
+
+  const applyUserProfile = useCallback((prof: UserProfile) => {
+    setUserProfile(prof);
+    writeCachedUserProfile(prof);
+  }, []);
 
   const applyUIStyleSnapshot = useCallback((snap: UIStyleSnapshot) => {
     if (snap.style) setUIStyle(snap.style);
     if (snap.locale !== undefined) setLocalePref(normalizeLocalePref(snap.locale));
     if (snap.resolvedLocale !== undefined) setResolvedLocale(normalizeResolvedLocale(snap.resolvedLocale));
     if (snap.presets?.length) setCatPresets(snap.presets);
+    if (snap.userProfile) applyUserProfile(snap.userProfile);
     if (snap.agents) onAgentsSnapshotRef.current(snap.agents);
-  }, []);
+  }, [applyUserProfile]);
 
   const refreshUIStyle = useCallback(async () => {
     try {
@@ -196,7 +206,24 @@ function useUIStyleAndLocale(onAgentsSnapshot: (agents: Agent[]) => void) {
     [applyUIStyleSnapshot],
   );
 
-  const uiStyleCtxValue = useMemo(() => ({ uiStyle, presets: catPresets }), [uiStyle, catPresets]);
+  const handleUpdateUserProfile = useCallback(
+    async (patch: { name?: string; avatar?: string }) => {
+      const updated = await api.updateUserProfile(patch);
+      applyUserProfile(updated);
+      return updated;
+    },
+    [applyUserProfile],
+  );
+
+  const uiStyleCtxValue = useMemo(
+    () => ({
+      uiStyle,
+      presets: catPresets,
+      userProfile,
+      updateUserProfile: handleUpdateUserProfile,
+    }),
+    [uiStyle, catPresets, userProfile, handleUpdateUserProfile],
+  );
   const i18nCtxValue = useMemo(
     () => createI18nContextValue(localePref, resolvedLocale),
     [localePref, resolvedLocale],
@@ -204,6 +231,7 @@ function useUIStyleAndLocale(onAgentsSnapshot: (agents: Agent[]) => void) {
 
   return {
     uiStyle, localePref, resolvedLocale, catPresets, setCatPresets,
+    userProfile, applyUserProfile, handleUpdateUserProfile,
     applyUIStyleSnapshot, refreshUIStyle, handleChangeUIStyle, handleChangeLocale,
     uiStyleCtxValue, i18nCtxValue,
   };

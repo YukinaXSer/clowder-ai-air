@@ -215,28 +215,6 @@
   background: var(--danger-tint);
 }
 
-.grp-human-ava {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: var(--selected);
-  color: var(--ink-strong);
-  font-size: 0.82143rem;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  flex-shrink: 0;
-}
-
-.grp-human-ava.is-sm {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 0.78571rem;
-}
-
 .grp-h-dot {
   position: absolute;
   right: -1px;

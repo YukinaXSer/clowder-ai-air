@@ -46,20 +46,21 @@ type GroupFileRef struct {
 // Only pure dialogue text, mentions, file refs, and lightweight group metadata ever cross the hub —
 // local agent tool traces and thinking steps NEVER leave the host machine.
 type WireMessage struct {
-	Version    int                 `json:"v"`
-	Kind       string              `json:"kind"`                 // "chat" | "rename" | "profile" | "system"
-	SenderKind string              `json:"senderKind,omitempty"` // "human" | "cat"
-	SenderName string              `json:"senderName,omitempty"` // human display name
-	CatID      string              `json:"catId,omitempty"`
-	CatName    string              `json:"catName,omitempty"`
-	CatColor   string              `json:"catColor,omitempty"`
-	CatAdapter string              `json:"catAdapter,omitempty"`
-	ReplyTo    string              `json:"replyTo,omitempty"`
-	Text       string              `json:"text,omitempty"`
-	Mentions   []GroupMention      `json:"mentions,omitempty"`
-	Files      []GroupFileRef      `json:"files,omitempty"`
-	GroupName  string              `json:"groupName,omitempty"` // populated on kind=="rename"
-	SenderCats []store.CatGroupCat `json:"senderCats,omitempty"`
+	Version      int                 `json:"v"`
+	Kind         string              `json:"kind"`                   // "chat" | "rename" | "profile" | "system"
+	SenderKind   string              `json:"senderKind,omitempty"`   // "human" | "cat"
+	SenderName   string              `json:"senderName,omitempty"`   // human display name
+	SenderAvatar string              `json:"senderAvatar,omitempty"` // human avatar (synced on profile/invite/chat)
+	CatID        string              `json:"catId,omitempty"`
+	CatName      string              `json:"catName,omitempty"`
+	CatColor     string              `json:"catColor,omitempty"`
+	CatAdapter   string              `json:"catAdapter,omitempty"`
+	ReplyTo      string              `json:"replyTo,omitempty"`
+	Text         string              `json:"text,omitempty"`
+	Mentions     []GroupMention      `json:"mentions,omitempty"`
+	Files        []GroupFileRef      `json:"files,omitempty"`
+	GroupName    string              `json:"groupName,omitempty"` // populated on kind=="rename"
+	SenderCats   []store.CatGroupCat `json:"senderCats,omitempty"`
 }
 
 // InvitePayload is encrypted inside sealedInvite so offline invitees auto-join on reconnect.
@@ -73,11 +74,12 @@ type InvitePayload struct {
 	Members     []InviteMemberHint `json:"members,omitempty"`
 }
 
-// InviteMemberHint shares known display names and exposed cats of existing members on invite.
+// InviteMemberHint shares known display names, avatars and exposed cats of existing members on invite.
 type InviteMemberHint struct {
 	DeviceID    string              `json:"deviceId"`
 	SignPub     string              `json:"signPub,omitempty"`
 	DisplayName string              `json:"displayName,omitempty"`
+	Avatar      string              `json:"avatar,omitempty"`
 	Cats        []store.CatGroupCat `json:"cats,omitempty"`
 }
 

@@ -10,6 +10,7 @@ import {
 } from "../../lib/friendPrivacy";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { HumanAvatar } from "../../ui/HumanAvatar";
 import { friendCatToAgent, shellQuote } from "./friendsUtils";
 
 export interface FriendDetailPaneProps {
@@ -155,10 +156,14 @@ function FriendDetailHero({
   return (
     <div className="friends-hero">
       <div className="friends-hero-left">
-        <span className="friends-host-badge is-lg">
-          {(friend.name || "?").slice(0, 1)}
-          <span className={`friends-status-dot is-${friend.status}`} />
-        </span>
+        <HumanAvatar
+          name={friend.name}
+          avatar={friend.avatar}
+          seed={friend.deviceId || friend.name}
+          size={44}
+          fallbackInitial="?"
+          badge={<span className={`friends-status-dot is-${friend.status}`} />}
+        />
         <div style={{ minWidth: 0 }}>
           <div className="friends-hero-title-row">
             <span className="friends-hero-name">{friend.name}</span>
