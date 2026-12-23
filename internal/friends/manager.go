@@ -476,6 +476,30 @@ func (m *Manager) ExposedCatsForFriend(ctx context.Context, deviceID string) ([]
 	return m.exposedCatsForFriend(ctx, deviceID, make(map[string]bool))
 }
 
+// ExposedCatsForConfirmedFriend atomically checks that deviceID is still a trusted friend
+// and computes the exact cats visible to that friend from the same friend record, ensuring
+// a concurrently removed friend never falls back to the global exposed-cat list.
+func (m *Manager) ExposedCatsForConfirmedFriend(ctx context.Context, deviceID string) (Friend, []FriendCat, bool) {
+	f, ok := m.store.getFriend(deviceID)
+	if !ok {
+		return Friend{}, nil, false
+	}
+	global, _ := m.localExposedCats(ctx, make(map[string]bool))
+	allowed := make(map[string]bool, len(f.ExposedCatIDs))
+	for _, id := range f.ExposedCatIDs {
+		allowed[id] = true
+	}
+	cats := make([]FriendCat, 0, len(global))
+	for _, cat := range global {
+		if len(allowed) > 0 && !allowed[cat.ID] {
+			continue
+		}
+		cat.IsDefault = false
+		cats = append(cats, cat)
+	}
+	return f, cats, true
+}
+
 func (m *Manager) exposedCatsForFriend(ctx context.Context, deviceID string, callable map[string]bool) ([]FriendCat, string) {
 	global, _ := m.localExposedCats(ctx, callable)
 	f, _ := m.store.getFriend(deviceID)

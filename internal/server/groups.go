@@ -111,16 +111,7 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 		},
 	)
 
-	mgr.SetFriendSignPubProvider(func(deviceID string) (string, bool) {
-		if s.remoteState.friends == nil {
-			return "", false
-		}
-		f, ok := s.remoteState.friends.GetFriend(deviceID)
-		if !ok || strings.TrimSpace(f.SignPub) == "" {
-			return "", false
-		}
-		return strings.TrimSpace(f.SignPub), true
-	})
+	s.bindGroupFriendProviders(mgr)
 
 	mgr.SetObservers(
 		func(snap friends.GroupSnapshotView) {
@@ -206,6 +197,36 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 			},
 		)
 	}
+}
+
+func (s *Server) bindGroupFriendProviders(mgr *friends.GroupManager) {
+	mgr.SetFriendSignPubProvider(func(deviceID string) (string, bool) {
+		if s.remoteState.friends == nil {
+			return "", false
+		}
+		f, ok := s.remoteState.friends.GetFriend(deviceID)
+		if !ok || strings.TrimSpace(f.SignPub) == "" {
+			return "", false
+		}
+		return strings.TrimSpace(f.SignPub), true
+	})
+
+	mgr.SetFriendExposedCatsProvider(func(ctx context.Context, deviceID string) ([]string, bool) {
+		if s.remoteState.friends == nil {
+			return nil, false
+		}
+		_, exposed, ok := s.remoteState.friends.ExposedCatsForConfirmedFriend(ctx, deviceID)
+		if !ok {
+			return nil, false
+		}
+		ids := make([]string, 0, len(exposed))
+		for _, c := range exposed {
+			if cid := strings.TrimSpace(c.ID); cid != "" {
+				ids = append(ids, cid)
+			}
+		}
+		return ids, true
+	})
 }
 
 func (s *Server) groupMyDeviceID() string {
@@ -646,6 +667,27 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "seq": rec.Seq, "groupId": g.ID, "files": len(refs)})
 }
 
+func friendToInviteTarget(f friends.Friend) friends.InviteTarget {
+	cats := make([]store.CatGroupCat, 0, len(f.Cats))
+	for _, c := range f.Cats {
+		cats = append(cats, store.CatGroupCat{
+			ID:      c.ID,
+			Name:    c.Name,
+			Color:   c.Color,
+			Avatar:  c.Avatar,
+			Adapter: c.Adapter,
+		})
+	}
+	// Never propagate local-only friend alias (f.Name) into remote group invites or system notices;
+	// the invited peer publishes its own public DisplayName via profile sync upon joining.
+	return friends.InviteTarget{
+		DeviceID: f.DeviceID,
+		SignPub:  f.SignPub,
+		Avatar:   f.Avatar,
+		Cats:     cats,
+	}
+}
+
 func (s *Server) resolveFriendInviteTargets(ctx context.Context, queries []string) []friends.InviteTarget {
 	if s.remoteState.friends == nil || len(queries) == 0 {
 		return nil
@@ -658,32 +700,31 @@ func (s *Server) resolveFriendInviteTargets(ctx context.Context, queries []strin
 		if q == "" {
 			continue
 		}
-		for _, f := range allFriends {
-			if f.DeviceID == q || strings.EqualFold(f.Name, q) {
-				if _, dup := seen[f.DeviceID]; dup {
-					break
-				}
-				seen[f.DeviceID] = struct{}{}
-				cats := make([]store.CatGroupCat, 0, len(f.Cats))
-				for _, c := range f.Cats {
-					cats = append(cats, store.CatGroupCat{
-						ID:      c.ID,
-						Name:    c.Name,
-						Color:   c.Color,
-						Avatar:  c.Avatar,
-						Adapter: c.Adapter,
-					})
-				}
-				out = append(out, friends.InviteTarget{
-					DeviceID:    f.DeviceID,
-					SignPub:     f.SignPub,
-					DisplayName: f.Name,
-					Avatar:      f.Avatar,
-					Cats:        cats,
-				})
+		var matched *friends.Friend
+		// Always resolve exact DeviceID first so a friend whose local alias matches another
+		// friend's DeviceID can never hijack the invite target.
+		for i := range allFriends {
+			if allFriends[i].DeviceID == q {
+				matched = &allFriends[i]
 				break
 			}
 		}
+		if matched == nil {
+			for i := range allFriends {
+				if strings.EqualFold(allFriends[i].Name, q) {
+					matched = &allFriends[i]
+					break
+				}
+			}
+		}
+		if matched == nil {
+			continue
+		}
+		if _, dup := seen[matched.DeviceID]; dup {
+			continue
+		}
+		seen[matched.DeviceID] = struct{}{}
+		out = append(out, friendToInviteTarget(*matched))
 	}
 	return out
 }

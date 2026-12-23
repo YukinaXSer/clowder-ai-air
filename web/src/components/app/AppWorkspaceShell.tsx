@@ -185,6 +185,7 @@ function AppSidebarSlot({
         companionTopic={companionTopic}
         onOpenCompanion={handlers.onOpenCompanion}
         catGroups={extras.groupsSnapshot?.groups ?? []}
+        friends={extras.friendsSnapshot?.friends ?? []}
         onOpenCreateGroup={() => setCreateGroupOpen(true)}
         topicPendingCounts={windowState.topicPendingCounts}
         activeScheduleTopicIds={workspace.activeScheduleTopicIds}
@@ -357,7 +358,7 @@ function AppSecondaryView(props: SecondaryViewProps) {
           onSnapshotChange={extras.setFriendsSnapshot}
           onOpenFriendTopic={async (deviceId) => {
             const tp = await api.ensureFriendTopic(deviceId);
-            await workspace.refreshTopics();
+            await Promise.all([workspace.refreshTopics(), extras.refreshGroups()]);
             nav.openTopicById(tp.id);
           }}
         />

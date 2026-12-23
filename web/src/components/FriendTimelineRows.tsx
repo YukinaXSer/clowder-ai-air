@@ -52,7 +52,7 @@ export function FriendPeerTopicChip({
         className={className}
         disabled={opening}
         aria-busy={opening || undefined}
-        title={L(`打开好友「${peerLabel}」的独立话题`, `Open friend topic "${peerLabel}"`)}
+        title={L(`打开与「${peerLabel}」的对话`, `Open chat with "${peerLabel}"`)}
         onClick={() => {
           if (opening) return;
           setOpening(true);

@@ -45,6 +45,11 @@ type FriendCheckProvider func(deviceID string) bool
 // FriendSignPubProvider returns the pinned base64url P-256 SignPub for a trusted local friend.
 type FriendSignPubProvider func(deviceID string) (signPubB64 string, ok bool)
 
+// FriendExposedCatsProvider returns the cat IDs this host explicitly exposes to a given friend.
+// When ok is true, the returned slice (even when empty) is authoritative and must NOT fall back
+// to exposing hidden local cats.
+type FriendExposedCatsProvider func(ctx context.Context, deviceID string) (catIDs []string, ok bool)
+
 // IncomingMessageHandler persists a decrypted group message into the local topic and dispatches any @-wakes.
 type IncomingMessageHandler func(ctx context.Context, ev IncomingMessageEvent) error
 
@@ -70,21 +75,22 @@ type GroupManager struct {
 	attachmentsDir string
 	httpClient     *http.Client
 
-	mu              sync.RWMutex
-	dataDir         string
-	visualsDir      string
-	profileFn       LocalProfileProvider
-	isFriendFn      FriendCheckProvider
-	friendSignPubFn FriendSignPubProvider
-	onIncomingFn    IncomingMessageHandler
-	ensureTopicFn   TopicEnsurer
-	renameTopicFn   TopicRenamer
-	deleteTopicFn   TopicDeleter
-	onUpdatedFn     func(GroupSnapshotView)
-	onWorkingFn     func(groupID string, working []WorkingPayload)
-	workingByGroup  map[string]map[string]workingEntry // groupID -> "deviceId|catName" -> entry
-	fileIndexMu     sync.Mutex
-	syncMu          sync.Mutex
+	mu                  sync.RWMutex
+	dataDir             string
+	visualsDir          string
+	profileFn           LocalProfileProvider
+	isFriendFn          FriendCheckProvider
+	friendSignPubFn     FriendSignPubProvider
+	friendExposedCatsFn FriendExposedCatsProvider
+	onIncomingFn        IncomingMessageHandler
+	ensureTopicFn       TopicEnsurer
+	renameTopicFn       TopicRenamer
+	deleteTopicFn       TopicDeleter
+	onUpdatedFn         func(GroupSnapshotView)
+	onWorkingFn         func(groupID string, working []WorkingPayload)
+	workingByGroup      map[string]map[string]workingEntry // groupID -> "deviceId|catName" -> entry
+	fileIndexMu         sync.Mutex
+	syncMu              sync.Mutex
 }
 
 // NewManager creates a Cat Groups manager backed by the local SQLite store and relay manager.
@@ -114,6 +120,14 @@ func NewGroupManager(st *store.Store, relayMgr *relay.Manager, attachmentsDir st
 func (m *GroupManager) SetFriendSignPubProvider(fn FriendSignPubProvider) {
 	m.mu.Lock()
 	m.friendSignPubFn = fn
+	m.mu.Unlock()
+}
+
+// SetFriendExposedCatsProvider registers the per-friend exposed-cat privacy policy lookup used
+// when auto-accepting a friend's group invite so hidden cats are never leaked into a group.
+func (m *GroupManager) SetFriendExposedCatsProvider(fn FriendExposedCatsProvider) {
+	m.mu.Lock()
+	m.friendExposedCatsFn = fn
 	m.mu.Unlock()
 }
 
@@ -222,6 +236,23 @@ func (m *GroupManager) friendSignPub(deviceID string) (string, bool) {
 		return "", false
 	}
 	return pub, true
+}
+
+func (m *GroupManager) friendExposedCats(ctx context.Context, deviceID string) ([]string, bool) {
+	m.mu.RLock()
+	fn := m.friendExposedCatsFn
+	m.mu.RUnlock()
+	if fn == nil {
+		return nil, false
+	}
+	cats, ok := fn(ctx, deviceID)
+	if !ok {
+		return nil, false
+	}
+	if cats == nil {
+		return []string{}, true
+	}
+	return cats, true
 }
 
 func (m *GroupManager) myDeviceID() string {
@@ -463,8 +494,11 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 		return GroupView{}, err
 	}
 	myName, myAvatar, allCats := m.localProfile(ctx)
-	if len(myCatIDs) == 0 && len(allCats) > 0 {
+	if myCatIDs == nil && len(allCats) > 0 {
 		myCatIDs = []string{allCats[0].ID}
+	}
+	if myCatIDs == nil {
+		myCatIDs = []string{}
 	}
 	topicID := ""
 	m.mu.RLock()
@@ -505,11 +539,29 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 		Online:        true,
 	})
 
+	invitedCount := 0
+	var firstInviteErr error
+	var failedInviteIDs []string
 	for _, t := range targets {
-		if strings.TrimSpace(t.DeviceID) == "" || t.DeviceID == myID {
+		tid := strings.TrimSpace(t.DeviceID)
+		if tid == "" || tid == myID {
 			continue
 		}
-		_ = m.InviteMember(ctx, g.ID, t)
+		if err := m.InviteMember(ctx, g.ID, t); err != nil {
+			if firstInviteErr == nil {
+				firstInviteErr = err
+			}
+			failedInviteIDs = append(failedInviteIDs, tid)
+			continue
+		}
+		invitedCount++
+	}
+	// Roll back only when NO remote peer was successfully added to the room (e.g. 2-person chat
+	// or every invite failed), so we never leave an orphan 1-person room while also never
+	// abandoning a partially-formed multi-person group where an earlier peer already joined.
+	if firstInviteErr != nil && invitedCount == 0 {
+		m.rollbackCreatedGroup(ctx, g)
+		return GroupView{}, fmt.Errorf("邀请好友入群失败: %w", firstInviteErr)
 	}
 	// Send initial profile/system announcement so all invitees know group name, creator avatar & cats.
 	_, _ = m.sendWireMessage(ctx, g, WireMessage{
@@ -526,10 +578,11 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 	m.notifyUpdated(ctx)
 	for _, v := range m.Snapshot(ctx).Groups {
 		if v.ID == g.ID {
+			v.FailedInviteDeviceIDs = failedInviteIDs
 			return v, nil
 		}
 	}
-	return GroupView{ID: g.ID, TopicID: g.TopicID, Name: g.Name}, nil
+	return GroupView{ID: g.ID, TopicID: g.TopicID, Name: g.Name, FailedInviteDeviceIDs: failedInviteIDs}, nil
 }
 
 // InviteMember invites a friend into an existing group equally (no owner role required).
@@ -595,12 +648,29 @@ func (m *GroupManager) InviteMember(ctx context.Context, groupID string, target 
 			SenderName:   myName,
 			SenderAvatar: myAvatar,
 			SenderCats:   m.filterMyCats(ctx, g.MyCatIDs),
-			Text:         fmt.Sprintf("%s 邀请了 %s 加入群聊", myName, strings.TrimSpace(target.DisplayName)),
+			Text:         fmt.Sprintf("%s 邀请了新成员加入群聊", myName),
 		})
 	}
 	m.reconcileRelayWatch(ctx)
 	m.notifyUpdated(ctx)
 	return nil
+}
+
+// rollbackCreatedGroup cleans up a freshly created hub room and local metadata/topic
+// when initial member invitations fail, preventing orphan 1-person rooms.
+func (m *GroupManager) rollbackCreatedGroup(ctx context.Context, g store.CatGroup) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = m.doHubJSON(cleanupCtx, g.HubURL, http.MethodDelete, "/relay/rooms/"+url.PathEscape(g.ID)+"/members/me", nil, nil)
+	_ = m.store.DeleteCatGroup(cleanupCtx, g.ID)
+	m.mu.RLock()
+	delTopic := m.deleteTopicFn
+	m.mu.RUnlock()
+	if delTopic != nil && g.TopicID != "" {
+		_ = delTopic(cleanupCtx, g.TopicID)
+	}
+	m.reconcileRelayWatch(cleanupCtx)
+	m.notifyUpdated(cleanupCtx)
 }
 
 // UpdateGroupSettings updates group name, local exposed cats in this group, or local wake policy.

@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isCompanionDailyTopic, type Topic } from "../lib/api";
+import { isCompanionDailyTopic, isFriendTopic, isGroupTopic, type Topic } from "../lib/api";
 import { computeVerticalFocusIndex } from "../lib/sidebarKeyboard";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
 import { getTopicDisplayTitle } from "../lib/topicTitle";
@@ -339,7 +339,7 @@ function TopicContextPrimaryActions({
           </button>
         </>
       )}
-      {!topic.archived && (
+      {!topic.archived && !isFriendTopic(topic) && !isGroupTopic(topic) && (
         <button
           type="button"
           role="menuitem"

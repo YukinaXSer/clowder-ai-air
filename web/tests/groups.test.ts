@@ -57,4 +57,20 @@ describe("cat groups client helpers", () => {
     assert.ok(topicListMatch, "SidebarParts.tsx must render .topic-list scroll container");
     assert.match(topicListMatch[1], /\{catGroupsSection\}/);
   });
+
+  it("excludes legacy friend topics from Uncategorized projects and folds them into Friends & Groups", () => {
+    const stateSrc = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/useSidebarState.ts"), "utf8");
+    const groupsSecSrc = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarCatGroups.tsx"), "utf8");
+    const ctxMenuSrc = fs.readFileSync(path.join(SRC_DIR, "ui/TopicContextMenu.tsx"), "utf8");
+    const mobileSrc = fs.readFileSync(path.join(SRC_DIR, "components/mobile/MobileTopicsSheet.tsx"), "utf8");
+    const inboxSrc = fs.readFileSync(path.join(SRC_DIR, "lib/inbox.ts"), "utf8");
+
+    assert.match(stateSrc, /!isGroupTopic\(t\)\s*&&\s*!isFriendTopic\(t\)/);
+    assert.match(groupsSecSrc, /好友与群聊/);
+    assert.match(groupsSecSrc, /Friends & Groups/);
+    assert.match(groupsSecSrc, /legacyFriendTopics/);
+    assert.match(ctxMenuSrc, /!topic\.archived\s*&&\s*!isFriendTopic\(topic\)\s*&&\s*!isGroupTopic\(topic\)/);
+    assert.match(mobileSrc, /title=\{L\("好友与群聊", "Friends & Groups"\)\}/);
+    assert.match(inboxSrc, /isGroupTopic\(tp\)\s*\|\|\s*isFriendTopic\(tp\)/);
+  });
 });

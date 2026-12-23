@@ -4,6 +4,7 @@ import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { touchActiveAgentEvent } from "../lib/agentSilence";
 import {
   api,
+  isFriendTopic,
   isGroupTopic,
   subscribeTopicEvents,
   type ActiveAgentState,
@@ -764,7 +765,7 @@ export function useTopicStream(options: UseTopicStreamOptions) {
     if (!tp) return false;
     if ((tp.unreadCount ?? 0) > 0) return true;
     return (
-      isGroupTopic(tp) &&
+      (isGroupTopic(tp) || isFriendTopic(tp)) &&
       (tp.status === "needs_reply" || tp.status === "error" || Boolean((tp.needsReplyNote ?? "").trim()))
     );
   }, [activeViewedTopicId, topics]);

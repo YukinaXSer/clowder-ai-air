@@ -46,19 +46,20 @@ func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, TopicListOptions{}, topicListPrefetchCap)
 }
 
-// ListAttentionTopics returns active (non-archived) non-group topics that need user attention
-// (`needs_reply` or `error`), using an indexed filter so inbox refreshes do not scan
-// all topics or full-table message history. Cat-group topics surface their attention
-// indicators in the sidebar Cat Groups section rather than the Inbox (structured
-// approvals raised inside a group still surface via pendingApprovals).
+// ListAttentionTopics returns active (non-archived) non-group/non-friend topics that need user
+// attention (`needs_reply` or `error`), using an indexed filter so inbox refreshes do not scan
+// all topics or full-table message history. Both cat-group topics and legacy friend topics
+// surface their attention indicators in the sidebar "Friends & Groups" section rather than the
+// Inbox (structured approvals raised inside them still surface via pendingApprovals).
 func (s *Store) ListAttentionTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(
 		ctx,
-		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error') AND t.external_key NOT LIKE ?`,
+		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error') AND t.external_key NOT LIKE ? AND t.external_key NOT LIKE ?`,
 		topicActiveOrderClause,
 		TopicListOptions{},
 		topicAttentionPrefetchCap,
 		GroupTopicExternalKeyPrefix+"%",
+		FriendTopicExternalKeyPrefix+"%",
 	)
 }
 

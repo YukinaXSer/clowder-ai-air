@@ -78,10 +78,10 @@ func (e *Engine) reconcileGroupTopicBinding(ctx context.Context, groupID, topicI
 }
 
 // clearGroupAttentionOnRead auto-clears `needs_reply` / `error` state when the user has
-// read a cat-group topic up to its latest message, matching group-chat "read to clear @me"
-// semantics without reordering the sidebar. Pending structured approvals remain in Inbox.
+// read a Friends & Groups topic (cat group or legacy friend topic) up to its latest message,
+// matching group-chat "read to clear @me" semantics without reordering the sidebar.
 func (e *Engine) clearGroupAttentionOnRead(ctx context.Context, tp store.Topic) store.Topic {
-	if !store.IsGroupTopicExternalKey(tp.ExternalKey) || tp.UnreadCount > 0 {
+	if (!store.IsGroupTopicExternalKey(tp.ExternalKey) && !store.IsFriendTopicExternalKey(tp.ExternalKey)) || tp.UnreadCount > 0 {
 		return tp
 	}
 	if tp.Status != store.TopicNeedsReply && tp.Status != store.TopicError && strings.TrimSpace(tp.NeedsReplyNote) == "" {

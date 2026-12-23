@@ -1,6 +1,6 @@
 import { Infinity as InfinityIcon, Pin, Plus, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { Agent, Topic } from "../../lib/api";
+import { isFriendTopic, isGroupTopic, type Agent, type Topic } from "../../lib/api";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import { splitPinnedTopics } from "../../lib/sidebarView";
 import { getTopicDisplayTitle } from "../../lib/topicTitle";
@@ -101,7 +101,7 @@ function MobileTopicRow({
           <span className={`m-bs-row-sub${t.status === "error" ? " is-err" : ""}`}>
             {primaryProj
               ? `${primaryProj.name}${t.needsReplyNote || t.statusNote ? ` · ${t.needsReplyNote || t.statusNote}` : ""}`
-              : t.needsReplyNote || t.statusNote || L("纯讨论", "General")}
+              : t.needsReplyNote || t.statusNote || (isGroupTopic(t) || isFriendTopic(t) ? L("好友与群聊", "Friends & Groups") : L("纯讨论", "General"))}
           </span>
         </span>
         {t.unreadCount > 0 ? (
@@ -253,13 +253,21 @@ export function MobileTopicsSheet({
     () => splitPinnedTopics(filteredTopics, "activity"),
     [filteredTopics],
   );
-  const activeAttentionTopics = useMemo(
-    () => regularTopics.filter((t) => t.status !== "idle"),
+  const friendAndGroupTopics = useMemo(
+    () => regularTopics.filter((t) => isGroupTopic(t) || isFriendTopic(t)),
     [regularTopics],
   );
-  const recentIdleTopics = useMemo(
-    () => regularTopics.filter((t) => t.status === "idle"),
+  const regularWorkspaceTopics = useMemo(
+    () => regularTopics.filter((t) => !isGroupTopic(t) && !isFriendTopic(t)),
     [regularTopics],
+  );
+  const activeAttentionTopics = useMemo(
+    () => regularWorkspaceTopics.filter((t) => t.status !== "idle"),
+    [regularWorkspaceTopics],
+  );
+  const recentIdleTopics = useMemo(
+    () => regularWorkspaceTopics.filter((t) => t.status === "idle"),
+    [regularWorkspaceTopics],
   );
 
   return (
@@ -323,6 +331,14 @@ export function MobileTopicsSheet({
           <MobileTopicSection
             title={L("置顶", "Pinned")}
             topics={pinnedTopics}
+            activeTopicId={activeTopic?.id}
+            agentById={agentById}
+            L={L}
+            onSelectTopic={onSelectTopic}
+          />
+          <MobileTopicSection
+            title={L("好友与群聊", "Friends & Groups")}
+            topics={friendAndGroupTopics}
             activeTopicId={activeTopic?.id}
             agentById={agentById}
             L={L}

@@ -42,6 +42,7 @@ export interface CatGroupView {
   wakePolicy: CatGroupWakePolicy;
   members: CatGroupMember[];
   working?: CatGroupWorking[];
+  failedInviteDeviceIds?: string[];
   createdAt: string;
   updatedAt: string;
 }

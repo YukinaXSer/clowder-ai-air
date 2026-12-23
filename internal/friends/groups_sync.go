@@ -75,18 +75,58 @@ func (m *GroupManager) BroadcastLocalProfile(ctx context.Context) {
 
 // SyncAll discovers offline invites via /relay/rooms/mine and pulls missed messages for every joined group.
 func (m *GroupManager) SyncAll(ctx context.Context) error {
+	_, err := m.syncAll(ctx, false)
+	return err
+}
+
+// SyncRoomsStrict performs a fail-closed hub sync of room memberships and pending invites,
+// returning the authoritative member device IDs per active room directly from the hub.
+// Unlike SyncAll (used for best-effort background reconnect), hub failures are returned
+// immediately and callers evaluate membership directly from hub truth instead of stale local DB rows.
+func (m *GroupManager) SyncRoomsStrict(ctx context.Context) (map[string][]string, error) {
+	return m.syncAll(ctx, true)
+}
+
+func (m *GroupManager) syncAll(ctx context.Context, strict bool) (map[string][]string, error) {
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
 
 	hub := m.defaultHubURL()
+	if strict {
+		validated, err := m.validateHubURL(hub)
+		if err != nil {
+			return nil, err
+		}
+		hub = validated
+	}
+	activeRoomMembers := make(map[string][]string)
 	if hub != "" {
 		var mine struct {
 			Rooms []relay.RoomSummary `json:"rooms"`
 		}
-		if err := m.doHubJSON(ctx, hub, http.MethodGet, "/relay/rooms/mine", nil, &mine); err == nil {
+		err := m.doHubJSON(ctx, hub, http.MethodGet, "/relay/rooms/mine", nil, &mine)
+		if err != nil {
+			if strict {
+				return nil, err
+			}
+		} else {
 			for _, rm := range mine.Rooms {
 				if strings.TrimSpace(rm.SealedInvite) != "" {
 					_ = m.acceptSealedInvite(ctx, rm.SealedInvite)
+				}
+				if IsSafeGroupIdentifier(rm.RoomID) {
+					memberIDs := make([]string, 0, len(rm.Members))
+					for _, mem := range rm.Members {
+						if id := strings.TrimSpace(mem.DeviceID); id != "" {
+							memberIDs = append(memberIDs, id)
+						}
+					}
+					activeRoomMembers[rm.RoomID] = memberIDs
+					if len(rm.Members) > 0 {
+						if _, gerr := m.store.GetCatGroup(ctx, rm.RoomID); gerr == nil {
+							m.reconcileRoster(ctx, rm.RoomID, rm.Members)
+						}
+					}
 				}
 			}
 		}
@@ -94,14 +134,19 @@ func (m *GroupManager) SyncAll(ctx context.Context) error {
 
 	groups, err := m.store.ListCatGroups(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, g := range groups {
+		if strict {
+			if _, alive := activeRoomMembers[g.ID]; !alive {
+				continue
+			}
+		}
 		_ = m.syncGroupLocked(ctx, g.ID)
 	}
 	m.reconcileRelayWatch(ctx)
 	m.notifyUpdated(ctx)
-	return nil
+	return activeRoomMembers, nil
 }
 
 func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string) error {
@@ -150,6 +195,8 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 		topicID = existing.TopicID
 		myCatIDs = existing.MyCatIDs
 		wakePolicy = existing.WakePolicy
+	} else if exposedIDs, hasPolicy := m.friendExposedCats(ctx, fromDeviceID); hasPolicy {
+		myCatIDs = exposedIDs
 	} else {
 		_, _, allCats := m.localProfile(ctx)
 		if len(allCats) > 0 {

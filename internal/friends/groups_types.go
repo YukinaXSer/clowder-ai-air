@@ -94,18 +94,19 @@ type WorkingPayload struct {
 
 // GroupView is the complete public view of one joined cat group returned to UI/CLI.
 type GroupView struct {
-	ID            string                   `json:"id"`
-	TopicID       string                   `json:"topicId"`
-	HubURL        string                   `json:"hubUrl"`
-	Name          string                   `json:"name"`
-	Epoch         int                      `json:"epoch"`
-	LastSyncedSeq int64                    `json:"lastSyncedSeq"`
-	MyCatIDs      []string                 `json:"myCatIds"`
-	WakePolicy    store.CatGroupWakePolicy `json:"wakePolicy"`
-	Members       []store.CatGroupMember   `json:"members"`
-	Working       []WorkingPayload         `json:"working,omitempty"`
-	CreatedAt     string                   `json:"createdAt"`
-	UpdatedAt     string                   `json:"updatedAt"`
+	ID                    string                   `json:"id"`
+	TopicID               string                   `json:"topicId"`
+	HubURL                string                   `json:"hubUrl"`
+	Name                  string                   `json:"name"`
+	Epoch                 int                      `json:"epoch"`
+	LastSyncedSeq         int64                    `json:"lastSyncedSeq"`
+	MyCatIDs              []string                 `json:"myCatIds"`
+	WakePolicy            store.CatGroupWakePolicy `json:"wakePolicy"`
+	Members               []store.CatGroupMember   `json:"members"`
+	Working               []WorkingPayload         `json:"working,omitempty"`
+	FailedInviteDeviceIDs []string                 `json:"failedInviteDeviceIds,omitempty"`
+	CreatedAt             string                   `json:"createdAt"`
+	UpdatedAt             string                   `json:"updatedAt"`
 }
 
 // GroupSnapshotView is returned by GET /api/v1/groups and pushed via SSE "groups_updated".

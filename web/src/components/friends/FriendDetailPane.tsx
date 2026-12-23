@@ -98,7 +98,7 @@ function FriendReachabilityCard({
       <div className="friends-row-item">
         <div>
           <div className="friends-row-label">{L("好友备注名", "Alias")}</div>
-          <div className="friends-row-sub-text">{L("同步更新对应独立话题标题", "Also updates the friend's dedicated topic title")}</div>
+          <div className="friends-row-sub-text">{L("仅本机显示的备注名称", "Local display alias for this friend")}</div>
         </div>
         <input className="friends-inline-input" value={aliasDraft} onChange={(e) => onAliasDraftChange(e.target.value)} onBlur={onSaveAlias} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
       </div>
@@ -177,7 +177,7 @@ function FriendDetailHero({
           <RefreshCw size={13} strokeWidth={1.85} /><span>{probing ? L("测通中…", "Probing…") : L("测通", "Probe")}</span>
         </button>}
         <button type="button" className="btn primary btn-sm" disabled={openingTopic} onClick={() => onOpenTopic(friend.deviceId)}>
-          <span>{L("打开独立话题", "Open Topic")}</span><ArrowUpRight size={13} strokeWidth={1.9} />
+          <span>{L("打开对话", "Open Chat")}</span><ArrowUpRight size={13} strokeWidth={1.9} />
         </button>
       </div>
     </div>

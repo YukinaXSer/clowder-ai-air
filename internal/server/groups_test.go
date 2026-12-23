@@ -3,12 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1069,4 +1071,560 @@ func TestServerGroupCLIUploadEnforcesAgentBoundary(t *testing.T) {
 	if r := sendCLI("", "", sensitiveFile); r.Code != http.StatusBadRequest {
 		t.Fatalf("human upload sensitive file status=%d body=%s, want 400", r.Code, r.Body.String())
 	}
+}
+
+func TestEnsureFriendTopicUnifiesOntoTwoPersonCatGroup(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, rmA, _ := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑")
+	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	_, _, rmC, _ := setupGroupServerNode(t, hubSrv.URL, "mimi", "咪咪")
+
+	nameA := "政东"
+	_, _ = stA.SetUserProfile(context.Background(), &nameA, nil)
+	nameB := "Felix"
+	_, _ = stB.SetUserProfile(context.Background(), &nameB, nil)
+
+	// Wire bidirectional trust between A and B, plus A trusts C (for 3-person invite check).
+	seedTrustedFriends := func(srv *Server, st *store.Store, rm *relay.Manager, peers ...struct {
+		rm   *relay.Manager
+		name string
+	}) {
+		cfgPath := filepath.Join(t.TempDir(), "friends.json")
+		list := make([]friends.Friend, 0, len(peers))
+		for _, p := range peers {
+			list = append(list, friends.Friend{
+				DeviceID: p.rm.Identity().DeviceID(),
+				SignPub:  relay.B64U(p.rm.Identity().PublicBytes()),
+				Name:     p.name,
+			})
+		}
+		raw, err := json.Marshal(friends.FileState{Friends: list})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fm, err := friends.NewManager(cfgPath, rm, st.ListAgents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(fm.Close)
+		srv.SetFriendsManager(fm)
+	}
+
+	seedTrustedFriends(srvA, stA, rmA,
+		struct {
+			rm   *relay.Manager
+			name string
+		}{rmB, "Felix"},
+		struct {
+			rm   *relay.Manager
+			name string
+		}{rmC, "阿澈"},
+	)
+	seedTrustedFriends(srvB, stB, rmB,
+		struct {
+			rm   *relay.Manager
+			name string
+		}{rmA, "政东"},
+	)
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+	devC := rmC.Identity().DeviceID()
+
+	// 1) A opens chat with B -> creates a standard 2-person cat group (externalKey = clowder:group:*).
+	rec1 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(rec1, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first ensure friend topic status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var tp1 store.Topic
+	if err := json.NewDecoder(rec1.Body).Decode(&tp1); err != nil {
+		t.Fatal(err)
+	}
+	if !store.IsGroupTopicExternalKey(tp1.ExternalKey) {
+		t.Fatalf("expected group topic externalKey, got %q", tp1.ExternalKey)
+	}
+	if tp1.Title != "政东 的好友对话" {
+		t.Fatalf("expected default 2-person group title '政东 的好友对话', got %q", tp1.Title)
+	}
+	groupID1 := store.GroupIDFromExternalKey(tp1.ExternalKey)
+
+	// 2) Calling again on A reuses the exact same 2-person group without creating duplicates.
+	rec2 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second ensure friend topic status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	var tp2 store.Topic
+	if err := json.NewDecoder(rec2.Body).Decode(&tp2); err != nil {
+		t.Fatal(err)
+	}
+	if tp2.ID != tp1.ID {
+		t.Fatalf("expected idempotent reuse of topic %s, got %s", tp1.ID, tp2.ID)
+	}
+
+	// 3) B opens chat with A (without manual SyncAll) -> SyncRoomsStrict pulls A's invite and converges onto groupID1.
+	recB := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recB, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devA+"/topic", strings.NewReader("{}")))
+	if recB.Code != http.StatusOK {
+		t.Fatalf("peer B ensure friend topic status=%d body=%s", recB.Code, recB.Body.String())
+	}
+	var tpB store.Topic
+	if err := json.NewDecoder(recB.Body).Decode(&tpB); err != nil {
+		t.Fatal(err)
+	}
+	if store.GroupIDFromExternalKey(tpB.ExternalKey) != groupID1 {
+		t.Fatalf("expected B to converge onto room %s, got %q", groupID1, tpB.ExternalKey)
+	}
+
+	// 4) Remote peer B invites C into groupID1 (expanding it to 3 members) while A has NOT manually synced.
+	//    When A opens chat with B, SyncRoomsStrict MUST discover the 3rd member before matching so A creates
+	//    a fresh 2-person room and NEVER leaks a message to C.
+	_, _, rmBExtra, _ := srvB, stB, rmB, gmB
+	_ = rmBExtra
+	seedTrustedFriends(srvB, stB, rmB,
+		struct {
+			rm   *relay.Manager
+			name string
+		}{rmA, "政东"},
+		struct {
+			rm   *relay.Manager
+			name string
+		}{rmC, "阿澈"},
+	)
+	inviteBody, _ := json.Marshal(map[string]any{"friendDeviceIds": []string{devC}})
+	recInv := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recInv, httptest.NewRequest(http.MethodPost, "/api/v1/groups/"+groupID1+"/invite", bytes.NewReader(inviteBody)))
+	if recInv.Code != http.StatusOK {
+		t.Fatalf("B invite C status=%d body=%s", recInv.Code, recInv.Body.String())
+	}
+
+	rec3 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("ensure 2-person topic after B invited C status=%d body=%s", rec3.Code, rec3.Body.String())
+	}
+	var tp3 store.Topic
+	if err := json.NewDecoder(rec3.Body).Decode(&tp3); err != nil {
+		t.Fatal(err)
+	}
+	if store.GroupIDFromExternalKey(tp3.ExternalKey) == groupID1 {
+		t.Fatalf("SECURITY REGRESSION: A reused expanded 3-member group %s without discovering C", groupID1)
+	}
+
+	// 5) Mobile remote tunnel can open a confirmed friend's 2-person chat while generic /api/v1/groups stays local-only.
+	remoteReq := httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}"))
+	remoteReq = remoteReq.WithContext(relay.WithRemoteTunnel(remoteReq.Context()))
+	recRemote := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recRemote, remoteReq)
+	if recRemote.Code != http.StatusOK {
+		t.Fatalf("remote mobile ensure friend topic status=%d body=%s", recRemote.Code, recRemote.Body.String())
+	}
+	var tpRemote store.Topic
+	if err := json.NewDecoder(recRemote.Body).Decode(&tpRemote); err != nil {
+		t.Fatal(err)
+	}
+	if tpRemote.ID != tp3.ID {
+		t.Fatalf("expected remote mobile open to reuse 2-person group topic %s, got %s", tp3.ID, tpRemote.ID)
+	}
+	remoteGenericGroup := httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"blocked"}`))
+	remoteGenericGroup = remoteGenericGroup.WithContext(relay.WithRemoteTunnel(remoteGenericGroup.Context()))
+	recGeneric := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recGeneric, remoteGenericGroup)
+	if recGeneric.Code != http.StatusForbidden {
+		t.Fatalf("expected remote POST /api/v1/groups to stay 403 local-only, got %d %s", recGeneric.Code, recGeneric.Body.String())
+	}
+}
+
+func TestDirectFriendGroupPrivacyAliasCollisionAndInviteRollback(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	// Wrap hub handler so we can inject a 503 failure specifically on room member invitation.
+	var failInvite atomic.Bool
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failInvite.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/members") {
+			http.Error(w, "invite service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		hub.Handler().ServeHTTP(w, r)
+	}))
+	defer hubSrv.Close()
+
+	srvA, stA, rmA, _ := setupGroupServerNode(t, hubSrv.URL, "catA", "隐藏猫A")
+	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "catB", "隐藏猫B")
+	_, stC, rmC, _ := setupGroupServerNode(t, hubSrv.URL, "catC", "猫C")
+	_ = stC
+
+	nameA := "政东"
+	_, _ = stA.SetUserProfile(context.Background(), &nameA, nil)
+	nameB := "Felix"
+	_, _ = stB.SetUserProfile(context.Background(), &nameB, nil)
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+	devC := rmC.Identity().DeviceID()
+
+	// Seed A with:
+	// - friend C listed FIRST whose local alias equals devB (alias collision attack!)
+	// - friend B with local-only alias "LOCAL_ONLY_SECRET" and an empty exposed-cat intersection
+	//   (global exposed=["catA"], friend-specific exposed=["nonexistent_cat"]).
+	cfgA := filepath.Join(t.TempDir(), "friends.json")
+	stateA := friends.FileState{
+		Profile: friends.ProfileConfig{
+			DisplayName:   "政东",
+			ExposedCatIDs: []string{"catA"},
+		},
+		Friends: []friends.Friend{
+			{
+				DeviceID: devC,
+				SignPub:  relay.B64U(rmC.Identity().PublicBytes()),
+				Name:     devB, // malicious/accidental alias colliding with B's DeviceID
+			},
+			{
+				DeviceID:      devB,
+				SignPub:       relay.B64U(rmB.Identity().PublicBytes()),
+				Name:          "LOCAL_ONLY_SECRET",
+				ExposedCatIDs: []string{"nonexistent_cat"}, // empty intersection with global ["catA"]
+			},
+		},
+	}
+	rawA, _ := json.Marshal(stateA)
+	if err := os.WriteFile(cfgA, rawA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fmA, err := friends.NewManager(cfgA, rmA, stA.ListAgents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fmA.Close)
+	srvA.SetFriendsManager(fmA)
+
+	// Seed B trusting A with an empty exposed-cat intersection as well.
+	cfgB := filepath.Join(t.TempDir(), "friends.json")
+	stateB := friends.FileState{
+		Profile: friends.ProfileConfig{
+			DisplayName:   "Felix",
+			ExposedCatIDs: []string{"catB"},
+		},
+		Friends: []friends.Friend{
+			{
+				DeviceID:      devA,
+				SignPub:       relay.B64U(rmA.Identity().PublicBytes()),
+				Name:          "B_PRIVATE_ALIAS",
+				ExposedCatIDs: []string{"nonexistent_cat_b"}, // empty intersection with global ["catB"]
+			},
+		},
+	}
+	rawB, _ := json.Marshal(stateB)
+	if err := os.WriteFile(cfgB, rawB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fmB, err := friends.NewManager(cfgB, rmB, stB.ListAgents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fmB.Close)
+	srvB.SetFriendsManager(fmB)
+
+	// 1) Inject 503 on invite -> endpoint MUST fail (502) and roll back without leaving an orphan 1-person group.
+	failInvite.Store(true)
+	recFail := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recFail, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+	if recFail.Code == http.StatusOK {
+		t.Fatalf("expected failure when hub invite returns 503, got 200 body=%s", recFail.Body.String())
+	}
+	if groupsAfterFail, err := stA.ListCatGroups(context.Background()); err != nil || len(groupsAfterFail) != 0 {
+		t.Fatalf("expected 0 orphan local groups after failed invite rollback, got len=%d err=%v", len(groupsAfterFail), err)
+	}
+	failInvite.Store(false)
+
+	// 2) Normal open for B succeeds despite C's alias colliding with devB.
+	recOK := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recOK, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("open friend B status=%d body=%s", recOK.Code, recOK.Body.String())
+	}
+	var tpA store.Topic
+	if err := json.NewDecoder(recOK.Body).Decode(&tpA); err != nil {
+		t.Fatal(err)
+	}
+	gid := store.GroupIDFromExternalKey(tpA.ExternalKey)
+
+	// Verify exact members are {A, B} (never hijacked to C).
+	membersA, err := stA.ListCatGroupMembers(context.Background(), gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberIDs := map[string]bool{}
+	for _, m := range membersA {
+		memberIDs[m.DeviceID] = true
+	}
+	if len(memberIDs) != 2 || !memberIDs[devA] || !memberIDs[devB] || memberIDs[devC] {
+		t.Fatalf("expected exact members {A, B}, got %+v", memberIDs)
+	}
+
+	// Verify A exposed 0 cats (honoring empty intersection, never leaking "catA").
+	gA, err := stA.GetCatGroup(context.Background(), gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gA.MyCatIDs) != 0 {
+		t.Fatalf("expected A to expose 0 cats for empty intersection, got %v", gA.MyCatIDs)
+	}
+
+	// 3) B syncs and joins -> verify B also exposes 0 cats AND never sees A's local alias "LOCAL_ONLY_SECRET".
+	if err := gmB.SyncAll(context.Background()); err != nil {
+		t.Fatalf("gmB.SyncAll: %v", err)
+	}
+	gB, err := stB.GetCatGroup(context.Background(), gid)
+	if err != nil {
+		t.Fatalf("B did not receive group %s: %v", gid, err)
+	}
+	if len(gB.MyCatIDs) != 0 {
+		t.Fatalf("expected B to expose 0 cats on auto-join for empty intersection, got %v", gB.MyCatIDs)
+	}
+	if strings.Contains(gB.Name, "LOCAL_ONLY_SECRET") {
+		t.Fatalf("local-only alias leaked into remote group name: %q", gB.Name)
+	}
+	msgsB, err := stB.ListMessages(context.Background(), gB.TopicID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgsB {
+		if strings.Contains(m.Content, "LOCAL_ONLY_SECRET") {
+			t.Fatalf("local-only alias leaked into remote message: %q", m.Content)
+		}
+	}
+	membersB, err := stB.ListCatGroupMembers(context.Background(), gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range membersB {
+		if strings.Contains(m.DisplayName, "LOCAL_ONLY_SECRET") {
+			t.Fatalf("local-only alias leaked into remote member roster: %+v", m)
+		}
+		if len(m.Cats) != 0 {
+			t.Fatalf("expected 0 leaked cats on member %s, got %+v", m.DeviceID, m.Cats)
+		}
+	}
+}
+
+func TestDirectFriendGroupRevokePartialInviteAndStaleDBTruth(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// 1) Friend removed mid-sync must fail with 404 without creating a room or exposing hidden cats.
+	t.Run("revoke_during_sync", func(t *testing.T) {
+		hub := relay.NewHub("", nil, "test-hub")
+		if err := hub.EnableRooms(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		defer hub.Close()
+
+		syncEntered := make(chan struct{}, 1)
+		resumeSync := make(chan struct{})
+		var gateOnce atomic.Bool
+		hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/relay/rooms/mine" && gateOnce.CompareAndSwap(false, true) {
+				syncEntered <- struct{}{}
+				<-resumeSync
+			}
+			hub.Handler().ServeHTTP(w, r)
+		}))
+		defer hubSrv.Close()
+
+		srvA, stA, rmA, _ := setupGroupServerNode(t, hubSrv.URL, "catA", "隐藏猫A")
+		srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "catB", "猫B")
+		devB := rmB.Identity().DeviceID()
+
+		cfgA := filepath.Join(t.TempDir(), "friends.json")
+		rawA, _ := json.Marshal(friends.FileState{
+			Profile: friends.ProfileConfig{DisplayName: "A", ExposedCatIDs: []string{"catA"}},
+			Friends: []friends.Friend{{
+				DeviceID:      devB,
+				SignPub:       relay.B64U(rmB.Identity().PublicBytes()),
+				Name:          "B",
+				ExposedCatIDs: []string{"none"},
+			}},
+		})
+		_ = os.WriteFile(cfgA, rawA, 0o600)
+		fmA, err := friends.NewManager(cfgA, rmA, stA.ListAgents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(fmA.Close)
+		srvA.SetFriendsManager(fmA)
+		seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
+
+		statusCh := make(chan int, 1)
+		go func() {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}"))
+			req = req.WithContext(relay.WithRemoteTunnel(ctx))
+			rec := httptest.NewRecorder()
+			srvA.Handler().ServeHTTP(rec, req)
+			statusCh <- rec.Code
+		}()
+
+		select {
+		case <-syncEntered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for hub sync to start")
+		}
+		recDel := httptest.NewRecorder()
+		srvA.Handler().ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/api/v1/friends/"+devB, nil))
+		if recDel.Code != http.StatusOK {
+			t.Fatalf("DELETE friend status=%d body=%s", recDel.Code, recDel.Body.String())
+		}
+		close(resumeSync)
+
+		if gotStatus := <-statusCh; gotStatus != http.StatusNotFound {
+			t.Fatalf("expected 404 after friend removed during sync, got %d", gotStatus)
+		}
+		_ = gmB.SyncAll(ctx)
+		if roomsB, _ := stB.ListCatGroups(ctx); len(roomsB) != 0 {
+			t.Fatalf("expected 0 rooms created for removed friend B, got %d", len(roomsB))
+		}
+	})
+
+	// 2) Multi-friend CreateGroup with partial 503 preserves the formed room for creator + invited peer.
+	t.Run("partial_multi_invite_preserves_group", func(t *testing.T) {
+		hub := relay.NewHub("", nil, "test-hub")
+		if err := hub.EnableRooms(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		defer hub.Close()
+
+		var inviteHits atomic.Int32
+		hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/members") {
+				if inviteHits.Add(1) == 2 {
+					http.Error(w, "second invite unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			hub.Handler().ServeHTTP(w, r)
+		}))
+		defer hubSrv.Close()
+
+		srvA, stA, rmA, _ := setupGroupServerNode(t, hubSrv.URL, "catA", "猫A")
+		srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "catB", "猫B")
+		_, _, rmC, _ := setupGroupServerNode(t, hubSrv.URL, "catC", "猫C")
+		devB := rmB.Identity().DeviceID()
+		devC := rmC.Identity().DeviceID()
+
+		cfgA := filepath.Join(t.TempDir(), "friends.json")
+		rawA, _ := json.Marshal(friends.FileState{
+			Friends: []friends.Friend{
+				{DeviceID: devB, SignPub: relay.B64U(rmB.Identity().PublicBytes()), Name: "B"},
+				{DeviceID: devC, SignPub: relay.B64U(rmC.Identity().PublicBytes()), Name: "C"},
+			},
+		})
+		_ = os.WriteFile(cfgA, rawA, 0o600)
+		fmA, err := friends.NewManager(cfgA, rmA, stA.ListAgents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(fmA.Close)
+		srvA.SetFriendsManager(fmA)
+		seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
+
+		body, _ := json.Marshal(map[string]any{"name": "三人测试群", "friendDeviceIds": []string{devB, devC}})
+		rec := httptest.NewRecorder()
+		srvA.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", bytes.NewReader(body)))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 when first invite succeeded and second returned 503, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var view friends.GroupView
+		if err := json.NewDecoder(rec.Body).Decode(&view); err != nil {
+			t.Fatal(err)
+		}
+		if len(view.FailedInviteDeviceIDs) != 1 || view.FailedInviteDeviceIDs[0] != devC {
+			t.Fatalf("expected failedInviteDeviceIds=[%s], got %v", devC, view.FailedInviteDeviceIDs)
+		}
+		groupsA, _ := stA.ListCatGroups(ctx)
+		_ = gmB.SyncAll(ctx)
+		groupsB, _ := stB.ListCatGroups(ctx)
+		if len(groupsA) != 1 || len(groupsB) != 1 {
+			t.Fatalf("expected creator and peer B both in preserved room, got A=%d B=%d", len(groupsA), len(groupsB))
+		}
+	})
+
+	// 3) Even if local SQLite member cache write fails, hub truth prevents reusing an expanded 3-member room.
+	t.Run("hub_truth_prevents_stale_member_db_reuse", func(t *testing.T) {
+		hub := relay.NewHub("", nil, "test-hub")
+		if err := hub.EnableRooms(t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		defer hub.Close()
+		hubSrv := httptest.NewServer(hub.Handler())
+		defer hubSrv.Close()
+
+		srvA, stA, rmA, _ := setupGroupServerNode(t, hubSrv.URL, "catA", "猫A")
+		srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "catB", "猫B")
+		_, _, rmC, _ := setupGroupServerNode(t, hubSrv.URL, "catC", "猫C")
+		devB := rmB.Identity().DeviceID()
+		devC := rmC.Identity().DeviceID()
+
+		seedTrustedFriendOnServer(t, srvA, stA, rmA, rmB, "B")
+		seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
+
+		rec1 := httptest.NewRecorder()
+		srvA.Handler().ServeHTTP(rec1, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("initial open status=%d body=%s", rec1.Code, rec1.Body.String())
+		}
+		var tp1 store.Topic
+		_ = json.NewDecoder(rec1.Body).Decode(&tp1)
+		gid1 := store.GroupIDFromExternalKey(tp1.ExternalKey)
+
+		if err := gmB.SyncAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := gmB.InviteMember(ctx, gid1, friends.InviteTarget{
+			DeviceID: devC,
+			SignPub:  relay.B64U(rmC.Identity().PublicBytes()),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate local SQLite failure when persisting C into A's cat_group_members table.
+		rawDB, err := sql.Open("sqlite", stA.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rawDB.Close()
+		if _, err := rawDB.Exec("CREATE TRIGGER fail_insert_c BEFORE INSERT ON cat_group_members WHEN NEW.device_id='" + devC + "' BEGIN SELECT RAISE(ABORT, 'simulated write error'); END"); err != nil {
+			t.Fatal(err)
+		}
+
+		rec2 := httptest.NewRecorder()
+		srvA.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("second open status=%d body=%s", rec2.Code, rec2.Body.String())
+		}
+		var tp2 store.Topic
+		_ = json.NewDecoder(rec2.Body).Decode(&tp2)
+		if store.GroupIDFromExternalKey(tp2.ExternalKey) == gid1 {
+			t.Fatalf("SECURITY REGRESSION: reused expanded room %s despite hub reporting 3 members", gid1)
+		}
+	})
 }

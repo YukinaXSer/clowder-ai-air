@@ -190,9 +190,15 @@ function useFriendsActions({
   const handleOpenTopic = useCallback(
     async (deviceId: string) => {
       setOpeningTopicId(deviceId);
-      try { await onOpenFriendTopic(deviceId); } finally { setOpeningTopicId(null); }
+      try {
+        await onOpenFriendTopic(deviceId);
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : L("打开对话失败", "Failed to open chat"), true);
+      } finally {
+        setOpeningTopicId(null);
+      }
     },
-    [onOpenFriendTopic],
+    [onOpenFriendTopic, flashNotice, L],
   );
 
   return {

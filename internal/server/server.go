@@ -49,6 +49,7 @@ type serverRemoteState struct {
 	relay           *relay.Manager
 	friends         *friends.Manager
 	groups          *friends.GroupManager
+	directGroupMu   sync.Mutex
 	reservedPortsMu sync.RWMutex
 	reservedPorts   []int
 }

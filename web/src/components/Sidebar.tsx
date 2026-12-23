@@ -2,9 +2,11 @@ import { Cat, Inbox, Plus } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   isAgentReady,
+  isFriendTopic,
   type Agent,
   type CatGroupView,
   type CompanionSnapshot,
+  type FriendView,
   type GroupResult,
   type Project,
   type Topic,
@@ -58,6 +60,7 @@ interface SidebarProps {
   companionTopic?: Topic | null;
   onOpenCompanion?: () => void;
   catGroups?: CatGroupView[];
+  friends?: FriendView[];
   onOpenCreateGroup?: () => void;
   topicPendingCounts?: Map<string, number>;
   activeScheduleTopicIds?: Set<string>;
@@ -573,6 +576,14 @@ export function Sidebar(props: SidebarProps) {
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
   const topicsById = useMemo(() => new Map(props.topics.map((tp) => [tp.id, tp])), [props.topics]);
   const catGroups = props.catGroups ?? [];
+  const friendTopics = useMemo(
+    () => props.topics.filter((tp) => !tp.archived && isFriendTopic(tp)),
+    [props.topics],
+  );
+  const friendsByDeviceId = useMemo(
+    () => new Map((props.friends ?? []).map((f) => [f.deviceId, f])),
+    [props.friends],
+  );
 
   return (
     <aside
@@ -619,11 +630,14 @@ export function Sidebar(props: SidebarProps) {
           props.onOpenCreateGroup ? (
             <SidebarCatGroupsSection
               groups={catGroups}
+              friendTopics={friendTopics}
+              friendsByDeviceId={friendsByDeviceId}
               topicsById={topicsById}
               topicPendingCounts={props.topicPendingCounts}
               activeTopicId={props.activeTopicId}
               isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
               onSelectTopic={props.onSelectTopic}
+              onOpenTopicContextMenu={ctrl.rowCtx.onOpenContextMenu}
               onOpenCreateGroup={props.onOpenCreateGroup}
             />
           ) : null

@@ -1,5 +1,6 @@
 import type { Approval, Message, Topic } from "./api";
 import { isGroupTopic } from "./api/groups.ts";
+import { isFriendTopic } from "./api/topicsTypes.ts";
 import { tr } from "./i18n.ts";
 import { getTopicDisplayTitle } from "./topicTitle.ts";
 
@@ -52,7 +53,7 @@ export function buildInboxPendingEntries(
   }
 
   for (const tp of topics) {
-    if (tp.archived || isGroupTopic(tp)) continue;
+    if (tp.archived || isGroupTopic(tp) || isFriendTopic(tp)) continue;
     if (tp.status === "error") {
       entries.push({
         key: `err:${tp.id}`,
@@ -189,7 +190,7 @@ export function countUnreadBadgeTopics(
     if (tp.archived) continue;
     const hasUnread = (tp.unreadCount ?? 0) > 0;
     const hasGroupAttention =
-      isGroupTopic(tp) && (tp.status === "needs_reply" || tp.status === "error");
+      (isGroupTopic(tp) || isFriendTopic(tp)) && (tp.status === "needs_reply" || tp.status === "error");
     if (!hasUnread && !hasGroupAttention) continue;
     if (activeViewed && tp.id === activeViewed) continue;
     keys.add(tp.id);
