@@ -637,3 +637,35 @@ func scanMessageWithOpts(r scanner, rawToolEvents bool) (Message, error) {
 	}
 	return m, nil
 }
+
+// UnmarkMessagesSeen removes delivered markers for the given message IDs on
+// (topicID, agentID) so an unanswered mid-turn steer can be cleanly re-delivered.
+func (s *Store) UnmarkMessagesSeen(ctx context.Context, topicID, agentID string, messageIDs []string) error {
+	if len(messageIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		DELETE FROM agent_seen_messages
+		WHERE topic_id = ? AND agent_id = ? AND message_id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, id := range messageIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.ExecContext(ctx, topicID, agentID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

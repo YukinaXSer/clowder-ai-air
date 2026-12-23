@@ -18,7 +18,10 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
-const maxClaudeInlineImageBytes = 4 * 1024 * 1024 // 4 MB raw file cap for base64 image blocks
+const (
+	maxClaudeInlineImageBytes = 4 * 1024 * 1024 // 4 MB raw file cap for base64 image blocks
+	claudeInitFrameUUID       = "clowder-init"
+)
 
 // ClaudeRateLimitInfo carries passive quota telemetry emitted by Claude Code's
 // `rate_limit_event` stream frames (derived from Anthropic's unified rate-limit headers).
@@ -63,9 +66,15 @@ type ClaudeRunner struct {
 type claudeRunHandle struct {
 	events <-chan Event
 
-	mu     sync.Mutex
-	stdin  io.WriteCloser
-	closed atomic.Bool
+	steerSeq atomic.Uint64
+
+	mu               sync.Mutex
+	stdin            io.WriteCloser
+	closed           atomic.Bool
+	sawInitialReplay bool
+	sentMessages     int
+	replayedMessages int
+	pendingSteers    map[string]struct{}
 }
 
 func (h *claudeRunHandle) Events() <-chan Event {
@@ -76,7 +85,8 @@ func (h *claudeRunHandle) Steer(ctx context.Context, text string, attachments ..
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	frame, err := marshalClaudeUserFrame(text, attachments)
+	uuid := fmt.Sprintf("clowder-steer-%d", h.steerSeq.Add(1))
+	frame, err := marshalClaudeUserFrameWithUUID(uuid, text, attachments)
 	if err != nil {
 		return err
 	}
@@ -88,7 +98,38 @@ func (h *claudeRunHandle) Steer(ctx context.Context, text string, attachments ..
 	if _, err := h.stdin.Write(frame); err != nil {
 		return err
 	}
+	if h.pendingSteers == nil {
+		h.pendingSteers = map[string]struct{}{}
+	}
+	h.sentMessages++
+	h.pendingSteers[uuid] = struct{}{}
 	return nil
+}
+
+func (h *claudeRunHandle) markUserReplay(uuid string) {
+	h.mu.Lock()
+	h.sawInitialReplay = true
+	h.replayedMessages++
+	if uuid != "" && h.pendingSteers != nil {
+		delete(h.pendingSteers, uuid)
+	}
+	if h.replayedMessages >= h.sentMessages {
+		clear(h.pendingSteers)
+	}
+	h.mu.Unlock()
+}
+
+// finishResult closes stdin once every sent steer frame has been replayed by Claude
+// (or immediately when the result is an error or the CLI does not emit user replays).
+// Checking pendingSteers and closing stdin under the same mutex eliminates races
+// between an arriving Steer() and end-of-turn shutdown.
+func (h *claudeRunHandle) finishResult(isError bool) {
+	h.mu.Lock()
+	shouldClose := isError || !h.sawInitialReplay || len(h.pendingSteers) == 0
+	if shouldClose {
+		h.closeStdin()
+	}
+	h.mu.Unlock()
 }
 
 func (h *claudeRunHandle) closeStdin() {
@@ -108,6 +149,10 @@ func isSupportedInlineImageMIME(mimeType string) bool {
 }
 
 func marshalClaudeUserFrame(text string, attachments []Attachment) ([]byte, error) {
+	return marshalClaudeUserFrameWithUUID("", text, attachments)
+}
+
+func marshalClaudeUserFrameWithUUID(uuid, text string, attachments []Attachment) ([]byte, error) {
 	var blocks []map[string]any
 	for _, att := range attachments {
 		if !att.IsImage || att.Path == "" || !isSupportedInlineImageMIME(att.MimeType) {
@@ -147,6 +192,9 @@ func marshalClaudeUserFrame(text string, attachments []Attachment) ([]byte, erro
 			"content": msgContent,
 		},
 	}
+	if uuid != "" {
+		payload["uuid"] = uuid
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -160,6 +208,7 @@ func buildClaudeArgs(req RunRequest, sysPromptFile string) []string {
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--include-partial-messages",
+		"--replay-user-messages",
 		"--verbose",
 		"--permission-mode", "bypassPermissions",
 	}
@@ -232,7 +281,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		return nil, err
 	}
 
-	initialFrame, err := marshalClaudeUserFrame(req.Prompt, req.Attachments)
+	initialFrame, err := marshalClaudeUserFrameWithUUID(claudeInitFrameUUID, req.Prompt, req.Attachments)
 	if err != nil {
 		proc.killNow()
 		procCancel()
@@ -243,9 +292,12 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 
 	ch := make(chan Event, 64)
 	handle := &claudeRunHandle{
-		events: ch,
-		stdin:  proc.stdin,
+		events:        ch,
+		stdin:         proc.stdin,
+		sentMessages:  1,
+		pendingSteers: map[string]struct{}{},
 	}
+	parser.onUserReplay = handle.markUserReplay
 	done := make(chan struct{})
 	// Establish the cancel escape hatch BEFORE any potentially blocking write:
 	// a child that never reads stdin can fill the pipe on the initial frame.
@@ -310,8 +362,7 @@ func streamClaudeOutput(ctx context.Context, proc *managedProcess, procCancel co
 		})
 		if isResult {
 			sawResult = true
-			// Close stdin cleanly so Claude exits once the current turn finishes.
-			handle.closeStdin()
+			handle.finishResult(parser.lastResultIsError)
 		}
 	}
 

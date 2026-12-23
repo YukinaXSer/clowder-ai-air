@@ -32,6 +32,7 @@ type runSegment struct {
 	closed                 bool
 	pendingSteerSeq        uint64
 	pendingSteerMsgID      string
+	unansweredSteerIDs     []string
 	allMsgIDs              []string
 	toolUseIDs             map[string]bool
 	lastFlushedContentRev  int64
@@ -158,6 +159,7 @@ func (seg *runSegment) prepareForOutputLocked() {
 		if !seg.hasProgress {
 			if seg.eng.store.LatestVisiblePublicSeq(seg.topicID) > seg.msg.Seq {
 				seg.promoteIfEmptyLocked()
+				seg.pendingSteerMsgID = ""
 			}
 		} else if seg.eng.store.LatestPublicInterjectionSeq(seg.topicID) > seg.msg.Seq {
 			trigID := seg.msg.ID
@@ -169,6 +171,7 @@ func (seg *runSegment) prepareForOutputLocked() {
 		}
 	}
 	seg.hasProgress = true
+	seg.unansweredSteerIDs = nil
 	if seg.channel == store.ChannelPublic {
 		seg.eng.store.NotifyVisiblePublicSeq(seg.topicID, seg.msg.Seq)
 	}
@@ -215,11 +218,19 @@ func (seg *runSegment) commitSteer(tok uint64, steerMsgID string) {
 	}
 	seg.pendingSteerMsgID = ""
 	if !seg.hasProgress {
+		seg.unansweredSteerIDs = append(seg.unansweredSteerIDs, steerMsgID)
 		if seg.eng.store.LatestVisiblePublicSeq(seg.topicID) > seg.msg.Seq {
 			seg.promoteIfEmptyLocked()
 		}
 		return
 	}
+	// If the active segment was already promoted after steerMsg (e.g. runtime emitted
+	// post-steer output before remote/async commitSteer ran), it already belongs after
+	// the interjection — do not split it into a spurious empty trailing segment.
+	if steerMsg, err := seg.eng.store.GetMessage(context.Background(), steerMsgID); err == nil && seg.msg.Seq > steerMsg.Seq {
+		return
+	}
+	seg.unansweredSteerIDs = append(seg.unansweredSteerIDs, steerMsgID)
 	seg.rotateLocked(steerMsgID)
 }
 
@@ -276,6 +287,7 @@ func (seg *runSegment) appendToolResult(ev store.ToolEvent) (msgID string, rev i
 		}
 	}
 	seg.hasProgress = true
+	seg.unansweredSteerIDs = nil
 	if seg.channel == store.ChannelPublic {
 		seg.eng.store.NotifyVisiblePublicSeq(seg.topicID, seg.msg.Seq)
 	}
@@ -364,11 +376,12 @@ func (seg *runSegment) flushSignal() <-chan struct{} {
 	return seg.flushCh
 }
 
-func (seg *runSegment) finish() (msg store.Message, initialSeq int64, content, thinking string, tools []store.ToolEvent, hasProgress, didSplit bool, allMsgIDs []string) {
+func (seg *runSegment) finish() (msg store.Message, initialSeq int64, content, thinking string, tools []store.ToolEvent, hasProgress, didSplit bool, allMsgIDs, unansweredSteerIDs []string) {
 	seg.mu.Lock()
 	defer seg.mu.Unlock()
 	seg.closed = true
 	content, thinking, tools, _ = seg.sb.snapshot()
 	ids := append([]string(nil), seg.allMsgIDs...)
-	return seg.msg, seg.initialSeq, content, thinking, tools, seg.hasProgress, seg.didSplit, ids
+	steers := append([]string(nil), seg.unansweredSteerIDs...)
+	return seg.msg, seg.initialSeq, content, thinking, tools, seg.hasProgress, seg.didSplit, ids, steers
 }

@@ -3032,3 +3032,87 @@ func TestWorkRefsOnlyMessageIncludedInPromptAndEndlessTrigger(t *testing.T) {
 		t.Fatalf("expected StartEndlessTopic runner prompt to include proto-a and proto-b, got:\n%s", prompts[0])
 	}
 }
+
+func TestSteerEmptySplitTailRecoversUnansweredHumanSteer(t *testing.T) {
+	t.Parallel()
+	turn1Emitted := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var mu sync.Mutex
+	var prompts []string
+	var turnCount int
+
+	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		mu.Lock()
+		turnCount++
+		turn := turnCount
+		prompts = append(prompts, req.Prompt)
+		mu.Unlock()
+
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-recover-1"})
+		if turn == 1 {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第一轮先完成了。"})
+			close(turn1Emitted)
+			// Simulate two rapid steers arriving right before runtime exits without producing any output.
+			<-steerCh
+			<-steerCh
+			<-releaseTurn1
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已补回两条插话的答复。"})
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "收尾插话自动续跑"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始做任务"}); err != nil {
+		t.Fatalf("post u1: %v", err)
+	}
+	<-turn1Emitted
+
+	steer1, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "插话A：补充条件一"})
+	if err != nil {
+		t.Fatalf("post steer1: %v", err)
+	}
+	steer2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "插话B：再确认一下结论"})
+	if err != nil {
+		t.Fatalf("post steer2: %v", err)
+	}
+	if len(steer1.Routing.SteeredAgentIDs) != 1 || len(steer2.Routing.SteeredAgentIDs) != 1 {
+		t.Fatalf("expected both messages steered, got %+v / %+v", steer1.Routing, steer2.Routing)
+	}
+	close(releaseTurn1)
+	eng.Wait()
+
+	mu.Lock()
+	gotTurns := turnCount
+	gotPrompts := append([]string(nil), prompts...)
+	mu.Unlock()
+	if gotTurns != 2 {
+		t.Fatalf("expected automatic recovery turn 2 for unanswered human steers, got %d turns", gotTurns)
+	}
+	if !strings.Contains(gotPrompts[1], "插话A：补充条件一") || !strings.Contains(gotPrompts[1], "插话B：再确认一下结论") {
+		t.Fatalf("expected recovery turn prompt to include both unanswered steers, got:\n%s", gotPrompts[1])
+	}
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agentReplies []store.Message
+	for _, m := range msgs {
+		if m.SenderType == store.SenderAgent && m.Channel == store.ChannelPublic {
+			agentReplies = append(agentReplies, m)
+		}
+	}
+	if len(agentReplies) != 2 {
+		t.Fatalf("expected sealed turn1 reply + recovered reply (no empty stub), got %d: %+v", len(agentReplies), agentReplies)
+	}
+	if agentReplies[0].Content != "第一轮先完成了。" || agentReplies[1].Content != "已补回两条插话的答复。" {
+		t.Fatalf("unexpected agent replies: %+v", agentReplies)
+	}
+	if agentReplies[1].Seq <= steer2.Message.Seq {
+		t.Fatalf("expected recovery reply seq(%d) > steer2 seq(%d)", agentReplies[1].Seq, steer2.Message.Seq)
+	}
+}

@@ -17,12 +17,24 @@ type claudeStreamParser struct {
 	defaultErrMsg         string
 	lastSyntheticAPIError string
 	emittedSessionInit    bool
+	lastResultIsError     bool
+	accInputTokens        int
+	accOutputTokens       int
+	accCacheReadTokens    int
+	accCacheWriteTokens   int
+	accReasoningTokens    int
+	maxDurationMS         int64
+	maxAPIDurationMS      int64
+	maxCostUSD            float64
 	onRateLimit           func(ClaudeRateLimitInfo)
+	onUserReplay          func(uuid string)
 }
 
 type claudeStreamEnvelope struct {
 	Type                   string                     `json:"type"`
 	Subtype                string                     `json:"subtype"`
+	UUID                   string                     `json:"uuid"`
+	IsReplay               bool                       `json:"isReplay"`
 	SessionID              string                     `json:"session_id"`
 	Model                  string                     `json:"model"`
 	IsError                bool                       `json:"is_error"`
@@ -82,20 +94,37 @@ type claudeStreamInnerEvent struct {
 	} `json:"delta"`
 }
 
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
 type claudeStreamMessage struct {
-	ID      string `json:"id"`
-	Model   string `json:"model"`
-	Content []struct {
-		Type      string          `json:"type"`
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		Text      string          `json:"text"`
-		Thinking  string          `json:"thinking"`
-		Input     json.RawMessage `json:"input"`
-		ToolUseID string          `json:"tool_use_id"`
-		Content   json.RawMessage `json:"content"`
-		IsError   bool            `json:"is_error"`
-	} `json:"content"`
+	ID      string          `json:"id"`
+	Model   string          `json:"model"`
+	Content json.RawMessage `json:"content"`
+}
+
+func (m *claudeStreamMessage) contentBlocks() []claudeContentBlock {
+	if m == nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(m.Content)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil
+	}
+	var blocks []claudeContentBlock
+	if err := json.Unmarshal(trimmed, &blocks); err != nil {
+		return nil
+	}
+	return blocks
 }
 
 type claudeStreamRateLimit struct {
@@ -322,8 +351,9 @@ func (p *claudeStreamParser) handleAssistantEvent(env *claudeStreamEnvelope, emi
 	if env.Message == nil {
 		return
 	}
+	blocks := env.Message.contentBlocks()
 	if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
-		for _, blk := range env.Message.Content {
+		for _, blk := range blocks {
 			if blk.Type == "tool_use" && strings.TrimSpace(blk.Name) != "" {
 				p.emitSubagentProgress(parentID, summarizeClaudeSubagentTool(blk.Name, blk.Input), emit)
 			}
@@ -338,7 +368,7 @@ func (p *claudeStreamParser) handleAssistantEvent(env *claudeStreamEnvelope, emi
 		(isSyntheticStreamModel(env.Message.Model) && (strings.TrimSpace(env.APIError) != "" || hasNonEmptyJSONValue(env.Error)))
 	if isSyntheticAPIError {
 		var parts []string
-		for _, blk := range env.Message.Content {
+		for _, blk := range blocks {
 			if blk.Type == "text" {
 				if t := strings.TrimSpace(blk.Text); t != "" {
 					parts = append(parts, t)
@@ -352,7 +382,7 @@ func (p *claudeStreamParser) handleAssistantEvent(env *claudeStreamEnvelope, emi
 	}
 	alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
 	alreadyStreamedThink := env.Message.ID != "" && p.streamedThinkIDs[env.Message.ID]
-	for _, blk := range env.Message.Content {
+	for _, blk := range blocks {
 		switch blk.Type {
 		case "thinking":
 			if !alreadyStreamedThink && blk.Thinking != "" {
@@ -384,11 +414,19 @@ func (p *claudeStreamParser) handleAssistantEvent(env *claudeStreamEnvelope, emi
 }
 
 func (p *claudeStreamParser) handleUserEvent(env *claudeStreamEnvelope, emit func(Event)) {
+	parentID := strings.TrimSpace(env.ParentToolUseID)
+	if parentID == "" && env.IsReplay {
+		if p.onUserReplay != nil {
+			p.onUserReplay(strings.TrimSpace(env.UUID))
+		}
+		return
+	}
 	if env.Message == nil {
 		return
 	}
-	if parentID := strings.TrimSpace(env.ParentToolUseID); parentID != "" {
-		for _, blk := range env.Message.Content {
+	blocks := env.Message.contentBlocks()
+	if parentID != "" {
+		for _, blk := range blocks {
 			if blk.Type == "tool_result" && blk.IsError {
 				out, _ := extractClaudeToolResultContent(blk.Content)
 				if errLine := firstNonEmptyLine(out); errLine != "" {
@@ -398,7 +436,7 @@ func (p *claudeStreamParser) handleUserEvent(env *claudeStreamEnvelope, emit fun
 		}
 		return
 	}
-	for _, blk := range env.Message.Content {
+	for _, blk := range blocks {
 		if blk.Type != "tool_result" {
 			continue
 		}
@@ -432,6 +470,7 @@ func (p *claudeStreamParser) handleUserEvent(env *claudeStreamEnvelope, emit fun
 }
 
 func (p *claudeStreamParser) handleResultEvent(env *claudeStreamEnvelope, emit func(Event)) {
+	p.lastResultIsError = env.IsError || (env.Subtype != "" && env.Subtype != "success")
 	if env.SessionID != "" && !p.emittedSessionInit {
 		p.emittedSessionInit = true
 		emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: p.model})
@@ -469,20 +508,34 @@ func (p *claudeStreamParser) handleResultEvent(env *claudeStreamEnvelope, emit f
 				model = candidate
 			}
 		}
+		p.accInputTokens += env.Usage.InputTokens
+		p.accOutputTokens += env.Usage.OutputTokens
+		p.accCacheReadTokens += cacheRead
+		p.accCacheWriteTokens += env.Usage.CacheCreationInputTokens
+		p.accReasoningTokens += reasoning
+		if env.DurationMS > p.maxDurationMS {
+			p.maxDurationMS = env.DurationMS
+		}
+		if env.DurationAPIMS > p.maxAPIDurationMS {
+			p.maxAPIDurationMS = env.DurationAPIMS
+		}
+		if env.TotalCost > p.maxCostUSD {
+			p.maxCostUSD = env.TotalCost
+		}
 		emit(Event{
 			Kind:             EventUsage,
 			Model:            model,
-			InputTokens:      env.Usage.InputTokens,
-			OutputTokens:     env.Usage.OutputTokens,
-			CacheReadTokens:  cacheRead,
-			CacheWriteTokens: env.Usage.CacheCreationInputTokens,
-			ReasoningTokens:  reasoning,
-			DurationMS:       env.DurationMS,
-			APIDurationMS:    env.DurationAPIMS,
-			CostUSD:          env.TotalCost,
+			InputTokens:      p.accInputTokens,
+			OutputTokens:     p.accOutputTokens,
+			CacheReadTokens:  p.accCacheReadTokens,
+			CacheWriteTokens: p.accCacheWriteTokens,
+			ReasoningTokens:  p.accReasoningTokens,
+			DurationMS:       p.maxDurationMS,
+			APIDurationMS:    p.maxAPIDurationMS,
+			CostUSD:          p.maxCostUSD,
 		})
 	}
-	if env.IsError || (env.Subtype != "" && env.Subtype != "success") {
+	if p.lastResultIsError {
 		msg := strings.TrimSpace(env.Result)
 		if msg == "" && len(env.Errors) > 0 {
 			msg = strings.Join(env.Errors, "; ")
