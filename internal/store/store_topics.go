@@ -121,25 +121,34 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	}
 	defer rows.Close()
 
-	// Cap the initial slice at the SQL LIMIT so paged queries don't over-allocate.
+	// Collect pointers while scanning, then copy into a single []Topic sized to
+	// the exact row count. Appending into []Topic with a fixed prefetch cap makes
+	// large Topic structs (552 B today) repeatedly regrow through doubling copies.
+	// Cap the pointer slice by prefetchCap or the requested page size, and grow it
+	// lazily on the first row so empty lists stay allocation-light.
+	var ptrs []*Topic
 	capHint := prefetchCap
 	if opts.Limit > 0 && opts.Limit < capHint {
 		capHint = opts.Limit
 	}
-	topics := []Topic{}
 	for rows.Next() {
-		t, err := scanTopic(rows)
+		t, err := scanTopicPtr(rows)
 		if err != nil {
 			return nil, err
 		}
-		if len(topics) == 0 {
-			topics = make([]Topic, 0, capHint)
+		if ptrs == nil {
+			ptrs = make([]*Topic, 0, capHint)
 		}
-		topics = append(topics, t)
+		ptrs = append(ptrs, t)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	topics := make([]Topic, len(ptrs))
+	for i, t := range ptrs {
+		topics[i] = *t
+	}
+	ptrs = nil
 	if err := s.hydrateTopicsMeta(ctx, topics); err != nil {
 		return nil, err
 	}
@@ -576,7 +585,15 @@ func normalizeAgentEfforts(in map[string]string) map[string]string {
 }
 
 func scanTopic(r scanner) (Topic, error) {
-	var t Topic
+	t, err := scanTopicPtr(r)
+	if err != nil {
+		return Topic{}, err
+	}
+	return *t, nil
+}
+
+func scanTopicPtr(r scanner) (*Topic, error) {
+	t := &Topic{}
 	var statusRaw, prefRaw, effortsRaw, archivedRaw, createdRaw, updatedRaw, lastActivityRaw string
 	var endlessMode, pinned int
 	err := r.Scan(
@@ -584,7 +601,7 @@ func scanTopic(r scanner) (Topic, error) {
 		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &t.EndlessGoal, &t.EndlessGoalSource, &t.SourceTopicID, &t.SourceMessageID, &t.SpawnDepth, &t.ReturnTopicID, &t.ReturnAgentID, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw, &lastActivityRaw,
 	)
 	if err != nil {
-		return Topic{}, err
+		return nil, err
 	}
 	t.Status = TopicStatus(statusRaw)
 	t.EndlessMode = endlessMode != 0
