@@ -28,6 +28,8 @@ type worktreeAgentView struct {
 }
 
 type worktreeEntryView struct {
+	mergeOID       string
+	status         *storage.WorktreeStatus
 	Detached       bool                `json:"-"`
 	PRNumber       int                 `json:"prNumber,omitempty"`
 	Browsable      bool                `json:"browsable"`
@@ -344,7 +346,7 @@ func buildWorktreeEntryView(
 	w parsedWorktree,
 	mainWT parsedWorktree,
 	b worktreeAttrBucket,
-	signalErr error,
+	signalErr error, storageScan bool,
 ) worktreeEntryView {
 	agents := b.agents
 	if agents == nil {
@@ -372,7 +374,11 @@ func buildWorktreeEntryView(
 		activity = fmt.Sprintf("%s 正在并行处理", strings.Join(names, " · "))
 	}
 
-	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, hasWorking, signalErr)
+	var status *storage.WorktreeStatus
+	if storageScan {
+		status = &storage.WorktreeStatus{}
+	}
+	lifecycle, removable := classifyWorktreeLifecycle(ctx, w, mainWT, hasWorking, signalErr, status)
 	return worktreeEntryView{
 		Path:    w.Path,
 		DirName: filepath.Base(w.Path),
@@ -380,6 +386,7 @@ func buildWorktreeEntryView(
 		Head:    w.Head, Detached: w.Detached,
 		IsMain:         w.IsMain,
 		Lifecycle:      lifecycle,
+		status:         status,
 		Removable:      removable,
 		Prunable:       w.Prunable,
 		TopicID:        b.topicID,
@@ -395,7 +402,7 @@ func classifyWorktreeLifecycle(
 	w parsedWorktree,
 	mainWT parsedWorktree,
 	hasWorking bool,
-	signalErr error,
+	signalErr error, status *storage.WorktreeStatus,
 ) (string, bool) {
 	if w.IsMain {
 		return "main", false
@@ -409,17 +416,31 @@ func classifyWorktreeLifecycle(
 	if w.Prunable {
 		return "merged", !hasWorking
 	}
-	statusOut, stErr := runGit(ctx, w.Path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal")
-	if stErr != nil {
-		return "check_failed", false
-	}
 	if hasWorking {
 		return "working", false
 	}
-	if strings.TrimSpace(string(statusOut)) != "" {
-		return "dirty", false
+	args := []string{"--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=normal"}
+	if status != nil {
+		args = append(args, "--ignored=matching")
 	}
-	_, mergeErr := runGit(ctx, mainWT.Path, "merge-base", "--is-ancestor", w.Head, mainWT.Head)
+	raw, err := runGit(ctx, w.Path, args...)
+	if err != nil {
+		return "check_failed", false
+	}
+	if status == nil {
+		if len(raw) > 0 {
+			return "dirty", false
+		}
+	} else {
+		if state := summarizeWorktreeStatus(ctx, w.Path, raw, status); state != "" {
+			return state, false
+		}
+	}
+	base := mainWT.Branch
+	if mainWT.Detached {
+		base = ""
+	}
+	mergeErr := mainAncestor(ctx, mainWT.Path, w.Head, mainWT.Head, base)
 	var exitErr *exec.ExitError
 	if mergeErr == nil {
 		return "merged", true
@@ -696,78 +717,4 @@ func (inspection repoInspection) removeTopicWorktreeBatch(ctx, runCtx context.Co
 		removed = append(removed, wt.Path)
 	}
 	return removed, failed, results
-}
-
-func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeEntryView, branch *storage.BranchResult) {
-	if wt.Detached || wt.Branch == "" {
-		return
-	}
-	branch.BranchStatus = "kept"
-	branch.BranchReason = "protected"
-	if wt.Branch == mainBranch || !gitOID.MatchString(wt.Head) {
-		return
-	}
-	if _, err := runGit(ctx, mainPath, "check-ref-format", "--branch", wt.Branch); err != nil {
-		return
-	}
-	_, list, err := listProjectGitWorktrees(ctx, mainPath)
-	if err != nil || len(list) == 0 {
-		return
-	}
-	for _, other := range list {
-		if !other.Detached && other.Branch == wt.Branch {
-			branch.BranchReason = "in_use"
-			return
-		}
-	}
-	ref := "refs/heads/" + wt.Branch
-	if wt.PRNumber > 0 {
-		_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
-	} else {
-		// Align deletion with the local-main ancestry check used for removability.
-		// `git branch -d` consults the branch upstream and wrongly refuses branches
-		// already merged into local main but not yet pushed to their remote.
-		// A detached main worktree has its MainBranch filled with a short SHA by
-		// parseGitWorktreePorcelain, so only trust it when the main worktree is
-		// actually on a branch; otherwise compare against its detached HEAD.
-		mainDetached := false
-		for _, other := range list {
-			if other.IsMain {
-				mainDetached = other.Detached
-				break
-			}
-		}
-		mainTarget := "HEAD"
-		if mainBranch != "" && !mainDetached {
-			mainTarget = "refs/heads/" + mainBranch
-		}
-		_, err = runGit(ctx, mainPath, "merge-base", "--is-ancestor", wt.Head, mainTarget)
-		if err == nil {
-			_, err = runGit(ctx, mainPath, "update-ref", "-d", ref, wt.Head)
-		}
-		if err == nil {
-			// `git branch -d` also drops branch.<name>.* config; keep that side
-			// effect after CAS ref deletion. Most branches have no config section.
-			if _, cfgErr := runGit(ctx, mainPath, "config", "--remove-section", "branch."+wt.Branch); cfgErr != nil {
-				if stderr := gitErrorStderr(cfgErr); !strings.Contains(strings.ToLower(stderr), "no such section") {
-					log.Printf("worktree finish branch config cleanup branch=%s err=%v stderr=%s", wt.Branch, cfgErr, stderr)
-				}
-			}
-		}
-	}
-	if err != nil {
-		branch.BranchReason = "changed_or_failed"
-		return
-	}
-	branch.BranchStatus = "deleted"
-	branch.BranchReason = ""
-}
-
-// gitErrorStderr extracts git's diagnostic output from a failed runGit call.
-func gitErrorStderr(err error) string {
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return ""
-	}
-	return strings.TrimSpace(string(exitErr.Stderr))
 }
