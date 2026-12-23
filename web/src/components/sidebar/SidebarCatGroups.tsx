@@ -15,6 +15,7 @@ import "./SidebarCatGroups.css";
 
 interface SidebarCatGroupsSectionProps {
   groups: CatGroupView[];
+  hubAvailable?: boolean;
   friendTopics?: Topic[];
   friendsByDeviceId?: Map<string, FriendView>;
   topicsById: Map<string, Topic>;
@@ -68,6 +69,7 @@ function renderStatusBadge({
 
 export function SidebarCatGroupsSection({
   groups,
+  hubAvailable = true,
   friendTopics = [],
   friendsByDeviceId,
   topicsById,
@@ -83,24 +85,37 @@ export function SidebarCatGroupsSection({
   const legacyFriendTopics = friendTopics.filter((tp) => !groupTopicIds.has(tp.id));
   const totalCount = groups.length + legacyFriendTopics.length;
 
+  // In LAN-only / public-relay-disabled mode with no self-hosted relay hub, hide the empty
+  // group section entirely; if LAN friend chats exist, keep them visible without a dead "+".
+  if (!hubAvailable && totalCount === 0) {
+    return null;
+  }
+
+  const sectionTitle =
+    !hubAvailable && groups.length === 0
+      ? L("好友对话", "Friend Chats")
+      : L("好友与群聊", "Friends & Groups");
+
   return (
     <div className="sb-section sb-groups-section">
       <div className="sb-section-head">
         <span className="sb-section-head-left">
-          <span className="sb-section-head-title">{L("好友与群聊", "Friends & Groups")}</span>
+          <span className="sb-section-head-title">{sectionTitle}</span>
           {totalCount > 0 && <span className="sb-count">{totalCount}</span>}
         </span>
-        <span className="sb-section-head-right">
-          <button
-            type="button"
-            className="sb-filter-btn"
-            title={L("拉一个猫猫群", "Start a Cat Group")}
-            aria-label={L("拉一个猫猫群", "Start a Cat Group")}
-            onClick={onOpenCreateGroup}
-          >
-            <Plus size={13.5} strokeWidth={2} />
-          </button>
-        </span>
+        {hubAvailable && (
+          <span className="sb-section-head-right">
+            <button
+              type="button"
+              className="sb-filter-btn"
+              title={L("拉一个猫猫群", "Start a Cat Group")}
+              aria-label={L("拉一个猫猫群", "Start a Cat Group")}
+              onClick={onOpenCreateGroup}
+            >
+              <Plus size={13.5} strokeWidth={2} />
+            </button>
+          </span>
+        )}
       </div>
 
       {groups.length > 0 && groups.map((g) => {

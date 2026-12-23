@@ -406,6 +406,8 @@ func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
 		t.Fatalf("set auto lan port: %v", err)
 	}
 	srv.SetFriendsManager(friendsMgr)
+	groupsMgr := friends.NewGroupManager(st, mgr, filepath.Join(tmpDir, "attachments"))
+	srv.SetGroupsManager(groupsMgr)
 	mgr.Start()
 	friendsMgr.Start()
 	if port := friendsMgr.Snapshot(context.Background()).EffectivePort; port > 0 {
@@ -539,5 +541,49 @@ func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
 	}
 	if hits := publicHits.Load(); hits != 0 {
 		t.Fatalf("expected 0 public relay requests after LAN friend pairing, got %d", hits)
+	}
+
+	// 7. Under intranet policy with no self-hosted relay, Cat Groups are disabled (even with an
+	//    explicit public hubUrl override), while opening a friend chat falls back cleanly to the
+	//    LAN-direct friend topic and delivers messages over LAN with zero public relay traffic.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/groups", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET groups: %d %s", rec.Code, rec.Body.String())
+	}
+	var gSnap friends.GroupSnapshotView
+	if err := json.Unmarshal(rec.Body.Bytes(), &gSnap); err != nil {
+		t.Fatalf("decode groups snapshot: %v", err)
+	}
+	if gSnap.HubAvailable || !gSnap.PublicRelayDisabled {
+		t.Fatalf("expected groups disabled under LAN-only policy, got %+v", gSnap)
+	}
+
+	for _, payload := range []string{
+		`{"name":"内网禁群"}`,
+		`{"name":"绕过尝试","hubUrl":"https://public-hub.example.com"}`,
+	} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", bytes.NewBufferString(payload)))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("POST /api/v1/groups (%s) expected 403 under intranet policy, got %d %s", payload, rec.Code, rec.Body.String())
+		}
+	}
+
+	peerDevID := peerRelay.Identity().DeviceID()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+peerDevID+"/topic", bytes.NewBufferString("{}")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LAN fallback POST /api/v1/friends/{id}/topic expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var lanTopic store.Topic
+	if err := json.Unmarshal(rec.Body.Bytes(), &lanTopic); err != nil {
+		t.Fatalf("decode lan friend topic: %v", err)
+	}
+	if !store.IsFriendTopicExternalKey(lanTopic.ExternalKey) {
+		t.Fatalf("expected LAN-only friend open to fall back to clowder:friend:* topic, got %q", lanTopic.ExternalKey)
+	}
+	if hits := publicHits.Load(); hits != 0 {
+		t.Fatalf("expected 0 public relay requests after groups block and LAN friend topic fallback, got %d", hits)
 	}
 }

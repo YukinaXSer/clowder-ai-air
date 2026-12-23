@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 )
 
 var (
@@ -142,11 +143,36 @@ func sameOriginURL(a, b string) bool {
 	return oka && okb && sa == sb && ha == hb && pa == pb
 }
 
+func (m *GroupManager) defaultHubURL() string {
+	if m.relayMgr == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(m.relayMgr.EffectiveRelayURL()), "/")
+}
+
+// HasHub reports whether a relay hub URL is currently available for Cat Groups under active host policy.
+func (m *GroupManager) HasHub() bool {
+	return m.defaultHubURL() != ""
+}
+
+// PublicRelayDisabled reports whether the active host plugin policy disables the official public relay.
+func (m *GroupManager) PublicRelayDisabled() bool {
+	return m.relayMgr != nil && m.relayMgr.Policy().DisablePublicRelay
+}
+
 func (m *GroupManager) validateHubURL(rawURL string) (string, error) {
 	defaultHub := m.defaultHubURL()
 	base := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	if base == "" {
 		base = defaultHub
+	}
+	if m.relayMgr != nil && m.relayMgr.Policy().DisablePublicRelay {
+		if defaultHub == "" {
+			return "", relay.ErrPublicRelayDisabled
+		}
+		if base == "" || !sameOriginURL(base, defaultHub) {
+			return "", relay.ErrPublicRelayDisabled
+		}
 	}
 	if base == "" {
 		return "", errors.New("未配置中继服务器地址")

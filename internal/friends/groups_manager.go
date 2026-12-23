@@ -262,13 +262,6 @@ func (m *GroupManager) myDeviceID() string {
 	return m.relayMgr.Identity().DeviceID()
 }
 
-func (m *GroupManager) defaultHubURL() string {
-	if m.relayMgr == nil {
-		return ""
-	}
-	return strings.TrimRight(strings.TrimSpace(m.relayMgr.EffectiveRelayURL()), "/")
-}
-
 func (m *GroupManager) localProfile(ctx context.Context) (string, string, []store.CatGroupCat) {
 	m.mu.RLock()
 	fn := m.profileFn
@@ -394,9 +387,16 @@ func (m *GroupManager) ResolvedMembers(ctx context.Context, g store.CatGroup) []
 
 // Snapshot builds the complete public group snapshot for UI and CLI.
 func (m *GroupManager) Snapshot(ctx context.Context) GroupSnapshotView {
+	hubAvail := m.HasHub()
+	pubDisabled := m.PublicRelayDisabled()
 	groups, err := m.store.ListCatGroups(ctx)
 	if err != nil {
-		return GroupSnapshotView{MyDeviceID: m.myDeviceID(), Groups: []GroupView{}}
+		return GroupSnapshotView{
+			MyDeviceID:          m.myDeviceID(),
+			HubAvailable:        hubAvail,
+			PublicRelayDisabled: pubDisabled,
+			Groups:              []GroupView{},
+		}
 	}
 	myID := m.myDeviceID()
 	views := make([]GroupView, 0, len(groups))
@@ -417,7 +417,12 @@ func (m *GroupManager) Snapshot(ctx context.Context) GroupSnapshotView {
 			UpdatedAt:     g.UpdatedAt.UTC().Format(time.RFC3339),
 		})
 	}
-	return GroupSnapshotView{MyDeviceID: myID, Groups: views}
+	return GroupSnapshotView{
+		MyDeviceID:          myID,
+		HubAvailable:        hubAvail,
+		PublicRelayDisabled: pubDisabled,
+		Groups:              views,
+	}
 }
 
 func (m *GroupManager) notifyUpdated(ctx context.Context) {
@@ -435,7 +440,7 @@ func (m *GroupManager) NotifyUpdated(ctx context.Context) {
 }
 
 func (m *GroupManager) reconcileRelayWatch(ctx context.Context) {
-	if m.relayMgr == nil {
+	if m.relayMgr == nil || !m.HasHub() {
 		return
 	}
 	groups, err := m.store.ListCatGroups(ctx)

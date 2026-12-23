@@ -72,5 +72,7 @@ describe("cat groups client helpers", () => {
     assert.match(ctxMenuSrc, /!topic\.archived\s*&&\s*!isFriendTopic\(topic\)\s*&&\s*!isGroupTopic\(topic\)/);
     assert.match(mobileSrc, /title=\{L\("好友与群聊", "Friends & Groups"\)\}/);
     assert.match(inboxSrc, /isGroupTopic\(tp\)\s*\|\|\s*isFriendTopic\(tp\)/);
+    assert.match(groupsSecSrc, /if\s*\(!hubAvailable\s*&&\s*totalCount === 0\)\s*\{\s*return null;/);
+    assert.match(groupsSecSrc, /\{hubAvailable && \(/);
   });
 });

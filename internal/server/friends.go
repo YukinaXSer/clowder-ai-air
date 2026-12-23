@@ -444,7 +444,7 @@ func (s *Server) handleEnsureFriendTopic(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusNotFound, friends.ErrFriendNotFound)
 		return
 	}
-	if s.remoteState.groups != nil {
+	if s.remoteState.groups != nil && s.remoteState.groups.HasHub() {
 		tp, statusCode, err := s.ensureDirectFriendGroupTopic(r.Context(), f)
 		if err != nil {
 			writeErr(w, statusCode, err)

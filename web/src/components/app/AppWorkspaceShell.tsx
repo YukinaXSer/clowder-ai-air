@@ -161,6 +161,9 @@ function AppSidebarSlot({
   const companionTopic = extras.companion?.config.topicId
     ? workspace.topics.find((t) => t.id === extras.companion?.config.topicId) ?? null
     : null;
+  const catGroupsHubAvailable = extras.groupsSnapshot
+    ? extras.groupsSnapshot.hubAvailable !== false
+    : !(extras.friendsSnapshot?.publicRelayDisabled && !extras.friendsSnapshot?.relayUrl);
 
   return (
     <>
@@ -185,8 +188,11 @@ function AppSidebarSlot({
         companionTopic={companionTopic}
         onOpenCompanion={handlers.onOpenCompanion}
         catGroups={extras.groupsSnapshot?.groups ?? []}
+        catGroupsHubAvailable={catGroupsHubAvailable}
         friends={extras.friendsSnapshot?.friends ?? []}
-        onOpenCreateGroup={() => setCreateGroupOpen(true)}
+        onOpenCreateGroup={() => {
+          if (catGroupsHubAvailable) setCreateGroupOpen(true);
+        }}
         topicPendingCounts={windowState.topicPendingCounts}
         activeScheduleTopicIds={workspace.activeScheduleTopicIds}
         notificationsMuted={prefs.notificationPrefs.muted}

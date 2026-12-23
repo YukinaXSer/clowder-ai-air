@@ -11,6 +11,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -448,10 +449,23 @@ func (s *Server) handlePostGroupTopicMessage(
 
 func (s *Server) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 	if s.remoteState.groups == nil {
-		writeJSON(w, http.StatusOK, friends.GroupSnapshotView{Groups: []friends.GroupView{}})
+		p := s.currentHostRelayPolicy()
+		writeJSON(w, http.StatusOK, friends.GroupSnapshotView{
+			HubAvailable:        false,
+			PublicRelayDisabled: p.DisablePublicRelay,
+			Groups:              []friends.GroupView{},
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.remoteState.groups.Snapshot(r.Context()))
+}
+
+func writeGroupErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, relay.ErrPublicRelayDisabled) {
+		writeErr(w, http.StatusForbidden, err)
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err)
 }
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
@@ -472,7 +486,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	targets := s.resolveFriendInviteTargets(r.Context(), body.FriendDeviceIDs)
 	view, err := s.remoteState.groups.CreateGroup(r.Context(), body.Name, body.MyCatIDs, targets, body.HubURL)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeGroupErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, view)
@@ -521,7 +535,7 @@ func (s *Server) handleInviteGroupMembers(w http.ResponseWriter, r *http.Request
 	}
 	for _, t := range targets {
 		if err := s.remoteState.groups.InviteMember(r.Context(), id, t); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			writeGroupErr(w, err)
 			return
 		}
 	}

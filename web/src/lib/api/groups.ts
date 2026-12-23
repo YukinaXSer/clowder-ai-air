@@ -49,6 +49,8 @@ export interface CatGroupView {
 
 export interface CatGroupSnapshot {
   myDeviceId: string;
+  hubAvailable?: boolean;
+  publicRelayDisabled?: boolean;
   groups: CatGroupView[];
 }
 

@@ -52,11 +52,16 @@ func (s *Server) syncHostRelayPolicy() {
 	if s.remoteState.relay != nil {
 		prev := s.remoteState.relay.Policy()
 		s.remoteState.relay.SetPolicy(policy)
-		if prev != policy && s.remoteState.friends != nil && s.engine != nil {
-			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
-				Type: "friends_updated",
-				Data: s.remoteState.friends.Snapshot(context.Background()),
-			})
+		if prev != policy && s.engine != nil {
+			if s.remoteState.friends != nil {
+				s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+					Type: "friends_updated",
+					Data: s.remoteState.friends.Snapshot(context.Background()),
+				})
+			}
+			if s.remoteState.groups != nil {
+				s.remoteState.groups.NotifyUpdated(context.Background())
+			}
 		}
 	}
 }
@@ -113,6 +118,9 @@ func (s *Server) handleUpdateRelayConfig(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeRelayError(w, err)
 		return
+	}
+	if s.remoteState.groups != nil {
+		s.remoteState.groups.NotifyUpdated(r.Context())
 	}
 	writeJSON(w, http.StatusOK, status)
 }
