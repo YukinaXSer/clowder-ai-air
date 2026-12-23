@@ -29,8 +29,13 @@ type Manager struct {
 	reservedPorts   map[int]struct{}
 	live            map[string]LivePeerState
 	outgoingProbing map[string]struct{}
+	localRetryStop  chan struct{}
 	onUpdatedFn     func(SnapshotView)
 	closed          bool
+
+	mailboxMu      sync.Mutex
+	mailboxSyncing bool
+	mailboxDirty   bool
 
 	dedupMu               sync.Mutex
 	recentReplies         map[string]dedupEntry
@@ -62,6 +67,7 @@ func NewManager(configPath string, relayMgr *relay.Manager, agentsFn AgentProvid
 	}
 	if relayMgr != nil {
 		relayMgr.SetPeerHandlers(m.handleRelayPacket, m.handleRelayPeerStatus)
+		relayMgr.SetPeerMailboxHandler(m.triggerMailboxSync, m.handleRelayConnected)
 	}
 	return m, nil
 }
@@ -120,6 +126,10 @@ func (m *Manager) Start() {
 	m.mu.Unlock()
 	m.reconcileLANListener()
 	m.reconcileRelayDemand()
+	m.reconcileLocalRetryLoop()
+	if m.relayMgr != nil && m.relayMgr.Status().Connected {
+		m.handleRelayConnected()
+	}
 }
 
 // Close shuts down the LAN thin listener cleanly (safe for hot handover).
@@ -130,6 +140,10 @@ func (m *Manager) Close() {
 	srv := m.lanSrv
 	m.lanSrv = nil
 	m.lanPort = 0
+	if m.localRetryStop != nil {
+		close(m.localRetryStop)
+		m.localRetryStop = nil
+	}
 	m.mu.Unlock()
 	if srv != nil {
 		srv.Close()
@@ -565,8 +579,8 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 	}
 
 	friendsView := buildFriendViews(st.Friends, liveCopy)
-	incomingView := buildRequestViews(st.IncomingRequests)
-	outgoingView := buildRequestViews(st.OutgoingRequests)
+	incomingView := buildRequestViews(st.IncomingRequests, false)
+	outgoingView := buildRequestViews(st.OutgoingRequests, true)
 	detected := m.localLANAddrs()
 	if detected == nil {
 		detected = []string{}
@@ -592,10 +606,14 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 	}
 }
 
-func buildRequestView(r FriendRequest) FriendRequestView {
+func buildRequestView(r FriendRequest, outgoing bool) FriendRequestView {
 	cats := r.Cats
 	if cats == nil {
 		cats = []FriendCat{}
+	}
+	delivery := ""
+	if outgoing {
+		delivery = EffectiveRequestDelivery(r.Delivery)
 	}
 	return FriendRequestView{
 		DeviceID:    r.DeviceID,
@@ -607,14 +625,15 @@ func buildRequestView(r FriendRequest) FriendRequestView {
 		Alias:       r.Alias,
 		Note:        r.Note,
 		Cats:        cats,
+		Delivery:    delivery,
 		RequestedAt: r.RequestedAt,
 	}
 }
 
-func buildRequestViews(list []FriendRequest) []FriendRequestView {
+func buildRequestViews(list []FriendRequest, outgoing bool) []FriendRequestView {
 	out := make([]FriendRequestView, 0, len(list))
 	for _, r := range list {
-		out = append(out, buildRequestView(r))
+		out = append(out, buildRequestView(r, outgoing))
 	}
 	return out
 }

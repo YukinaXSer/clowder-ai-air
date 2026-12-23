@@ -77,6 +77,19 @@ export function AddFriendModal({
           ),
         );
         onCompleted(res.friend.deviceId, res.snapshot);
+      } else if (res.status === "queued") {
+        const queuedText =
+          res.request?.delivery === "mailbox"
+            ? L(
+                "对方当前离线，已加密放入推送队列，上线后自动送达",
+                "Peer is offline — encrypted request queued on relay and will be delivered when online",
+              )
+            : L(
+                "对方当前离线，已放入本机队列，上线后自动发送",
+                "Peer is offline — queued locally and will be sent automatically when online",
+              );
+        onFlashNotice(queuedText);
+        onCompleted(null, res.snapshot);
       } else {
         const peerName = res.request?.name || L("对方", "peer");
         onFlashNotice(

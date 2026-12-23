@@ -320,8 +320,12 @@ func (m *Manager) handleRelayPeerStatus(deviceID string, online bool, deviceName
 		_ = m.store.syncPeerInfo(deviceID, clean, "", nil, nil, false)
 	}
 	if online {
-		if _, pending := m.store.getOutgoingRequest(deviceID); pending {
-			go m.probeOutgoingRequest(deviceID)
+		if req, pending := m.store.getOutgoingRequest(deviceID); pending {
+			if EffectiveRequestDelivery(req.Delivery) == RequestDeliveryLocal {
+				go m.flushOneOutgoingRequest(deviceID)
+			} else {
+				go m.probeOutgoingRequest(deviceID)
+			}
 		}
 	}
 	m.notifyUpdated()

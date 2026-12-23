@@ -54,6 +54,8 @@ export interface FriendView {
   activeAddr?: string;
 }
 
+export type FriendRequestDelivery = "delivered" | "mailbox" | "local";
+
 export interface FriendRequestView {
   deviceId: string;
   friendId: string;
@@ -64,6 +66,7 @@ export interface FriendRequestView {
   alias?: string;
   note?: string;
   cats: FriendCat[];
+  delivery?: FriendRequestDelivery;
   requestedAt: string;
 }
 
@@ -104,7 +107,7 @@ export interface FriendCard {
 }
 
 export interface FriendAddResponse {
-  status: "pending" | "accepted";
+  status: "pending" | "accepted" | "queued";
   friend?: FriendView;
   request?: FriendRequestView;
   via: FriendTransportVia;

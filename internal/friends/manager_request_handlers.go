@@ -4,34 +4,43 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-// probeOutgoingRequest checks whether a peer who received our outgoing request has already
-// approved us while we were offline. If so, their signed ping reply promotes them to Friends.
-func (m *Manager) probeOutgoingRequest(deviceID string) {
+func (m *Manager) acquireOutgoingProbe(deviceID string) (func(), bool) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return
+		return nil, false
 	}
 	if _, busy := m.outgoingProbing[deviceID]; busy {
 		m.mu.Unlock()
-		return
+		return nil, false
 	}
 	m.outgoingProbing[deviceID] = struct{}{}
 	m.mu.Unlock()
-	defer func() {
+	return func() {
 		m.mu.Lock()
 		delete(m.outgoingProbing, deviceID)
 		m.mu.Unlock()
-	}()
+	}, true
+}
+
+// probeOutgoingRequest checks whether a peer who received our outgoing request has already
+// approved us while we were offline. If so, their signed ping reply promotes them to Friends.
+func (m *Manager) probeOutgoingRequest(deviceID string) {
+	release, ok := m.acquireOutgoingProbe(deviceID)
+	if !ok {
+		return
+	}
+	defer release()
 
 	req, ok := m.store.getOutgoingRequest(deviceID)
-	if !ok {
+	if !ok || strings.TrimSpace(req.SignPub) == "" {
 		return
 	}
 	id, err := m.identity()
@@ -98,13 +107,26 @@ func (m *Manager) handleCardLookup(id *relay.IdentityKey, raw []byte) ([]byte, e
 }
 
 func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey, raw []byte, via TransportVia) ([]byte, error) {
-	opened, err := OpenPacket(id, raw, nil)
+	resp, _, _, err := m.handleFriendRequestCore(ctx, id, raw, via, false)
+	return resp, err
+}
+
+func (m *Manager) handleFriendRequestCore(ctx context.Context, id *relay.IdentityKey, raw []byte, via TransportVia, fromMailbox bool) ([]byte, bool, []byte, error) {
+	var (
+		opened *OpenedPacket
+		err    error
+	)
+	if fromMailbox {
+		opened, err = OpenMailboxPacket(id, raw, nil)
+	} else {
+		opened, err = OpenPacket(id, raw, nil)
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, nil, err
 	}
 	var req friendRequestPayload
 	if err := json.Unmarshal(opened.Plaintext, &req); err != nil {
-		return nil, errors.New("invalid friend request payload")
+		return nil, false, nil, errors.New("invalid friend request payload")
 	}
 
 	senderName := sanitizeDisplayLabel(req.Name, 48)
@@ -125,18 +147,24 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 	// Case 1: Already a trusted friend (verify exact public key match) -> auto-accept & refresh info.
 	if existing, ok := m.store.getFriend(opened.FromDeviceID); ok {
 		if existing.SignPub != relay.B64U(opened.FromSignPub) {
-			return nil, ErrUnauthorizedPeer
+			return nil, false, nil, ErrUnauthorizedPeer
 		}
 		_ = m.store.syncPeerInfo(existing.DeviceID, sanitizeDisplayLabel(req.DeviceName, 64), req.Avatar, req.LANAddrs, sanitizeFriendCats(req.Cats), false)
-		m.recordLiveState(existing.DeviceID, via, 0, "", via == ViaRelay)
+		if !fromMailbox {
+			m.recordLiveState(existing.DeviceID, via, 0, "", via == ViaRelay)
+		}
 		m.notifyUpdated()
-		return m.sealFriendRequestResp(id, existing.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, st.Profile.Avatar, myCats)
+		if fromMailbox {
+			return nil, true, opened.FromSignPub, nil
+		}
+		resp, serr := m.sealFriendRequestResp(id, existing.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, st.Profile.Avatar, myCats)
+		return resp, true, opened.FromSignPub, serr
 	}
 
 	// Case 2: Mutual request (we previously sent an outgoing request to this peer) -> auto-accept!
 	if outReq, ok := m.store.getOutgoingRequest(opened.FromDeviceID); ok {
-		if outReq.SignPub != relay.B64U(opened.FromSignPub) {
-			return nil, ErrUnauthorizedPeer
+		if strings.TrimSpace(outReq.SignPub) != "" && outReq.SignPub != relay.B64U(opened.FromSignPub) {
+			return nil, false, nil, ErrUnauthorizedPeer
 		}
 		displayName := sanitizeDisplayLabel(outReq.Alias, 48)
 		if displayName == "" {
@@ -154,19 +182,26 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 			AddedAt:    time.Now().UTC().Format(time.RFC3339),
 		}
 		if err := m.store.upsertFriend(friend); err != nil {
-			return nil, err
+			return nil, false, nil, err
 		}
 		_, _, _ = m.store.removeOutgoingRequest(friend.DeviceID)
 		_, _, _ = m.store.removeIncomingRequest(friend.DeviceID)
-		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
+		if !fromMailbox {
+			m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
+		}
 		m.reconcileRelayDemand()
+		m.reconcileLocalRetryLoop()
 		m.notifyUpdated()
-		return m.sealFriendRequestResp(id, friend.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, st.Profile.Avatar, myCats)
+		if fromMailbox {
+			return nil, true, opened.FromSignPub, nil
+		}
+		resp, serr := m.sealFriendRequestResp(id, friend.DeviceID, opened.FromSignPub, req.ReqID, "accepted", st.Profile.DisplayName, st.Profile.Avatar, myCats)
+		return resp, true, opened.FromSignPub, serr
 	}
 
 	// Case 3: New request from stranger -> enforce AcceptRequests switch.
 	if !st.Profile.AcceptsRequests() {
-		return nil, ErrRequestsDisabled
+		return nil, false, nil, ErrRequestsDisabled
 	}
 
 	incoming := FriendRequest{
@@ -182,10 +217,14 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 		RequestedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := m.store.upsertIncomingRequest(incoming); err != nil {
-		return nil, err
+		return nil, false, nil, err
 	}
 	m.reconcileRelayDemand()
 	m.notifyUpdated()
+
+	if fromMailbox {
+		return nil, false, opened.FromSignPub, nil
+	}
 
 	// When pending, only share display name & avatar (do not expose LAN addrs or cats before approval).
 	respBytes, err := json.Marshal(friendRequestRespPayload{
@@ -195,9 +234,10 @@ func (m *Manager) handleFriendRequest(ctx context.Context, id *relay.IdentityKey
 		Avatar: st.Profile.Avatar,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, nil, err
 	}
-	return SealPacket(id, opened.FromDeviceID, opened.FromSignPub, KindReply, respBytes)
+	resp, serr := SealPacket(id, opened.FromDeviceID, opened.FromSignPub, KindReply, respBytes)
+	return resp, false, opened.FromSignPub, serr
 }
 
 func (m *Manager) sealFriendRequestResp(id *relay.IdentityKey, toDeviceID string, toPub []byte, reqID, status, displayName, avatar string, cats []FriendCat) ([]byte, error) {
@@ -218,6 +258,10 @@ func (m *Manager) sealFriendRequestResp(id *relay.IdentityKey, toDeviceID string
 }
 
 func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string, raw []byte, via TransportVia) ([]byte, error) {
+	return m.handleFriendAcceptCore(id, fromDeviceID, raw, via, false)
+}
+
+func (m *Manager) handleFriendAcceptCore(id *relay.IdentityKey, fromDeviceID string, raw []byte, via TransportVia, fromMailbox bool) ([]byte, error) {
 	outReq, hasOut := m.store.getOutgoingRequest(fromDeviceID)
 	existingFriend, hasFriend := m.store.getFriend(fromDeviceID)
 	if !hasOut && !hasFriend {
@@ -227,17 +271,35 @@ func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string,
 	if !hasOut {
 		expectedPubB64 = existingFriend.SignPub
 	}
-	expectedPub, err := relay.DecodeB64U(expectedPubB64)
-	if err != nil {
+	var expectedPub []byte
+	if strings.TrimSpace(expectedPubB64) != "" {
+		dec, err := relay.DecodeB64U(expectedPubB64)
+		if err != nil {
+			return nil, ErrUnauthorizedPeer
+		}
+		expectedPub = dec
+	} else if !hasOut {
 		return nil, ErrUnauthorizedPeer
 	}
-	opened, err := OpenPacket(id, raw, expectedPub)
+	var (
+		opened *OpenedPacket
+		err    error
+	)
+	if fromMailbox {
+		opened, err = OpenMailboxPacket(id, raw, expectedPub)
+	} else {
+		opened, err = OpenPacket(id, raw, expectedPub)
+	}
 	if err != nil {
 		return nil, err
 	}
 	var payload friendAcceptPayload
 	if err := json.Unmarshal(opened.Plaintext, &payload); err != nil {
 		return nil, errors.New("invalid friend accept payload")
+	}
+	if len(expectedPub) == 0 {
+		expectedPub = opened.FromSignPub
+		expectedPubB64 = relay.B64U(opened.FromSignPub)
 	}
 
 	if hasOut {
@@ -260,7 +322,7 @@ func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string,
 		}
 		friend := Friend{
 			DeviceID:   outReq.DeviceID,
-			SignPub:    outReq.SignPub,
+			SignPub:    expectedPubB64,
 			Name:       displayName,
 			Avatar:     store.SanitizeUserAvatarLenient(payload.Avatar),
 			DeviceName: sanitizeDisplayLabel(payload.DeviceName, 64),
@@ -274,15 +336,23 @@ func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string,
 		}
 		_, _, _ = m.store.removeOutgoingRequest(outReq.DeviceID)
 		_, _, _ = m.store.removeIncomingRequest(outReq.DeviceID)
-		m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
+		if !fromMailbox {
+			m.recordLiveState(friend.DeviceID, via, 0, "", via == ViaRelay)
+		}
 		m.reconcileRelayDemand()
+		m.reconcileLocalRetryLoop()
 		m.notifyUpdated()
 	} else {
 		_ = m.store.syncPeerInfo(existingFriend.DeviceID, sanitizeDisplayLabel(payload.DeviceName, 64), payload.Avatar, payload.LANAddrs, sanitizeFriendCats(payload.Cats), false)
-		m.recordLiveState(existingFriend.DeviceID, via, 0, "", via == ViaRelay)
+		if !fromMailbox {
+			m.recordLiveState(existingFriend.DeviceID, via, 0, "", via == ViaRelay)
+		}
 		m.notifyUpdated()
 	}
 
+	if fromMailbox {
+		return nil, nil
+	}
 	ackBytes, err := json.Marshal(friendAcceptAckPayload{
 		ReqID:    payload.ReqID,
 		Accepted: true,
@@ -294,15 +364,24 @@ func (m *Manager) handleFriendAccept(id *relay.IdentityKey, fromDeviceID string,
 }
 
 func (m *Manager) handleFriendReject(id *relay.IdentityKey, fromDeviceID string, raw []byte) ([]byte, error) {
+	return m.handleFriendRejectCore(id, fromDeviceID, raw, false)
+}
+
+func (m *Manager) handleFriendRejectCore(id *relay.IdentityKey, fromDeviceID string, raw []byte, fromMailbox bool) ([]byte, error) {
 	outReq, hasOut := m.store.getOutgoingRequest(fromDeviceID)
 	if !hasOut {
 		return nil, ErrUnauthorizedPeer
 	}
 	expectedPub, err := relay.DecodeB64U(outReq.SignPub)
-	if err != nil {
+	if err != nil || len(expectedPub) != 65 {
 		return nil, ErrUnauthorizedPeer
 	}
-	opened, err := OpenPacket(id, raw, expectedPub)
+	var opened *OpenedPacket
+	if fromMailbox {
+		opened, err = OpenMailboxPacket(id, raw, expectedPub)
+	} else {
+		opened, err = OpenPacket(id, raw, expectedPub)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -312,8 +391,12 @@ func (m *Manager) handleFriendReject(id *relay.IdentityKey, fromDeviceID string,
 	}
 	_, _, _ = m.store.removeOutgoingRequest(outReq.DeviceID)
 	m.reconcileRelayDemand()
+	m.reconcileLocalRetryLoop()
 	m.notifyUpdated()
 
+	if fromMailbox {
+		return nil, nil
+	}
 	ackBytes, err := json.Marshal(friendAcceptAckPayload{
 		ReqID:    payload.ReqID,
 		Accepted: true,
@@ -325,15 +408,24 @@ func (m *Manager) handleFriendReject(id *relay.IdentityKey, fromDeviceID string,
 }
 
 func (m *Manager) handleFriendCancel(id *relay.IdentityKey, fromDeviceID string, raw []byte) ([]byte, error) {
+	return m.handleFriendCancelCore(id, fromDeviceID, raw, false)
+}
+
+func (m *Manager) handleFriendCancelCore(id *relay.IdentityKey, fromDeviceID string, raw []byte, fromMailbox bool) ([]byte, error) {
 	inReq, hasIn := m.store.getIncomingRequest(fromDeviceID)
 	if !hasIn {
 		return nil, ErrUnauthorizedPeer
 	}
 	expectedPub, err := relay.DecodeB64U(inReq.SignPub)
-	if err != nil {
+	if err != nil || len(expectedPub) != 65 {
 		return nil, ErrUnauthorizedPeer
 	}
-	opened, err := OpenPacket(id, raw, expectedPub)
+	var opened *OpenedPacket
+	if fromMailbox {
+		opened, err = OpenMailboxPacket(id, raw, expectedPub)
+	} else {
+		opened, err = OpenPacket(id, raw, expectedPub)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +437,9 @@ func (m *Manager) handleFriendCancel(id *relay.IdentityKey, fromDeviceID string,
 	m.reconcileRelayDemand()
 	m.notifyUpdated()
 
+	if fromMailbox {
+		return nil, nil
+	}
 	ackBytes, err := json.Marshal(friendAcceptAckPayload{
 		ReqID:    payload.ReqID,
 		Accepted: true,

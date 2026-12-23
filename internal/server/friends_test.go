@@ -561,14 +561,13 @@ func TestFriendsHTTPCancelSyncAndAcceptConflictOnCancelled(t *testing.T) {
 		t.Fatalf("expected B incomingRequests cleared over HTTP, got %+v", snapB.IncomingRequests)
 	}
 
-	// 2) A adds B again; pause B's relay while A cancels so cancel notification does not reach B,
-	// then reconnect B and verify POST /accept returns 409 Conflict without creating a one-way friend.
+	// 2) A adds B again; pause B's relay while A cancels -> A deposits friend_cancel into the
+	// relay offline mailbox, so B automatically clears the stale incoming request on reconnect.
 	recAdd2 := httptest.NewRecorder()
 	srvA.Handler().ServeHTTP(recAdd2, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
 	if recAdd2.Code != http.StatusOK {
 		t.Fatalf("A second add B failed: %d %s", recAdd2.Code, recAdd2.Body.String())
 	}
-	// Disconnect B from relay temporarily while A cancels.
 	rmB.Close()
 	offDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(offDeadline) && hub.OnlineDeviceCount() > 1 {
@@ -579,8 +578,8 @@ func TestFriendsHTTPCancelSyncAndAcceptConflictOnCancelled(t *testing.T) {
 	if recCancel2.Code != http.StatusOK {
 		t.Fatalf("A offline cancel failed: %d %s", recCancel2.Code, recCancel2.Body.String())
 	}
+	time.Sleep(150 * time.Millisecond)
 
-	// Reconnect B to relay.
 	rmB.Start()
 	reconnDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(reconnDeadline) && !rmB.Status().Connected {
@@ -588,6 +587,60 @@ func TestFriendsHTTPCancelSyncAndAcceptConflictOnCancelled(t *testing.T) {
 	}
 	if !rmB.Status().Connected {
 		t.Fatalf("B did not reconnect to relay")
+	}
+	clearDeadline2 := time.Now().Add(3 * time.Second)
+	for time.Now().Before(clearDeadline2) {
+		recSnap := httptest.NewRecorder()
+		srvB.Handler().ServeHTTP(recSnap, httptest.NewRequest(http.MethodGet, "/api/v1/friends", nil))
+		var snap friends.SnapshotView
+		_ = json.Unmarshal(recSnap.Body.Bytes(), &snap)
+		if len(snap.IncomingRequests) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	recSnapB2 := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSnapB2, httptest.NewRequest(http.MethodGet, "/api/v1/friends", nil))
+	var snapB2 friends.SnapshotView
+	_ = json.Unmarshal(recSnapB2.Body.Bytes(), &snapB2)
+	if len(snapB2.IncomingRequests) != 0 {
+		t.Fatalf("expected B incomingRequests cleared from relay mailbox on reconnect, got %+v", snapB2.IncomingRequests)
+	}
+
+	// 3) Missed-cancel safety net: A adds B a third time, then A cancels while completely unable
+	// to reach B or the relay (simulating legacy relay or offline-only cancel). Once both are online,
+	// POST /accept must still return 409 Conflict without creating a one-way friend.
+	recAdd3 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recAdd3, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAdd3.Code != http.StatusOK {
+		t.Fatalf("A third add B failed: %d %s", recAdd3.Code, recAdd3.Body.String())
+	}
+	// Temporarily point A at an unreachable relay URL so neither live push nor mailbox enqueue delivers cancel.
+	rmB.Close()
+	for d := time.Now().Add(3 * time.Second); time.Now().Before(d) && hub.OnlineDeviceCount() > 1; {
+		time.Sleep(20 * time.Millisecond)
+	}
+	deadURL := "http://127.0.0.1:1"
+	if _, err := rmA.UpdateConfig(nil, &deadURL, nil, nil); err != nil {
+		t.Fatalf("set dead relay on A: %v", err)
+	}
+	recCancel3 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recCancel3, httptest.NewRequest(http.MethodDelete, "/api/v1/friends/requests/"+devB, nil))
+	if recCancel3.Code != http.StatusOK {
+		t.Fatalf("A isolated cancel failed: %d %s", recCancel3.Code, recCancel3.Body.String())
+	}
+	time.Sleep(100 * time.Millisecond)
+	liveURL := hubSrv.URL
+	if _, err := rmA.UpdateConfig(nil, &liveURL, nil, nil); err != nil {
+		t.Fatalf("restore relay on A: %v", err)
+	}
+	rmA.SetDemandPeerRelay(true)
+	rmB.Start()
+	for d := time.Now().Add(5 * time.Second); time.Now().Before(d) && (!rmA.Status().Connected || !rmB.Status().Connected); {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !rmA.Status().Connected || !rmB.Status().Connected {
+		t.Fatalf("A/B did not reconnect to relay")
 	}
 
 	recAcc := httptest.NewRecorder()

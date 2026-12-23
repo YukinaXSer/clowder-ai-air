@@ -68,7 +68,7 @@
 | `017b` | 持久化话题队列（`queue_entries`） | 投递即扣减零墓碑；`dm`/无穷续跑不入队面板；未传 `delivery` 保持 `auto` 向后兼容 |
 | `018` | 主猫日常与活记忆（`internal/companion`） | 零新表文件真源；锁定记忆硬拒 Agent 写回（`423`）；热交接 `SetDraining` 同步停表 |
 | `019` | 成员协作画像（`agents.profile_json`） | 零新表；常规 `PATCH /agents/{id}` 禁覆写 `profile_json`；锁定态硬拒写回（`423`） |
-| `020` | 猫猫好友跨机互联（`internal/friends`） | 零新表 + 独立内网薄口（禁暴露主口）+ 无状态中继盲转；删好友即清公钥；改 `internal/relay/` 发版必跑 `make deploy-relay` |
+| `020` | 猫猫好友跨机互联（`internal/friends`） | 零新表 + 独立内网薄口（禁暴露主口）+ 仅限 4 类握手包的 E2EE 盲信箱（普通消息仍无状态盲转）；删好友即清公钥；改 `internal/relay/` 发版必跑 `make deploy-relay` |
 | `021` | 无群主 E2EE 猫猫群（`internal/friends` + `internal/relay`） | 中继仅存对话与分块密文文件（工具轨迹禁上传），全退自动销毁；无限猫接力；改 `internal/relay/` 须同步 `make deploy-relay` |
 | `022` | 长期记忆（`internal/memory`） | 独立 `memory.db`，四张表由白名单守卫，新增表须先走 RFC |
 | `023` | 克制匿名用量统计（`internal/relay` + `internal/store`） | 24h 最多 1 次纯汇总 JSON（禁 IP/路径/内容/密钥），默认开+设置一键关+样本预览+尊重 `DO_NOT_TRACK`；复用到官方中继 `telemetry.db` |

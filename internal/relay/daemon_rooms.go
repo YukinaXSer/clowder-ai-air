@@ -31,6 +31,19 @@ func (m *Manager) SetRoomEventHandler(onEvent RoomEventHandler, onConnected func
 	}
 }
 
+// SetPeerMailboxHandler registers callbacks invoked when an offline friend handshake packet
+// arrives on the relay mailbox or when the daemon establishes/re-establishes its relay connection.
+func (m *Manager) SetPeerMailboxHandler(onNotify func(), onConnected func()) {
+	m.mu.Lock()
+	m.onPeerMailboxFn = onNotify
+	m.onPeerConnFn = onConnected
+	connected := m.connected
+	m.mu.Unlock()
+	if connected && onConnected != nil {
+		go onConnected()
+	}
+}
+
 // RelayAuthToken returns the configured optional bearer token for the active relay.
 func (m *Manager) RelayAuthToken() string {
 	cfg, _ := m.store.snapshot()

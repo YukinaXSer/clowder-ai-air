@@ -141,13 +141,19 @@ function OutgoingRequestRow({
   onCancel: () => void;
 }) {
   const { L } = useI18n();
+  const statusText =
+    req.delivery === "mailbox"
+      ? L("对方离线 · 上线后自动推送", "Offline · queued for delivery")
+      : req.delivery === "local"
+        ? L("等待对方上线后自动发送", "Queued locally · sends when online")
+        : L("等待对方同意", "Waiting for approval");
   return (
     <div className="friends-req-row is-outgoing">
       <div className="friends-req-top">
         <HumanAvatar name={req.alias || req.name} avatar={req.avatar} seed={req.deviceId || req.name} size={30} fallbackInitial="?" />
         <div className="friends-row-meta">
           <div className="friends-row-name">{req.alias || req.name}</div>
-          <div className="friends-row-sub">{L("等待对方同意", "Waiting for approval")}</div>
+          <div className="friends-row-sub">{statusText}</div>
         </div>
         <button
           type="button"

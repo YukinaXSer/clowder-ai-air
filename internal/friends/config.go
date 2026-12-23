@@ -28,6 +28,25 @@ const (
 	ReplyPolicyAuto          = "auto"
 )
 
+const (
+	RequestDeliveryDelivered = "delivered"
+	RequestDeliveryMailbox   = "mailbox"
+	RequestDeliveryLocal     = "local"
+)
+
+// EffectiveRequestDelivery normalizes an outgoing request's delivery state (legacy empty values
+// default to delivered).
+func EffectiveRequestDelivery(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case RequestDeliveryMailbox:
+		return RequestDeliveryMailbox
+	case RequestDeliveryLocal:
+		return RequestDeliveryLocal
+	default:
+		return RequestDeliveryDelivered
+	}
+}
+
 func EffectiveReplyPolicy(f Friend) string {
 	switch f.ReplyPolicy {
 	case "", ReplyPolicyAuto:
@@ -119,6 +138,7 @@ type FriendRequest struct {
 	RelayURL    string      `json:"relayUrl,omitempty"`
 	LANAddrs    []string    `json:"lanAddrs,omitempty"`
 	Cats        []FriendCat `json:"cats,omitempty"`
+	Delivery    string      `json:"delivery,omitempty"` // "" | "delivered" | "mailbox" | "local" (outgoing only)
 	RequestedAt string      `json:"requestedAt"`
 }
 

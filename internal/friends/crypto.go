@@ -20,6 +20,7 @@ import (
 const (
 	packetVersion        = 1
 	maxPacketClockSkew   = 5 * time.Minute
+	maxMailboxPacketAge  = relay.DefaultPeerMailboxTTL + maxPacketClockSkew
 	maxWirePacketBytes   = 256 << 10 // 256 KiB plain-text friendly cap
 	hkdfPacketInfoPrefix = "clowder-friends-v1:"
 )
@@ -254,10 +255,21 @@ func SealPacket(senderID *relay.IdentityKey, toDeviceID string, toSignPub []byte
 // OpenPacket verifies signature, recipient binding, timestamp freshness, and optional known peer key,
 // then decrypts and returns the authenticated plaintext payload.
 func OpenPacket(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte) (*OpenedPacket, error) {
-	return openPacketWithSkew(receiverID, raw, expectedPeerPub, maxPacketClockSkew)
+	return openPacketWithWindow(receiverID, raw, expectedPeerPub, maxPacketClockSkew, maxPacketClockSkew)
+}
+
+// OpenMailboxPacket verifies and decrypts an offline friend handshake packet delivered via the
+// authenticated relay mailbox, allowing timestamps up to the mailbox TTL window while still
+// rejecting far-future timestamps and tampered signatures.
+func OpenMailboxPacket(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte) (*OpenedPacket, error) {
+	return openPacketWithWindow(receiverID, raw, expectedPeerPub, maxMailboxPacketAge, maxPacketClockSkew)
 }
 
 func openPacketWithSkew(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte, maxSkew time.Duration) (*OpenedPacket, error) {
+	return openPacketWithWindow(receiverID, raw, expectedPeerPub, maxSkew, maxSkew)
+}
+
+func openPacketWithWindow(receiverID *relay.IdentityKey, raw []byte, expectedPeerPub []byte, maxPastAge, maxFutureSkew time.Duration) (*OpenedPacket, error) {
 	if receiverID == nil {
 		return nil, errors.New("missing receiver identity")
 	}
@@ -275,12 +287,15 @@ func openPacketWithSkew(receiverID *relay.IdentityKey, raw []byte, expectedPeerP
 		return nil, errors.New("packet recipient mismatch")
 	}
 	now := time.Now().Unix()
-	skew := now - p.Timestamp
-	if skew < 0 {
-		skew = -skew
-	}
-	if time.Duration(skew)*time.Second > maxSkew {
-		return nil, ErrPacketExpired
+	age := now - p.Timestamp
+	if age >= 0 {
+		if time.Duration(age)*time.Second > maxPastAge {
+			return nil, ErrPacketExpired
+		}
+	} else {
+		if time.Duration(-age)*time.Second > maxFutureSkew {
+			return nil, ErrPacketExpired
+		}
 	}
 
 	senderPubRaw, err := relay.DecodeB64U(p.FromSignPub)

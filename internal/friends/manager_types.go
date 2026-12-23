@@ -93,12 +93,13 @@ type FriendRequestView struct {
 	Alias       string      `json:"alias,omitempty"`
 	Note        string      `json:"note,omitempty"`
 	Cats        []FriendCat `json:"cats"`
+	Delivery    string      `json:"delivery,omitempty"` // "delivered" | "mailbox" | "local" (outgoing only)
 	RequestedAt string      `json:"requestedAt"`
 }
 
 // AddFriendResult reports the outcome of sending a friend request via permanent ID or offline card.
 type AddFriendResult struct {
-	Status  string             `json:"status"` // "pending" | "accepted"
+	Status  string             `json:"status"` // "pending" | "accepted" | "queued"
 	Friend  *FriendView        `json:"friend,omitempty"`
 	Request *FriendRequestView `json:"request,omitempty"`
 	Via     TransportVia       `json:"via"`

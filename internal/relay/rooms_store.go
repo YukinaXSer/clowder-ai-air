@@ -209,6 +209,27 @@ CREATE TABLE IF NOT EXISTS room_files (
 
 CREATE INDEX IF NOT EXISTS idx_room_files_room_created ON room_files(room_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_room_files_expires ON room_files(expires_at);
+
+CREATE TABLE IF NOT EXISTS peer_directory (
+	device_id TEXT PRIMARY KEY,
+	sign_pub TEXT NOT NULL,
+	device_name TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS peer_mailbox (
+	id TEXT PRIMARY KEY,
+	to_device_id TEXT NOT NULL,
+	from_device_id TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL,
+	UNIQUE (from_device_id, to_device_id, kind)
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_mailbox_to ON peer_mailbox(to_device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_peer_mailbox_expires ON peer_mailbox(expires_at);
 `
 	_, err := rs.db.Exec(schema)
 	return err

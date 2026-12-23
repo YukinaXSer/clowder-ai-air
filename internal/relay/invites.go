@@ -66,25 +66,29 @@ func newBlindInviteStore() *blindInviteStore {
 	}
 }
 
-func (s *blindInviteStore) allowRateLocked(buckets map[string]rateWindow, ip string, limit int, now time.Time) bool {
-	if len(buckets) > maxRateBucketIPs {
+func allowRateWindowLocked(buckets map[string]rateWindow, key string, limit, maxBuckets int, window time.Duration, now time.Time) bool {
+	if len(buckets) > maxBuckets {
 		for k, w := range buckets {
-			if now.Sub(w.windowStart) > inviteRateWindow*2 {
+			if now.Sub(w.windowStart) > window*2 {
 				delete(buckets, k)
 			}
 		}
 	}
-	w := buckets[ip]
-	if w.windowStart.IsZero() || now.Sub(w.windowStart) >= inviteRateWindow {
-		buckets[ip] = rateWindow{windowStart: now, count: 1}
+	w := buckets[key]
+	if w.windowStart.IsZero() || now.Sub(w.windowStart) >= window {
+		buckets[key] = rateWindow{windowStart: now, count: 1}
 		return true
 	}
 	if w.count >= limit {
 		return false
 	}
 	w.count++
-	buckets[ip] = w
+	buckets[key] = w
 	return true
+}
+
+func (s *blindInviteStore) allowRateLocked(buckets map[string]rateWindow, ip string, limit int, now time.Time) bool {
+	return allowRateWindowLocked(buckets, ip, limit, maxRateBucketIPs, inviteRateWindow, now)
 }
 
 func (s *blindInviteStore) pruneExpiredLocked(now time.Time) {

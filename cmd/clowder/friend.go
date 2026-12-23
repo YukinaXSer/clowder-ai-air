@@ -403,6 +403,18 @@ func runFriendAddCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintf(out, "已添加猫猫好友：%s (%s)，通道：%s\n", payload.Friend.Name, payload.Friend.FriendID, viaText)
 		return nil
 	}
+	if payload.Status == "queued" {
+		if payload.Request != nil && payload.Request.Delivery == friends.RequestDeliveryMailbox {
+			fmt.Fprintf(out, "对方当前离线，已将加密好友申请存入中继推送队列（%s），上线后自动送达。\n", payload.Request.FriendID)
+			return nil
+		}
+		if payload.Request != nil {
+			fmt.Fprintf(out, "对方当前离线，已将好友申请放入本机队列（%s），对方上线后自动发送。\n", payload.Request.FriendID)
+			return nil
+		}
+		fmt.Fprintln(out, "对方当前离线，好友申请已加入队列，上线后自动推送。")
+		return nil
+	}
 	if payload.Request != nil {
 		fmt.Fprintf(out, "已向 %s (%s) 发送好友申请，等待对方同意（通道：%s）\n", payload.Request.Name, payload.Request.FriendID, viaText)
 		return nil
@@ -448,9 +460,16 @@ func runFriendRequestsCLI(args []string, defaultDB string, out io.Writer) error 
 		}
 	}
 	if len(snap.OutgoingRequests) > 0 {
-		fmt.Fprintln(out, "已发出的好友申请（等待对方同意）：")
+		fmt.Fprintln(out, "已发出的好友申请：")
 		for _, r := range snap.OutgoingRequests {
-			fmt.Fprintf(out, "- %s (%s)\n", r.Name, r.FriendID)
+			state := "等待对方同意"
+			switch r.Delivery {
+			case friends.RequestDeliveryMailbox:
+				state = "对方离线·待上线推送"
+			case friends.RequestDeliveryLocal:
+				state = "本机队列·待上线发送"
+			}
+			fmt.Fprintf(out, "- %s (%s) [%s]\n", r.Name, r.FriendID, state)
 		}
 	}
 	return nil

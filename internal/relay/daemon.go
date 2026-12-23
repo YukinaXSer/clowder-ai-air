@@ -73,6 +73,8 @@ type Manager struct {
 	onStatusFn         func(StatusView)
 	onPeerRecvFn       PeerRecvHandler
 	onPeerStatusFn     PeerStatusHandler
+	onPeerMailboxFn    func()
+	onPeerConnFn       func()
 	extraPeerStatusFns []PeerStatusHandler
 	onRoomEventFn      RoomEventHandler
 	onRoomConnFn       func()
@@ -653,10 +655,14 @@ func (m *Manager) activateRelayConn(conn *websocket.Conn, cancel context.CancelF
 	m.lastError = ""
 	watched := m.mergedWatchedPeersLocked()
 	onRoomConn := m.onRoomConnFn
+	onPeerConn := m.onPeerConnFn
 	m.mu.Unlock()
 	m.notifyStatus()
 	if onRoomConn != nil {
 		go onRoomConn()
+	}
+	if onPeerConn != nil {
+		go onPeerConn()
 	}
 	return watched
 }
@@ -732,6 +738,13 @@ func (m *Manager) dispatchRelayEnvelope(ctx context.Context, conn *websocket.Con
 		m.resolvePeerWaiter(env.SessionID, peerReply{errText: errTxt})
 	case "peer_recv":
 		go m.handlePeerRecv(ctx, conn, env)
+	case "peer_mailbox_notify":
+		m.mu.RLock()
+		fn := m.onPeerMailboxFn
+		m.mu.RUnlock()
+		if fn != nil {
+			go fn()
+		}
 	case "room_msg", "room_invite", "room_member", "room_working":
 		m.dispatchRoomEvent(env.Op, env.Payload)
 	}
