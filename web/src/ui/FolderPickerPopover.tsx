@@ -212,21 +212,8 @@ function useFolderPickerListData({
   };
 }
 
-function FolderPickerFallbackBrowser({
-  dirListing,
-  loadingDir,
-  errMsg,
-  onNavigate,
-  onExitBrowse,
-  onSelectCurrent,
-}: {
-  dirListing: DirListing | null;
-  loadingDir: boolean;
-  errMsg: string;
-  onNavigate: (path: string) => void;
-  onExitBrowse: () => void;
-  onSelectCurrent: (path: string) => void;
-}) {
+function FolderPickerFallbackBrowser({ actions }: { actions: ReturnType<typeof useFolderPickerActions> }) {
+  const { dirListing, loadingDir, errMsg, openFallbackBrowser, setBrowseMode, selectPath } = actions;
   const { L } = useI18n();
   return (
     <>
@@ -236,8 +223,8 @@ function FolderPickerFallbackBrowser({
           className="fp-browse-back"
           title={L("返回上一级", "Up one level")}
           onClick={() => {
-            if (dirListing?.parent) onNavigate(dirListing.parent);
-            else onExitBrowse();
+            if (dirListing?.parent) void openFallbackBrowser(dirListing.parent);
+            else setBrowseMode(false);
           }}
         >
           <ChevronLeft size={14} />
@@ -246,9 +233,9 @@ function FolderPickerFallbackBrowser({
         <button
           type="button"
           className="btn primary btn-sm"
-          disabled={!dirListing?.path}
+          disabled={loadingDir || !dirListing?.path}
           onClick={() => {
-            if (dirListing?.path) onSelectCurrent(dirListing.path);
+            if (dirListing?.path) void selectPath(dirListing.path);
           }}
         >
           {L("选择此目录", "Select folder")}
@@ -266,7 +253,7 @@ function FolderPickerFallbackBrowser({
               key={d.path}
               type="button"
               className="fp-menu-item"
-              onClick={() => onNavigate(d.path)}
+              onClick={() => void openFallbackBrowser(d.path)}
             >
               <Folder size={14} className="fp-ico" />
               <span className="fp-item-name">{d.name}</span>
@@ -411,10 +398,8 @@ function useFolderPickerActions({
   onSelectNone,
   onDeleteProject,
   onClose,
-}: Pick<
-  FolderPickerPopoverProps,
-  "onSelectProject" | "onSelectPath" | "onSelectNone" | "onDeleteProject" | "onClose"
->) {
+}: Pick<FolderPickerPopoverProps, "onSelectPath" | "onSelectNone" | "onDeleteProject"> &
+  Partial<Pick<FolderPickerPopoverProps, "onSelectProject" | "onClose">>) {
   const [picking, setPicking] = useState(false);
   const [errMsg, setErrMsg] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -426,12 +411,12 @@ function useFolderPickerActions({
   const activateOption = async (opt: FlatOption) => {
     if (opt.kind === "none") {
       onSelectNone?.();
-      onClose();
+      onClose?.();
       return;
     }
     if (opt.disabled) return;
-    await onSelectProject(opt.project);
-    onClose();
+    await onSelectProject?.(opt.project);
+    onClose?.();
   };
 
   const openFallbackBrowser = async (path?: string) => {
@@ -447,6 +432,15 @@ function useFolderPickerActions({
     }
   };
 
+  const selectPath = async (path: string) => {
+    try {
+      await onSelectPath(path);
+      onClose?.();
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleNativePick = async () => {
     if (picking) return;
     setPicking(true);
@@ -458,8 +452,7 @@ function useFolderPickerActions({
         return;
       }
       if (res.canceled || !res.path) return;
-      await onSelectPath(res.path);
-      onClose();
+      await selectPath(res.path);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -495,6 +488,7 @@ function useFolderPickerActions({
     activateOption,
     openFallbackBrowser,
     handleNativePick,
+    selectPath,
     handleConfirmDelete,
   };
 }
@@ -581,6 +575,15 @@ function FolderPickerFooter({
   );
 }
 
+export function LocalFolderPicker({ onSelectPath }: Pick<FolderPickerPopoverProps, "onSelectPath">) {
+  const actions = useFolderPickerActions({ onSelectPath });
+  if (actions.browseMode) return <FolderPickerFallbackBrowser actions={actions} />;
+  return <>
+    {actions.errMsg && <div role="alert" className="fp-err">{actions.errMsg}</div>}
+    <FolderPickerFooter picking={actions.picking} showNoneRow={false} onPick={() => void actions.handleNativePick()} />
+  </>;
+}
+
 function createFolderSearchKeyHandler(
   flatOptions: FlatOption[],
   kbIndex: number,
@@ -654,17 +657,7 @@ export function FolderPickerPopover(props: FolderPickerPopoverProps) {
   return (
     <div ref={rootRef} className={`fp-pop${alignUp ? " is-up" : ""}`} onClick={(e) => e.stopPropagation()}>
       {act.browseMode ? (
-        <FolderPickerFallbackBrowser
-          dirListing={act.dirListing}
-          loadingDir={act.loadingDir}
-          errMsg={act.errMsg}
-          onNavigate={(path) => void act.openFallbackBrowser(path)}
-          onExitBrowse={() => act.setBrowseMode(false)}
-          onSelectCurrent={async (path) => {
-            await props.onSelectPath(path);
-            props.onClose();
-          }}
-        />
+        <FolderPickerFallbackBrowser actions={act} />
       ) : (
         <>
           <FolderPickerSearchHeader

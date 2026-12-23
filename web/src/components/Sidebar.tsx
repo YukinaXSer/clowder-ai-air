@@ -1,5 +1,5 @@
 import { Cat, Inbox, Plus } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   isAgentReady,
   isFriendTopic,
@@ -20,10 +20,12 @@ import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
+import { getTopicDisplayTitle } from "../lib/topicTitle";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
 import { SidebarCatGroupsSection } from "./sidebar/SidebarCatGroups";
+import { restoreTopicProjectFocus, TopicProjectDialog } from "./sidebar/TopicProjectDialog";
 import type { SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
@@ -43,6 +45,8 @@ import "./Sidebar.css";
 interface SidebarProps {
   onOpenMemberSettings: (id?: string) => void;
   onGroupsChanged: (result: Project | GroupResult) => void;
+  onSetPrimaryProject: (topic: Topic, projectId: string) => Promise<Project | undefined>;
+  onRegisterProjectPath: (path: string) => Promise<Project>;
   projects?: Project[];
   topics: Topic[];
   archivedTopics?: Topic[];
@@ -556,11 +560,22 @@ function useSidebarController(props: SidebarProps) {
   };
 }
 
+export function resolveContextMenuTopic(
+  menu: TopicContextMenuState | null, topicsById: ReadonlyMap<string, Topic>, archivedTopics: Topic[],
+) {
+  if (!menu) return undefined;
+  const { id, archived } = menu.topic;
+  // An archive or restore invalidates actions from the previous list.
+  const current = archived ? archivedTopics.find((t) => t.id === id) : topicsById.get(id);
+  return current && !!current.archived === !!archived ? current : undefined;
+}
+
 export function Sidebar(props: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const { resolvedLocale, isEn, t, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const ctrl = useSidebarController(props);
+  const [projectTarget, setProjectTarget] = useState<TopicContextMenuState | null>(null);
 
   const archivedTopics = props.archivedTopics ?? [];
   const agents = props.agents ?? [];
@@ -576,6 +591,26 @@ export function Sidebar(props: SidebarProps) {
   const newTopicButtonPosition =
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
   const topicsById = useMemo(() => new Map(props.topics.map((tp) => [tp.id, tp])), [props.topics]);
+  const { ctxMenu, closeTopicContextMenu, sidebarRef } = ctrl;
+  const menuTopic = resolveContextMenuTopic(ctxMenu, topicsById, archivedTopics);
+  useLayoutEffect(() => {
+    if (!ctxMenu || menuTopic) return;
+    closeTopicContextMenu();
+    if (sidebarRef.current) restoreTopicProjectFocus(sidebarRef.current, ctxMenu.topic.id, ctxMenu.returnFocusEl);
+  }, [ctxMenu, menuTopic, closeTopicContextMenu, sidebarRef]);
+  const projectTopic = projectTarget && topicsById.get(projectTarget.topic.id);
+  const previousTarget = useRef<TopicContextMenuState | null>(null);
+  useLayoutEffect(() => {
+    const previous = previousTarget.current;
+    previousTarget.current = projectTarget;
+    // A move can remount the row. Wait for the new sidebar DOM, including on automatic close.
+    if (!projectTarget && previous && ctrl.sidebarRef.current) {
+      restoreTopicProjectFocus(ctrl.sidebarRef.current, previous.topic.id, previous.returnFocusEl);
+    }
+  }, [projectTarget, ctrl.sidebarRef]);
+  useEffect(() => {
+    if (projectTarget && (!projectTopic || projectTopic.archived)) setProjectTarget(null);
+  }, [projectTarget, projectTopic]);
   const catGroups = props.catGroups ?? [];
   const friendTopics = useMemo(
     () => props.topics.filter((tp) => !tp.archived && isFriendTopic(tp)),
@@ -673,14 +708,31 @@ export function Sidebar(props: SidebarProps) {
           </button>
         </div>
       )}
+      {projectTarget && projectTopic && !projectTopic.archived && (
+        <TopicProjectDialog
+          key={projectTopic.id} topic={projectTopic} projects={props.projects ?? []}
+          hasFamily={!!projectTopic.sourceTopicId || props.topics.some((t) => t.sourceTopicId === projectTopic.id)}
+          onSave={props.onSetPrimaryProject}
+          onRegisterProjectPath={props.onRegisterProjectPath}
+          onClose={(saved) => {
+            if (saved) {
+              const title = getTopicDisplayTitle(projectTopic.title, L);
+              ctrl.feedback.showCtxToast(L(`已将「${title}」的主项目设为「${saved.name}」`, `Set “${saved.name}” as the primary project for “${title}”.`));
+            }
+            setProjectTarget(null);
+          }}
+        />
+      )}
       <SidebarOverlays
+        onChooseProject={setProjectTarget}
         filterOpen={ctrl.filterOpen}
         popRef={ctrl.popRef}
         popPos={ctrl.popPos}
         state={ctrl.state}
         agents={agents}
         manualContext={ctrl.manual.context}
-        ctxMenu={ctrl.ctxMenu}
+        ctxMenu={menuTopic ? ctxMenu : null}
+        ctxMenuTopic={menuTopic}
         activeTopicId={props.activeTopicId}
         chatViewActive={chatViewActive}
         newTopicActive={newTopicActive}
