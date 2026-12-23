@@ -60,14 +60,51 @@ func TestGroupMessageBoundaryTagEscaping(t *testing.T) {
 
 	eng.mu.Lock()
 	slot := eng.slots[slotKey{topicID: tp.ID, agentID: "cat1"}]
-	var captured string
+	var queued queuedTask
+	var hasQueued bool
 	if slot != nil && len(slot.queue) > 0 {
-		captured = slot.queue[0].routingNote
+		queued = slot.queue[0]
+		hasQueued = true
 	}
 	eng.mu.Unlock()
 
-	if captured == "" {
+	if !hasQueued {
 		t.Fatalf("expected WakeGroupLocalCats to enqueue a task")
+	}
+
+	// 1) routingNote must be a concise human-readable single-line label, never leaking prompt markup.
+	if queued.routingNote == "" {
+		t.Fatalf("expected non-empty concise routingNote on queued group task")
+	}
+	if strings.Contains(queued.routingNote, "<group_message") ||
+		strings.Contains(queued.routingNote, "</group_message>") ||
+		strings.Contains(queued.routingNote, "<external_event") ||
+		strings.Contains(queued.routingNote, "\n") {
+		t.Fatalf("group queued routingNote must not leak prompt markup or newlines: %q", queued.routingNote)
+	}
+	if !strings.HasPrefix(queued.routingNote, "群聊 @ 唤醒") {
+		t.Fatalf("unexpected group routingNote: %q", queued.routingNote)
+	}
+
+	// 2) trigger.Content must preserve raw message body (not overwritten with wrapped prompt).
+	if queued.trigger.Content != srcMsg.Content {
+		t.Fatalf("expected trigger.Content to preserve raw content, got:\n%s", queued.trigger.Content)
+	}
+
+	// 3) Unified turn prompt rendering must wrap with exactly one <group_message> boundary
+	//    and NEVER double-wrap inside <external_event>.
+	res := buildTurnPromptWithLimitAndLocaleOpts(
+		store.Agent{ID: "cat1"},
+		nil, nil, nil, false,
+		queued.trigger,
+		false, "",
+		maxHistoryRunes, maxPerMsgRunes,
+		i18n.LocaleZhCN,
+		eng.formatExternalEventPromptForLocale,
+	)
+	captured := res.Prompt
+	if strings.Contains(captured, "<external_event>") {
+		t.Fatalf("group_message prompt must not be double-wrapped in <external_event>:\n%s", captured)
 	}
 	if n := strings.Count(captured, "</group_message>"); n != 1 {
 		t.Fatalf("expected exactly 1 closing </group_message> tag, got %d:\n%s", n, captured)

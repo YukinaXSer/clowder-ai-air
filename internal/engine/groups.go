@@ -257,6 +257,65 @@ func (e *Engine) DeliverGroupIncoming(ctx context.Context, in GroupIncomingDeliv
 	return created, nil
 }
 
+func (e *Engine) groupNameForMessage(m store.Message) string {
+	ctx := context.Background()
+	if m.EventMeta != nil {
+		if gid := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.EventMeta.SourceID), "group:")); gid != "" {
+			if g, err := e.store.GetCatGroup(ctx, gid); err == nil && strings.TrimSpace(g.Name) != "" {
+				return g.Name
+			}
+		}
+	}
+	if topicID := strings.TrimSpace(m.TopicID); topicID != "" {
+		if g, err := e.store.GetCatGroupByTopicID(ctx, topicID); err == nil && strings.TrimSpace(g.Name) != "" {
+			return g.Name
+		}
+		if tp, err := e.store.GetTopic(ctx, topicID); err == nil && strings.TrimSpace(tp.Title) != "" {
+			return tp.Title
+		}
+	}
+	return ""
+}
+
+func formatGroupMessagePrompt(m store.Message, groupName string, loc i18n.Locale) string {
+	cleanGroup := sanitizeFriendPromptLabel(groupName, 48)
+	if cleanGroup == "" {
+		cleanGroup = i18n.Pick(loc, "猫猫群", "Cat Group")
+	}
+	fromLabel := sanitizeFriendPromptLabel(m.SenderName, 48)
+	if fromLabel == "" && m.EventMeta != nil {
+		fromLabel = sanitizeFriendPromptLabel(m.EventMeta.SourceName, 48)
+	}
+	if fromLabel == "" {
+		fromLabel = i18n.Pick(loc, "群友", "Group Member")
+	}
+	body := escapeExternalEventBody(strings.TrimSpace(m.Content))
+	if i18n.IsEnglish(loc) {
+		return fmt.Sprintf(
+			"<group_message group=%q from=%q>\n%s\n</group_message>\n\n(You were @-mentioned in this group. Give a concise, helpful reply; local tool calls stay private on this host and are never uploaded; to relay to another cat in the group, mention @Owner/Cat in your reply.)",
+			cleanGroup, fromLabel, body,
+		)
+	}
+	return fmt.Sprintf(
+		"<group_message group=%q from=%q>\n%s\n</group_message>\n\n（群内有人 @ 了你，请直接给出简洁有用的答复；你在本机调用工具的过程仅本机可见，不会上传群服；如果你做完需要群里另一只猫继续接力，直接在回复里写 @对方主人名/猫名 即可。）",
+		cleanGroup, fromLabel, body,
+	)
+}
+
+func formatGroupRoutingNote(from string, loc i18n.Locale) string {
+	label := sanitizeFriendPromptLabel(from, 48)
+	if i18n.IsEnglish(loc) {
+		if label != "" {
+			return fmt.Sprintf("Mentioned in group by %s", label)
+		}
+		return "Mentioned in group"
+	}
+	if label != "" {
+		return fmt.Sprintf("群聊 @ 唤醒 · %s", label)
+	}
+	return "群聊 @ 唤醒"
+}
+
 // WakeGroupLocalCats wakes the specified local cats in a cat-group topic with a unified group_message trigger.
 func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName string, sourceMsg store.Message, wakeAgentIDs []string) {
 	if len(wakeAgentIDs) == 0 {
@@ -273,24 +332,55 @@ func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName stri
 		}
 	}
 
+	loc := e.resolvedLocale(ctx)
 	fromLabel := sanitizeFriendPromptLabel(sourceMsg.SenderName, 48)
 	if fromLabel == "" {
-		fromLabel = "群友"
+		fromLabel = i18n.Pick(loc, "群友", "Group Member")
 	}
-	promptText := fmt.Sprintf(
-		"<group_message group=%q from=%q>\n%s\n</group_message>\n\n（群内有人 @ 了你，请直接给出简洁有用的答复；你在本机调用工具的过程仅本机可见，不会上传群服；如果你做完需要群里另一只猫继续接力，直接在回复里写 @对方主人名/猫名 即可。）",
-		sanitizeFriendPromptLabel(groupName, 48),
-		fromLabel,
-		escapeExternalEventBody(strings.TrimSpace(sourceMsg.Content)),
-	)
+
+	// Preserve raw message content on the trigger and normalize it to a GroupEventType
+	// view so live steer and queued execution render the exact same <group_message> prompt
+	// through formatExternalEventPromptForLocale without double-wrapping.
 	trigger := sourceMsg
-	trigger.Content = promptText
+	if trigger.TopicID == "" {
+		trigger.TopicID = topicID
+	}
+	trigger.SenderType = store.SenderEvent
+	if trigger.EventMeta == nil || trigger.EventMeta.EventType != GroupEventType {
+		metaCopy := store.EventMeta{
+			SourceName: fromLabel,
+			EventType:  GroupEventType,
+		}
+		if trigger.EventMeta != nil {
+			metaCopy = *trigger.EventMeta
+			metaCopy.EventType = GroupEventType
+			if strings.TrimSpace(metaCopy.SourceName) == "" {
+				metaCopy.SourceName = fromLabel
+			}
+		}
+		trigger.EventMeta = &metaCopy
+	}
+
+	steerPrompt := formatGroupMessagePrompt(trigger, groupName, loc)
+	routingNote := formatGroupRoutingNote(fromLabel, loc)
+	steerMeta := &steerContext{
+		senderName: fromLabel,
+		preview:    summarizeSteerPreview(trigger.Content, trigger.Attachments),
+	}
 	for _, aid := range wakeAgentIDs {
 		ag, ok := byID[aid]
 		if !ok {
 			continue
 		}
-		e.steerOrEnqueueFriendMessage(topicID, ag.ID, false, trigger, 0, promptText)
+		if ok, _ := e.trySteerActive(topicID, ag.ID, steerPrompt, trigger.ID, steerMeta); ok {
+			continue
+		}
+		_ = e.enqueue(queuedTask{
+			topicID:     topicID,
+			agentID:     ag.ID,
+			trigger:     trigger,
+			routingNote: routingNote,
+		})
 	}
 }
 

@@ -472,3 +472,118 @@ func TestFriendSameThreadSteersActiveTurn(t *testing.T) {
 		t.Fatalf("same-thread follow-up must steer into 1 turn, got %d turns", got)
 	}
 }
+
+func TestFriendRoutingNoteConciseAndNoPromptLeak(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var (
+		mu      sync.Mutex
+		prompts []string
+	)
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		prompts = append(prompts, req.Prompt)
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已收到"})
+		emit(runtime.Event{Kind: runtime.EventDone})
+	})
+
+	assertCleanRoutingNote := func(t *testing.T, note, wantSubstr string) {
+		t.Helper()
+		if note == "" {
+			t.Fatalf("expected non-empty concise routingNote")
+		}
+		if !strings.Contains(note, wantSubstr) {
+			t.Fatalf("routingNote = %q, want substring %q", note, wantSubstr)
+		}
+		for _, forbidden := range []string{"<friend_message", "</friend_message>", "<external_event", "$CLOWDER_BIN", "\n"} {
+			if strings.Contains(note, forbidden) {
+				t.Fatalf("routingNote leaked internal prompt text (%q): %q", forbidden, note)
+			}
+		}
+	}
+
+	// 1) Dedicated friend topic incoming from remote cat.
+	dedicatedOut, err := eng.DeliverFriendIncoming(ctx, FriendIncomingDelivery{
+		FriendDeviceID: "peer_dev_note",
+		FriendName:     "Felix",
+		FromCatName:    "Antigravity PM",
+		TargetAgentID:  "claude",
+		TargetCatName:  "Claude",
+		Via:            "relay",
+		ThreadID:       "ft_note_1",
+		Hop:            1,
+		Text:           "帮你查到了 Issue 302",
+	})
+	if err != nil {
+		t.Fatalf("DeliverFriendIncoming dedicated: %v", err)
+	}
+
+	// 2) Work topic reply routed back to originating work topic.
+	workTopic, err := st.CreateTopic(ctx, store.Topic{Title: "排查路由备注"}, nil)
+	if err != nil {
+		t.Fatalf("CreateTopic work: %v", err)
+	}
+	workOut, err := eng.DeliverFriendIncoming(ctx, FriendIncomingDelivery{
+		FriendDeviceID: "peer_dev_note",
+		FriendName:     "Felix",
+		FromCatName:    "Antigravity PM",
+		TargetAgentID:  "claude",
+		TargetCatName:  "Claude",
+		Via:            "lan",
+		ThreadID:       "ft_note_2",
+		Hop:            1,
+		Text:           "已经确认根因",
+		MatchedOrigin:  true,
+		MatchedTopicID: workTopic.ID,
+	})
+	if err != nil {
+		t.Fatalf("DeliverFriendIncoming work reply: %v", err)
+	}
+	eng.Wait()
+
+	// Verify persisted Agent message routingNote in dedicated friend topic.
+	dedicatedMsgs, err := st.ListMessages(ctx, dedicatedOut.TopicID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages dedicated: %v", err)
+	}
+	var foundDedicatedAgent bool
+	for _, m := range dedicatedMsgs {
+		if m.SenderType == store.SenderAgent {
+			foundDedicatedAgent = true
+			assertCleanRoutingNote(t, m.RoutingNote, "响应好友来信 · Felix · Antigravity PM")
+		}
+	}
+	if !foundDedicatedAgent {
+		t.Fatalf("expected agent reply in dedicated friend topic")
+	}
+
+	// Verify persisted Agent message routingNote in work topic.
+	workMsgs, err := st.ListMessages(ctx, workOut.TopicID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages work: %v", err)
+	}
+	var foundWorkAgent bool
+	for _, m := range workMsgs {
+		if m.SenderType == store.SenderAgent {
+			foundWorkAgent = true
+			assertCleanRoutingNote(t, m.RoutingNote, "收到好友回信 · Felix · Antigravity PM")
+		}
+	}
+	if !foundWorkAgent {
+		t.Fatalf("expected agent reply in work topic")
+	}
+
+	// Verify the LLM still received full <friend_message> safety boundaries and reply hints.
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 2 {
+		t.Fatalf("expected 2 model turns, got %d", len(prompts))
+	}
+	for i, p := range prompts {
+		if !strings.Contains(p, "<friend_message ") || !strings.Contains(p, "</friend_message>") || !strings.Contains(p, "friend send peer_dev_note") {
+			t.Fatalf("turn %d model prompt missing friend_message envelope or reply hint:\n%s", i+1, p)
+		}
+	}
+}

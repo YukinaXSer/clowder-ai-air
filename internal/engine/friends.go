@@ -72,11 +72,17 @@ func (e *Engine) ActiveFriendTurnBinding(topicID, agentID string) (string, strin
 
 func (e *Engine) formatExternalEventPromptForLocale(m store.Message, loc i18n.Locale) string {
 	note := ""
-	if m.EventMeta != nil && m.EventMeta.EventType == FriendEventType {
-		friendID := strings.TrimPrefix(strings.TrimSpace(m.EventMeta.SourceID), "friend:")
-		note = e.friendShareNoteFor(friendID)
+	groupName := ""
+	if m.EventMeta != nil {
+		switch m.EventMeta.EventType {
+		case FriendEventType:
+			friendID := strings.TrimPrefix(strings.TrimSpace(m.EventMeta.SourceID), "friend:")
+			note = e.friendShareNoteFor(friendID)
+		case GroupEventType:
+			groupName = e.groupNameForMessage(m)
+		}
 	}
-	return formatExternalEventPromptForLocaleWithShareNote(m, loc, note)
+	return formatExternalEventPromptForLocaleWithOpts(m, loc, note, groupName)
 }
 
 // FriendOutboundRecord captures an outgoing cross-machine friend message (or synchronous offline failure)
@@ -398,8 +404,9 @@ func (e *Engine) deliverFriendReplyToWorkTopic(
 	}
 	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: dmMsg})
 
-	steerText := formatFriendMessagePrompt(dmMsg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, true, in.FromHuman, loc, e.friendShareNoteFor(in.FriendDeviceID))
-	e.steerOrEnqueueFriendMessage(tp.ID, replyTargetID, false, dmMsg, in.Hop, steerText)
+	steerPrompt := e.formatExternalEventPromptForLocale(dmMsg, loc)
+	routingNote := formatFriendRoutingNote(senderLabel, true, in.FromHuman, loc)
+	e.steerOrEnqueueFriendMessage(tp.ID, replyTargetID, false, dmMsg, in.Hop, steerPrompt, routingNote)
 	return FriendIncomingOutcome{
 		TopicID:       tp.ID,
 		AgentID:       replyTargetID,
@@ -456,8 +463,9 @@ func (e *Engine) deliverFriendToDedicatedTopic(
 		}, nil
 	}
 
-	promptNote := formatFriendMessagePrompt(msg, in.FriendDeviceID, cleanFriendName, fromCat, in.Via, safeThread, false, in.FromHuman, loc, e.friendShareNoteFor(in.FriendDeviceID))
-	e.steerOrEnqueueFriendMessage(friendTopic.ID, targetID, true, msg, in.Hop, promptNote)
+	steerPrompt := e.formatExternalEventPromptForLocale(msg, loc)
+	routingNote := formatFriendRoutingNote(senderLabel, false, in.FromHuman, loc)
+	e.steerOrEnqueueFriendMessage(friendTopic.ID, targetID, true, msg, in.Hop, steerPrompt, routingNote)
 	return FriendIncomingOutcome{
 		TopicID:       friendTopic.ID,
 		AgentID:       targetID,
@@ -466,9 +474,47 @@ func (e *Engine) deliverFriendToDedicatedTopic(
 	}, nil
 }
 
-func (e *Engine) steerOrEnqueueFriendMessage(topicID, agentID string, isFriendTopic bool, msg store.Message, hop int, promptText string) {
+func formatFriendRoutingNote(who string, isWorkReply, fromHuman bool, loc i18n.Locale) string {
+	label := sanitizeFriendPromptLabel(who, 48)
+	if i18n.IsEnglish(loc) {
+		switch {
+		case isWorkReply && label != "":
+			return fmt.Sprintf("Friend reply from %s", label)
+		case isWorkReply:
+			return "Friend reply"
+		case fromHuman && label != "":
+			return fmt.Sprintf("Replying to direct message from %s", label)
+		case fromHuman:
+			return "Replying to friend direct message"
+		case label != "":
+			return fmt.Sprintf("Replying to friend message from %s", label)
+		default:
+			return "Replying to friend message"
+		}
+	}
+	switch {
+	case isWorkReply && label != "":
+		return fmt.Sprintf("收到好友回信 · %s", label)
+	case isWorkReply:
+		return "收到好友回信"
+	case fromHuman && label != "":
+		return fmt.Sprintf("响应好友直传 · %s", label)
+	case fromHuman:
+		return "响应好友直传"
+	case label != "":
+		return fmt.Sprintf("响应好友来信 · %s", label)
+	default:
+		return "响应好友来信"
+	}
+}
+
+func (e *Engine) steerOrEnqueueFriendMessage(topicID, agentID string, isFriendTopic bool, msg store.Message, hop int, steerPrompt, routingNote string) {
 	incomingFriendID, incomingThreadID := extractFriendTriggerContext(msg)
-	if e.trySteerFriendActive(topicID, agentID, isFriendTopic, incomingFriendID, incomingThreadID, promptText, msg.ID) {
+	steerMeta := &steerContext{
+		senderName: msg.SenderName,
+		preview:    summarizeSteerPreview(msg.Content, msg.Attachments),
+	}
+	if e.trySteerFriendActive(topicID, agentID, isFriendTopic, incomingFriendID, incomingThreadID, steerPrompt, msg.ID, steerMeta) {
 		return
 	}
 	_ = e.enqueue(queuedTask{
@@ -476,18 +522,18 @@ func (e *Engine) steerOrEnqueueFriendMessage(topicID, agentID string, isFriendTo
 		agentID:     agentID,
 		trigger:     msg,
 		hopDepth:    hop,
-		routingNote: promptText,
+		routingNote: routingNote,
 	})
 }
 
-func (e *Engine) trySteerFriendActive(topicID, agentID string, isFriendTopic bool, friendDeviceID, threadID, promptText, seenMsgID string) bool {
+func (e *Engine) trySteerFriendActive(topicID, agentID string, isFriendTopic bool, friendDeviceID, threadID, promptText, seenMsgID string, steerMeta *steerContext) bool {
 	if e.hasRemoteSlot(topicID, agentID) {
 		// In a dedicated friend topic we cannot verify the predecessor's active threadId,
 		// so enqueue locally and let waitForPredecessorSlots serialize after handover drains.
 		if isFriendTopic {
 			return false
 		}
-		ok, _ := e.trySteerRemote(topicID, agentID, promptText, seenMsgID, nil)
+		ok, _ := e.trySteerRemote(topicID, agentID, promptText, seenMsgID, steerMeta)
 		return ok
 	}
 	allowLocked := func(s *agentSlot) bool {
@@ -499,7 +545,7 @@ func (e *Engine) trySteerFriendActive(topicID, agentID string, isFriendTopic boo
 		}
 		return threadID != "" && s.activeFriendThreadID == threadID && s.activeFriendDeviceID == friendDeviceID
 	}
-	ok, _ := e.trySteerLocalWithGuard(topicID, agentID, promptText, seenMsgID, nil, allowLocked)
+	ok, _ := e.trySteerLocalWithGuard(topicID, agentID, promptText, seenMsgID, steerMeta, allowLocked)
 	return ok
 }
 

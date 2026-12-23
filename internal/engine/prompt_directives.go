@@ -210,10 +210,14 @@ func formatExternalEventHistoryBody(body string, loc i18n.Locale) string {
 }
 
 func formatExternalEventPromptForLocale(m store.Message, loc i18n.Locale) string {
-	return formatExternalEventPromptForLocaleWithShareNote(m, loc, "")
+	return formatExternalEventPromptForLocaleWithOpts(m, loc, "", "")
 }
 
 func formatExternalEventPromptForLocaleWithShareNote(m store.Message, loc i18n.Locale, shareNote string) string {
+	return formatExternalEventPromptForLocaleWithOpts(m, loc, shareNote, "")
+}
+
+func formatExternalEventPromptForLocaleWithOpts(m store.Message, loc i18n.Locale, shareNote, groupName string) string {
 	if m.EventMeta != nil && m.EventMeta.EventType == FriendEventType {
 		friendID := strings.TrimPrefix(strings.TrimSpace(m.EventMeta.SourceID), "friend:")
 		threadID, via, fromCat, src, _ := parseFriendEventTopicKeyFull(m.EventMeta.TopicKey)
@@ -222,6 +226,9 @@ func formatExternalEventPromptForLocaleWithShareNote(m store.Message, loc i18n.L
 			friendName = strings.TrimSuffix(friendName, " · "+fromCat)
 		}
 		return formatFriendMessagePrompt(m, friendID, friendName, fromCat, via, threadID, m.Channel == store.ChannelDM, src == "human", loc, shareNote)
+	}
+	if m.EventMeta != nil && m.EventMeta.EventType == GroupEventType {
+		return formatGroupMessagePrompt(m, groupName, loc)
 	}
 	var b strings.Builder
 	label := formatExternalEventLabelForLocale(m, loc)
