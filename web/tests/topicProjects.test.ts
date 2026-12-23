@@ -51,7 +51,11 @@ test("a late PUT cannot undo an archive, deletion, or newer change delivered by 
   const saved = { ...original, projects: [project("new"), ...original.projects] };
   t.mock.method(globalThis, "fetch", async () => Response.json(saved));
   const update = t.mock.fn();
-  for (const next of [undefined, { ...original, archived: true }, { ...original, projects: [project("newer")] }, saved]) {
+  for (const next of [
+    undefined, { ...original, archived: true }, { ...original, projects: [project("newer")] },
+    { ...original, projects: [...original.projects, project("new reference")] },
+    { ...original, groupName: "new group" }, { ...original, updatedAt: "2026-01-01T10:00:02Z" }, saved,
+  ]) {
     let current: Topic | undefined = original;
     const pending = setPrimaryProject(original, "new", update, () => current);
     current = next;
@@ -94,9 +98,8 @@ test("sidebar project dialog shows consequences, prevents busy saves and keeps a
   }
   const { relayClient } = await vite.ssrLoadModule("/src/lib/relayClient.ts");
   t.mock.method(relayClient, "isRemoteMode", () => true);
-  const remote = render({ projects: [] });
-  assert.doesNotMatch(remote, /fp-finder-action/);
-  assert.match(remote, /主机上添加|on the host/);
+  assert.equal(render({ projects: [] }), "");
+  assert.equal(render({ projects }), "");
 });
 
 test("project menu actions exclude archived, companion, friend and group topics and disable working topics", async (t) => {
@@ -114,4 +117,49 @@ test("project menu actions exclude archived, companion, friend and group topics 
     assert.doesNotMatch(menu({ externalKey, projects }), /更换主项目|Change primary project/);
   }
   assert.doesNotMatch(menu({ archived: true }), /关联项目|Link project/);
+  const { relayClient } = await vite.ssrLoadModule("/src/lib/relayClient.ts");
+  t.mock.method(relayClient, "isRemoteMode", () => true);
+  assert.doesNotMatch(menu({}), /关联项目|Link project/);
+  assert.doesNotMatch(menu({ projects }), /更换主项目|Change primary project/);
+  assert.match(menu({ projects }), /移动到分组|Move to group/);
+});
+
+test("an unrelated reorder before the PUT response does not turn a successful change into an error", async (t) => {
+  const original = { id: "t", projects: [project("old")], sortOrder: 1, updatedAt: "2026-01-01T10:00:00Z" } as Topic;
+  const saved = { ...original, projects: [project("new"), ...original.projects], updatedAt: "2026-01-01T10:00:01Z" };
+  t.mock.method(globalThis, "fetch", async () => Response.json(saved));
+  let current = original;
+  const pending = setPrimaryProject(original, "new", (topic) => { current = topic; }, () => current);
+  current = { ...original, sortOrder: 2, unreadCount: 4 };
+  assert.equal((await pending)?.id, "new");
+  assert.equal(current.sortOrder, 2);
+  assert.equal(current.unreadCount, 4);
+  assert.equal(current.projects[0].id, "new");
+});
+
+test("return focus to the original row, moved topic, selection, or new topic action after closing", async (t) => {
+  const vite = await loadComponents(t);
+  const { restoreTopicProjectFocus } = await vite.ssrLoadModule("/src/components/sidebar/TopicProjectDialog.tsx");
+  const body = {};
+  const doc = { body, activeElement: body };
+  const element = (id: string) => ({
+    isConnected: true, dataset: { topicId: id },
+    focus() { doc.activeElement = this; },
+  });
+  const trigger = element("b"), moved = element("b"), selected = element("a"), create = element("create");
+  const sidebar = {
+    ownerDocument: doc,
+    querySelectorAll: () => [selected, moved],
+    querySelector: (selector: string) => selector.includes("is-selected") ? selected : create,
+  };
+  for (const expected of [trigger, moved, selected, create]) {
+    doc.activeElement = body;
+    restoreTopicProjectFocus(sidebar, "b", trigger);
+    assert.equal(doc.activeElement, expected);
+    expected.isConnected = false;
+  }
+  doc.activeElement = selected;
+  trigger.isConnected = true;
+  restoreTopicProjectFocus(sidebar, "b", trigger);
+  assert.equal(doc.activeElement, selected, "never steal focus from a newer interaction");
 });

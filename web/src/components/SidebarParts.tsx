@@ -368,6 +368,7 @@ export function SidebarOverlays({
   agents,
   manualContext,
   ctxMenu,
+  ctxMenuTopic,
   activeTopicId,
   chatViewActive,
   newTopicActive,
@@ -393,6 +394,7 @@ export function SidebarOverlays({
   agents: Agent[];
   manualContext: (t: Topic, organizeAll: boolean) => void;
   ctxMenu: TopicContextMenuState | null;
+  ctxMenuTopic?: Topic;
   activeTopicId: string | null;
   chatViewActive: boolean;
   newTopicActive: boolean;
@@ -442,6 +444,7 @@ export function SidebarOverlays({
       <TopicContextMenu
         onGroup={manualContext}
         menu={ctxMenu}
+        liveTopic={ctxMenuTopic}
         canInsertToComposer={Boolean(
           onInsertTopicRef &&
             ctxMenu &&

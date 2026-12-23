@@ -1,5 +1,5 @@
 import { Cat, Inbox, Plus } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   isAgentReady,
   isFriendTopic,
@@ -25,7 +25,7 @@ import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
 import { SidebarCatGroupsSection } from "./sidebar/SidebarCatGroups";
-import { TopicProjectDialog } from "./sidebar/TopicProjectDialog";
+import { restoreTopicProjectFocus, TopicProjectDialog } from "./sidebar/TopicProjectDialog";
 import type { SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
@@ -582,6 +582,15 @@ export function Sidebar(props: SidebarProps) {
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
   const topicsById = useMemo(() => new Map(props.topics.map((tp) => [tp.id, tp])), [props.topics]);
   const projectTopic = projectTarget && topicsById.get(projectTarget.topic.id);
+  const previousTarget = useRef<TopicContextMenuState | null>(null);
+  useLayoutEffect(() => {
+    const previous = previousTarget.current;
+    previousTarget.current = projectTarget;
+    // A move can remount the row. Wait for the new sidebar DOM, including on automatic close.
+    if (!projectTarget && previous && ctrl.sidebarRef.current) {
+      restoreTopicProjectFocus(ctrl.sidebarRef.current, previous.topic.id, previous.returnFocusEl);
+    }
+  }, [projectTarget, ctrl.sidebarRef]);
   useEffect(() => {
     if (projectTarget && (!projectTopic || projectTopic.archived)) setProjectTarget(null);
   }, [projectTarget, projectTopic]);
@@ -694,7 +703,6 @@ export function Sidebar(props: SidebarProps) {
               ctrl.feedback.showCtxToast(L(`已将「${title}」的主项目设为「${saved.name}」`, `Set “${saved.name}” as the primary project for “${title}”.`));
             }
             setProjectTarget(null);
-            projectTarget.returnFocusEl?.focus({ preventScroll: true });
           }}
         />
       )}
@@ -707,6 +715,7 @@ export function Sidebar(props: SidebarProps) {
         agents={agents}
         manualContext={ctrl.manual.context}
         ctxMenu={ctrl.ctxMenu}
+        ctxMenuTopic={ctrl.ctxMenu ? topicsById.get(ctrl.ctxMenu.topic.id) : undefined}
         activeTopicId={props.activeTopicId}
         chatViewActive={chatViewActive}
         newTopicActive={newTopicActive}

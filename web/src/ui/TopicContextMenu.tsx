@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isCompanionDailyTopic, isFriendTopic, isGroupTopic, type Topic } from "../lib/api";
+import { relayClient } from "../lib/relayClient";
 import { computeVerticalFocusIndex } from "../lib/sidebarKeyboard";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
 import { getTopicDisplayTitle } from "../lib/topicTitle";
@@ -37,6 +38,7 @@ interface TopicContextMenuProps {
   onChooseProject: (menu: TopicContextMenuState) => void;
   onGroup: (topic: Topic, organize: boolean) => void;
   menu: TopicContextMenuState | null;
+  liveTopic?: Topic;
   canInsertToComposer: boolean;
   isManuallyUnread?: boolean;
   onClose: () => void;
@@ -324,7 +326,7 @@ export function TopicContextPrimaryActions({
   const busy = topic.status === "working";
   return (
     <div className="topic-ctx-group">
-      {activeLocalTopic && !isCompanionDailyTopic(topic) && (
+      {activeLocalTopic && !isCompanionDailyTopic(topic) && !relayClient.isRemoteMode() && (
         <button type="button" role="menuitem" className="topic-ctx-item" onMouseEnter={scheduleCloseSub}
           disabled={busy} title={busy ? L("请等话题空闲后再操作", "Wait until the topic is idle.") : undefined}
           onClick={() => { onClose(); onChooseProject(); }}>
@@ -679,10 +681,17 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
   const { menu, isManuallyUnread = false, onClose, onNotify } = props;
   const { L } = useI18n();
   const s = useTopicContextMenuState(menu, onClose);
+  useEffect(() => {
+    // Disabling the focused project action can leave the keyboard outside the open menu.
+    if (props.liveTopic?.status === "working" && document.activeElement === document.body) {
+      getMenuItems(s.menuRef.current)[0]?.focus({ preventScroll: true });
+    }
+  }, [props.liveTopic?.status, s.menuRef]);
 
   if (!menu) return null;
 
-  const { topic } = menu;
+  // Keep the menu anchor stable so live status changes don't reset focus or close submenus.
+  const topic = props.liveTopic ?? menu.topic;
   const primaryProjectPath = topic.projects[0]?.path?.trim() || "";
   const isUnread = (topic.unreadCount ?? 0) > 0 || isManuallyUnread;
 

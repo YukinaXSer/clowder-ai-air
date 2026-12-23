@@ -15,7 +15,14 @@ export async function setPrimaryProject(
   // An SSE update (including archive or deletion) may already have superseded the PUT.
   const latest = current();
   if (latest !== before) {
-    return !latest?.archived && latest?.projects[0]?.id === projectId ? latest.projects[0] : undefined;
+    if (!latest || latest.archived) return;
+    if (latest.projects[0]?.id === projectId) return latest.projects[0];
+    // Reorders and read markers replace the snapshot without changing updatedAt.
+    if (!before || latest.updatedAt !== before.updatedAt || latest.groupName !== before.groupName ||
+        latest.projects.length !== before.projects.length ||
+        latest.projects.some((p, index) => p.id !== before.projects[index].id)) return;
+    onUpdated({ ...latest, projects: updated.projects, groupName: updated.groupName, updatedAt: updated.updatedAt });
+    return updated.projects[0];
   }
   onUpdated(updated);
   return updated.projects[0];

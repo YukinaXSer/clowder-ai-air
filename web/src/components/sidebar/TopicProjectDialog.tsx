@@ -9,6 +9,23 @@ import { useDialogFocusTrap } from "../../lib/useDialogFocusTrap";
 import { LocalFolderPicker, shortenHomePath } from "../../ui/FolderPickerPopover";
 import { SelectField } from "../../ui/SelectField";
 
+export function restoreTopicProjectFocus(sidebar: HTMLElement, topicId: string, trigger?: HTMLElement | null) {
+  const doc = sidebar.ownerDocument;
+  if (doc.activeElement && doc.activeElement !== doc.body && doc.activeElement !== doc.documentElement) return;
+  const focus = (el?: HTMLElement | null) => {
+    if (!el?.isConnected) return false;
+    el.focus({ preventScroll: true });
+    return doc.activeElement === el;
+  };
+  if (focus(trigger)) return;
+  for (const row of sidebar.querySelectorAll<HTMLElement>('.topic-row[tabindex="0"]:not(.is-archived)')) {
+    if (row.dataset.topicId === topicId && focus(row)) return;
+  }
+  if (!focus(sidebar.querySelector<HTMLElement>(".topic-row.is-selected"))) {
+    focus(sidebar.querySelector<HTMLElement>(".sb-new-topic-btn"));
+  }
+}
+
 interface DialogProps {
   topic: Topic;
   projects: Project[];
@@ -78,6 +95,8 @@ export function TopicProjectForm({
   onConfirm: () => void;
 }) {
   const { L } = useI18n();
+  // Relay clients can list projects, but cannot register folders or change a topic's projects.
+  if (relayClient.isRemoteMode()) return null;
   const primary = topic.projects[0];
   const label = primary ? L("更换主项目", "Change primary project") : L("关联项目", "Link project");
   const options = projects.filter((p) => p.id !== primary?.id).map((p) => ({
@@ -98,10 +117,8 @@ export function TopicProjectForm({
             variant="field" fullWidth searchable disabled={saving || busy} onChange={onSelect} />
           {target && <code>{target.path}</code>}
         </div> : <div>
-          {relayClient.isRemoteMode() ? L("暂无其他项目，请先在主机上添加项目目录。", "No other projects. Add a folder on the host first.") : <>
-            {L("暂无其他项目。选择本地目录即可登记为项目，确认后才会关联话题。", "No other projects. Choosing a folder registers it. Confirm to link this topic.")}
-            {!saving && !busy && <LocalFolderPicker onSelectPath={onRegister} />}
-          </>}
+          {L("暂无其他项目。选择本地目录即可登记为项目，确认后才会关联话题。", "No other projects. Choosing a folder registers it. Confirm to link this topic.")}
+          {!saving && !busy && <LocalFolderPicker onSelectPath={onRegister} />}
         </div>}
         {options.length > 0 && <div>
           {L("后续对话将默认在新项目目录中运行。文件保留在原处。", "Future turns use the new project folder by default. Files stay in place.")}
