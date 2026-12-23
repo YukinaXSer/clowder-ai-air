@@ -188,33 +188,48 @@ func (cs *configStore) loadOrInit() error {
 	if err != nil {
 		return err
 	}
-	cs.identity = id
-	cs.cfg = Config{
+	next := Config{
 		Enabled:    false,
 		DeviceName: defaultDeviceName(),
 		IdentityD:  B64U(id.PrivateBytes()),
 		Clients:    []PairedClient{},
 	}
-	return cs.saveLocked()
-}
-
-func (cs *configStore) saveLocked() error {
-	if cs.path == "" {
-		return nil
-	}
-	raw, err := json.MarshalIndent(cs.cfg, "", "  ")
-	if err != nil {
+	if err := cs.commitLocked(next); err != nil {
 		return err
 	}
-	return procutil.WriteFileAtomic(cs.path, raw, 0o600)
+	cs.identity = id
+	return nil
+}
+
+func cloneConfig(cfg Config) Config {
+	cp := cfg
+	if cfg.Clients != nil {
+		cp.Clients = make([]PairedClient, len(cfg.Clients))
+		copy(cp.Clients, cfg.Clients)
+	}
+	return cp
+}
+
+// commitLocked persists next to disk (when a path is configured) and only updates
+// in-memory cs.cfg after persistence succeeds so failed writes never pollute memory.
+func (cs *configStore) commitLocked(next Config) error {
+	if cs.path != "" {
+		raw, err := json.MarshalIndent(next, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := procutil.WriteFileAtomic(cs.path, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	cs.cfg = next
+	return nil
 }
 
 func (cs *configStore) snapshot() (Config, *IdentityKey) {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
-	cp := cs.cfg
-	cp.Clients = append([]PairedClient(nil), cs.cfg.Clients...)
-	return cp, cs.identity
+	return cloneConfig(cs.cfg), cs.identity
 }
 
 // UpdateConfig updates enabled/relayUrl/token/deviceName. Passing token=nil preserves the existing token.
@@ -222,12 +237,13 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
+	next := cloneConfig(cs.cfg)
 	if relayURL != nil {
 		trimmed := strings.TrimSpace(*relayURL)
 		if trimmed == "" {
-			cs.cfg.RelayURL = ""
+			next.RelayURL = ""
 			if token == nil {
-				cs.cfg.Token = ""
+				next.Token = ""
 			}
 		} else {
 			norm := NormalizeRelayHTTPBase(trimmed)
@@ -235,17 +251,17 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 				return Config{}, ErrInvalidRelayURL
 			}
 			if def := DefaultRelayHTTPBase(); def != "" && norm == def {
-				cs.cfg.RelayURL = ""
+				next.RelayURL = ""
 				if token == nil {
-					cs.cfg.Token = ""
+					next.Token = ""
 				}
 			} else {
-				cs.cfg.RelayURL = norm
+				next.RelayURL = norm
 			}
 		}
 	}
 	if token != nil {
-		cs.cfg.Token = strings.TrimSpace(*token)
+		next.Token = strings.TrimSpace(*token)
 	}
 	if deviceName != nil {
 		name := strings.TrimSpace(*deviceName)
@@ -255,20 +271,18 @@ func (cs *configStore) UpdateConfig(enabled *bool, relayURL *string, token *stri
 		if name == "" {
 			name = defaultDeviceName()
 		}
-		cs.cfg.DeviceName = name
+		next.DeviceName = name
 	}
 	if enabled != nil {
-		if *enabled && EffectiveRelayURL(cs.cfg.RelayURL) == "" {
+		if *enabled && EffectiveRelayURL(next.RelayURL) == "" {
 			return Config{}, fmt.Errorf("请先填写中继服务器地址")
 		}
-		cs.cfg.Enabled = *enabled
+		next.Enabled = *enabled
 	}
-	if err := cs.saveLocked(); err != nil {
+	if err := cs.commitLocked(next); err != nil {
 		return Config{}, err
 	}
-	cp := cs.cfg
-	cp.Clients = append([]PairedClient(nil), cs.cfg.Clients...)
-	return cp, nil
+	return cloneConfig(cs.cfg), nil
 }
 
 // CreatePairing generates a single-use 5-minute pairing ticket + QR SVG.
@@ -344,11 +358,12 @@ func (cs *configStore) AuthenticateClient(clientID, signPubB64, clientName strin
 			if cs.cfg.Clients[i].SignPub != signPubB64 {
 				return false, errors.New("client public key mismatch")
 			}
-			cs.cfg.Clients[i].LastSeenAt = now
-			if strings.TrimSpace(clientName) != "" && cs.cfg.Clients[i].Name == "" {
-				cs.cfg.Clients[i].Name = strings.TrimSpace(clientName)
+			next := cloneConfig(cs.cfg)
+			next.Clients[i].LastSeenAt = now
+			if strings.TrimSpace(clientName) != "" && next.Clients[i].Name == "" {
+				next.Clients[i].Name = strings.TrimSpace(clientName)
 			}
-			_ = cs.saveLocked()
+			_ = cs.commitLocked(next)
 			return false, nil
 		}
 	}
@@ -369,22 +384,23 @@ func (cs *configStore) AuthenticateClient(clientID, signPubB64, clientName strin
 		return false, errors.New("invalid pairing proof")
 	}
 
-	// Consume one-time ticket and persist newly paired client.
-	cs.ticket = nil
+	// Persist newly paired client before mutating in-memory state or consuming the one-time ticket.
 	name := strings.TrimSpace(clientName)
 	if name == "" {
 		name = "手机浏览器"
 	}
-	cs.cfg.Clients = append(cs.cfg.Clients, PairedClient{
+	next := cloneConfig(cs.cfg)
+	next.Clients = append(next.Clients, PairedClient{
 		ClientID:   clientID,
 		Name:       name,
 		SignPub:    signPubB64,
 		PairedAt:   now,
 		LastSeenAt: now,
 	})
-	if err := cs.saveLocked(); err != nil {
+	if err := cs.commitLocked(next); err != nil {
 		return false, err
 	}
+	cs.ticket = nil
 	return true, nil
 }
 
@@ -402,8 +418,9 @@ func (cs *configStore) RevokeClient(clientID string) error {
 	if idx < 0 {
 		return ErrClientNotFound
 	}
-	cs.cfg.Clients = append(cs.cfg.Clients[:idx], cs.cfg.Clients[idx+1:]...)
-	return cs.saveLocked()
+	next := cloneConfig(cs.cfg)
+	next.Clients = append(next.Clients[:idx], next.Clients[idx+1:]...)
+	return cs.commitLocked(next)
 }
 
 // RenameClient updates a paired client's display name.
@@ -419,8 +436,9 @@ func (cs *configStore) RenameClient(clientID, name string) error {
 	defer cs.mu.Unlock()
 	for i := range cs.cfg.Clients {
 		if cs.cfg.Clients[i].ClientID == clientID {
-			cs.cfg.Clients[i].Name = trimmed
-			return cs.saveLocked()
+			next := cloneConfig(cs.cfg)
+			next.Clients[i].Name = trimmed
+			return cs.commitLocked(next)
 		}
 	}
 	return ErrClientNotFound

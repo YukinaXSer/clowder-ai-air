@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func TestCryptoIdentityAndSessionCipher(t *testing.T) {
@@ -1002,5 +1005,131 @@ func TestIsAllowedRemoteRequestAllowlist(t *testing.T) {
 		if isAllowedRemoteSSEPath(p) {
 			t.Errorf("expected blocked SSE path: %s", p)
 		}
+	}
+}
+
+func TestConfigStoreUpdateValidationAndSaveFailureNoMemoryPollution(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "relay.json")
+	cs, err := newConfigStore(cfgPath)
+	if err != nil {
+		t.Fatalf("newConfigStore: %v", err)
+	}
+
+	initEnabled := true
+	initURL := "https://good-relay.example.com"
+	initTok := "good-token"
+	initName := "Initial Mac"
+	if _, err := cs.UpdateConfig(&initEnabled, &initURL, &initTok, &initName); err != nil {
+		t.Fatalf("initial UpdateConfig: %v", err)
+	}
+	wantInitial, _ := cs.snapshot()
+
+	// 1. Valid relayUrl + token paired with overlong deviceName must not mutate memory.
+	badURL := "http://127.0.0.1:9"
+	badTok := "rejected-token"
+	overlongName := strings.Repeat("a", store.MaxTitleRunes+1)
+	if _, err := cs.UpdateConfig(nil, &badURL, &badTok, &overlongName); err == nil {
+		t.Fatalf("expected error for overlong deviceName")
+	}
+	if got, _ := cs.snapshot(); !reflect.DeepEqual(got, wantInitial) {
+		t.Fatalf("overlong deviceName polluted memory: got %+v, want %+v", got, wantInitial)
+	}
+
+	// Subsequent valid update must not flush rejected fields to disk.
+	disabled := false
+	if _, err := cs.UpdateConfig(&disabled, nil, nil, nil); err != nil {
+		t.Fatalf("follow-up UpdateConfig(enabled=false): %v", err)
+	}
+	reloaded, err := newConfigStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload configStore: %v", err)
+	}
+	reloadedCfg, _ := reloaded.snapshot()
+	if reloadedCfg.RelayURL != initURL || reloadedCfg.Token != initTok || reloadedCfg.DeviceName != initName || reloadedCfg.Enabled {
+		t.Fatalf("rejected values leaked to disk: %+v", reloadedCfg)
+	}
+
+	// 2. enabled=true when effective relayUrl is empty must not mutate relayUrl/token/deviceName.
+	origDefault := DefaultOfficialRelayURL
+	DefaultOfficialRelayURL = ""
+	t.Cleanup(func() { DefaultOfficialRelayURL = origDefault })
+
+	beforeNoURL, _ := cs.snapshot()
+	enTrue := true
+	emptyURL := ""
+	nextTok := "should-not-stick"
+	nextName := "Should Not Stick"
+	if _, err := cs.UpdateConfig(&enTrue, &emptyURL, &nextTok, &nextName); err == nil {
+		t.Fatalf("expected error when enabling with empty effective relayUrl")
+	}
+	if got, _ := cs.snapshot(); !reflect.DeepEqual(got, beforeNoURL) {
+		t.Fatalf("failed enable-without-url polluted memory: got %+v, want %+v", got, beforeNoURL)
+	}
+
+	// Restore default URL and pair one client so we can test disk write failures across all mutators.
+	DefaultOfficialRelayURL = origDefault
+	if _, err := cs.CreatePairing(); err != nil {
+		t.Fatalf("CreatePairing: %v", err)
+	}
+	transcript := []byte("pair-transcript-1")
+	proof := ComputePairProof(cs.ticket.secret, transcript)
+	newlyPaired, err := cs.AuthenticateClient("client-1", "pub-1", "My Phone", transcript, proof)
+	if err != nil || !newlyPaired {
+		t.Fatalf("AuthenticateClient initial pair: newlyPaired=%v err=%v", newlyPaired, err)
+	}
+
+	// 3. Simulate disk persistence failure by pointing cs.path beneath a regular file (portable across Unix & Windows).
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("create blocker file: %v", err)
+	}
+	origPath := cs.path
+	cs.path = filepath.Join(blocker, "relay.json")
+	defer func() { cs.path = origPath }()
+
+	beforeDiskFail, _ := cs.snapshot()
+
+	// 3a. UpdateConfig save failure must not mutate memory.
+	altURL := "https://unsaved.example.com"
+	altTok := "unsaved-tok"
+	altName := "Unsaved Mac"
+	if _, err := cs.UpdateConfig(&enTrue, &altURL, &altTok, &altName); err == nil {
+		t.Fatalf("expected UpdateConfig to fail when save fails")
+	}
+	if got, _ := cs.snapshot(); !reflect.DeepEqual(got, beforeDiskFail) {
+		t.Fatalf("UpdateConfig save failure polluted memory: got %+v, want %+v", got, beforeDiskFail)
+	}
+
+	// 3b. AuthenticateClient (new pairing) save failure must not add client to memory or drop ticket.
+	if _, err := cs.CreatePairing(); err != nil {
+		t.Fatalf("CreatePairing before save failure: %v", err)
+	}
+	transcript2 := []byte("pair-transcript-2")
+	proof2 := ComputePairProof(cs.ticket.secret, transcript2)
+	if paired, err := cs.AuthenticateClient("client-2", "pub-2", "Ghost Phone", transcript2, proof2); err == nil || paired {
+		t.Fatalf("expected AuthenticateClient to fail when save fails, got paired=%v err=%v", paired, err)
+	}
+	if got, _ := cs.snapshot(); !reflect.DeepEqual(got, beforeDiskFail) {
+		t.Fatalf("AuthenticateClient save failure polluted memory: got %+v, want %+v", got, beforeDiskFail)
+	}
+	if cs.ticket == nil {
+		t.Fatalf("AuthenticateClient save failure must not consume pairing ticket")
+	}
+
+	// 3c. RenameClient save failure must not mutate client name in memory.
+	if err := cs.RenameClient("client-1", "Renamed Unsaved"); err == nil {
+		t.Fatalf("expected RenameClient to fail when save fails")
+	}
+	if got, _ := cs.snapshot(); !reflect.DeepEqual(got, beforeDiskFail) {
+		t.Fatalf("RenameClient save failure polluted memory: got %+v, want %+v", got, beforeDiskFail)
+	}
+
+	// 3d. RevokeClient save failure must not remove client from memory.
+	if err := cs.RevokeClient("client-1"); err == nil {
+		t.Fatalf("expected RevokeClient to fail when save fails")
+	}
+	if got, _ := cs.snapshot(); !reflect.DeepEqual(got, beforeDiskFail) {
+		t.Fatalf("RevokeClient save failure polluted memory: got %+v, want %+v", got, beforeDiskFail)
 	}
 }

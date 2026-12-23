@@ -216,6 +216,44 @@ func TestServerRelayConfigValidationHTTP(t *testing.T) {
 	if st.UsingCustom || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL {
 		t.Fatalf("expected reset to official relay, got %+v", st)
 	}
+
+	// Regression (#284): valid relayUrl + token paired with overlong deviceName returns 400
+	// and must not pollute in-memory status or leak to relay.json on subsequent valid saves.
+	badBody, _ := json.Marshal(map[string]any{
+		"relayUrl":   "http://127.0.0.1:9",
+		"token":      "secret-rejected-token",
+		"deviceName": strings.Repeat("x", store.MaxTitleRunes+1),
+	})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/relay/config", bytes.NewReader(badBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for overlong deviceName, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/relay/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status after 400: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status after 400: %v", err)
+	}
+	if st.UsingCustom || st.HasToken || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL {
+		t.Fatalf("rejected PUT polluted in-memory status: %+v", st)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/relay/config", bytes.NewBufferString(`{"enabled":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("follow-up PUT enabled=false: %d %s", rec.Code, rec.Body.String())
+	}
+	diskRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read relay.json: %v", err)
+	}
+	if strings.Contains(string(diskRaw), "127.0.0.1:9") || strings.Contains(string(diskRaw), "secret-rejected-token") {
+		t.Fatalf("rejected values persisted to relay.json: %s", string(diskRaw))
+	}
 }
 
 func TestListMessagesCompactAndPagination(t *testing.T) {
