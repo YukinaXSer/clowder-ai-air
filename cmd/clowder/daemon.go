@@ -28,6 +28,17 @@ import (
 
 const defaultListenAddr = localserver.DefaultListenAddr
 
+var stopServerProcessFn = stopServerProcess
+
+func clearPlannedRestartBestEffort(addr string) {
+	if strings.TrimSpace(addr) == "" {
+		return
+	}
+	clearCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = localserver.ClearPlannedRestart(clearCtx, addr)
+	cancel()
+}
+
 type serverState = localserver.State
 type healthSnapshot = localserver.HealthSnapshot
 
@@ -186,7 +197,9 @@ func stopRunningServerWithOptions(dataPath string, force bool, plannedRestartRea
 	if err := checkWorkingGuard(st.Addr, force); err != nil {
 		return prevAddr, true, err
 	}
+	plannedPreparedAddr := ""
 	if strings.TrimSpace(plannedRestartReason) != "" && strings.TrimSpace(st.Addr) != "" {
+		plannedPreparedAddr = st.Addr
 		prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		if res, prepErr := localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
 			Reason:       plannedRestartReason,
@@ -197,7 +210,8 @@ func stopRunningServerWithOptions(dataPath string, force bool, plannedRestartRea
 		cancel()
 	}
 
-	if err := stopServerProcess(st.PID, force); err != nil {
+	if err := stopServerProcessFn(st.PID, force); err != nil {
+		clearPlannedRestartBestEffort(plannedPreparedAddr)
 		return prevAddr, true, err
 	}
 	_ = procutil.Remove(serverStatePath(dataPath))
@@ -333,7 +347,9 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 	// relaunching the desktop binary cleanly stops the embedded backend and brings up the new build.
 	if dp := strings.TrimSpace(*restartDesktopPath); dp != "" {
 		if inst, ok := updater.DetectDesktopInstall(dp); ok && updater.IsDesktopRunning() {
+			plannedPreparedAddr := ""
 			if st, readErr := readServerState(absData); readErr == nil && isProcessAlive(st.PID) && strings.TrimSpace(st.Addr) != "" {
+				plannedPreparedAddr = st.Addr
 				prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				_, _ = localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
 					Reason:       "clowder idle restart",
@@ -343,6 +359,7 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 			}
 			_ = updater.MarkQuietRestart(filepath.Dir(absData), false)
 			if err := updater.RestartDesktopApp(inst); err != nil {
+				clearPlannedRestartBestEffort(plannedPreparedAddr)
 				return fmt.Errorf("重启桌面版失败: %w", err)
 			}
 			return nil
@@ -471,12 +488,14 @@ func restartManagedOSService(svc installedOSService, absData, wantAddr string, f
 	if targetAddr == "" {
 		targetAddr = defaultListenAddr
 	}
+	plannedPreparedAddr := ""
 	if st, err := readServerState(absData); err == nil && isProcessAlive(st.PID) {
 		if err := checkWorkingGuard(st.Addr, force); err != nil {
 			return err
 		}
 		targetAddr = st.Addr
 		if strings.TrimSpace(st.Addr) != "" {
+			plannedPreparedAddr = st.Addr
 			prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			if res, prepErr := localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
 				Reason: "clowder restart", CancelActive: true,
@@ -486,10 +505,16 @@ func restartManagedOSService(svc installedOSService, absData, wantAddr string, f
 			cancel()
 		}
 	}
+	var err error
 	if wantAddr != "" && wantAddr != svc.Addr {
-		return installOSService(wantAddr, absData, out)
+		err = installOSService(wantAddr, absData, out)
+	} else {
+		err = restartOSService(svc, targetAddr, out)
 	}
-	return restartOSService(svc, targetAddr, out)
+	if err != nil {
+		clearPlannedRestartBestEffort(plannedPreparedAddr)
+	}
+	return err
 }
 
 func runStatusCLI(args []string, defaultDB string, out io.Writer) error {

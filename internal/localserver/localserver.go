@@ -577,6 +577,7 @@ func newStartInstance(
 		srv.SetHandoverHandler(inst.Handover)
 	}
 	srv.SetPlannedRestartHandler(inst.handlePlannedRestart)
+	srv.SetClearPlannedRestartHandler(inst.ClearPlannedRestart)
 	srv.SetDeferRestartHandler(inst.handleDeferRestart)
 	srv.SetColdRestartHandler(inst.handleColdRestart)
 	return inst

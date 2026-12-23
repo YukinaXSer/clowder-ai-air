@@ -383,7 +383,15 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 func (e *Engine) enqueue(task queuedTask) error {
 	key := slotKey{topicID: task.topicID, agentID: task.agentID}
 
+	var expired bool
+	defer func() {
+		if expired {
+			e.deleteExpiredPlannedRestartSetting()
+		}
+	}()
+
 	e.mu.Lock()
+	expired = e.expirePlannedRestartLocked(time.Now().UTC())
 	if e.handover.shuttingDown || e.handover.resetPending {
 		e.mu.Unlock()
 		return errors.New("engine is shutting down")

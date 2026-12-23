@@ -110,6 +110,63 @@ func (e *Engine) SetPlannedRestartStagger(d time.Duration) {
 	e.mu.Unlock()
 }
 
+// SetPlannedRestartTTL overrides how long a prepared planned-restart state and
+// manifest stay valid before automatically expiring (used in deterministic tests).
+// Non-positive durations restore the default PlannedRestartTTL.
+func (e *Engine) SetPlannedRestartTTL(d time.Duration) {
+	e.mu.Lock()
+	if d <= 0 {
+		d = PlannedRestartTTL
+	}
+	e.plannedRestart.ttl = d
+	e.mu.Unlock()
+}
+
+func (e *Engine) plannedRestartTTLLocked() time.Duration {
+	if e.plannedRestart.ttl > 0 {
+		return e.plannedRestart.ttl
+	}
+	return PlannedRestartTTL
+}
+
+func (e *Engine) clearPlannedRestartLocked() {
+	e.plannedRestart.active = false
+	e.plannedRestart.reason = ""
+	e.plannedRestart.expiresAt = time.Time{}
+	if e.plannedRestart.setShuttingDown {
+		e.plannedRestart.setShuttingDown = false
+		e.handover.shuttingDown = false
+		e.handover.shutdownCh = make(chan struct{})
+	}
+}
+
+func (e *Engine) expirePlannedRestartLocked(now time.Time) bool {
+	if !e.plannedRestart.active || e.plannedRestart.expiresAt.IsZero() {
+		return false
+	}
+	if !now.After(e.plannedRestart.expiresAt) {
+		return false
+	}
+	e.clearPlannedRestartLocked()
+	return true
+}
+
+func (e *Engine) deleteExpiredPlannedRestartSetting() {
+	applog.Info("engine", "planned_restart.auto_expired")
+	if e.store == nil {
+		return
+	}
+	e.plannedRestart.ioMu.Lock()
+	defer e.plannedRestart.ioMu.Unlock()
+	e.mu.Lock()
+	stillActive := e.plannedRestart.active
+	e.mu.Unlock()
+	if stillActive {
+		return
+	}
+	_ = e.store.DeleteSetting(context.Background(), PlannedRestartSettingKey)
+}
+
 // PreparePlannedRestart synchronously flushes all active streams, snapshots currently
 // running local public turns (excluding upstream hot-handover slots), persists a
 // one-shot short-TTL manifest into `settings`, and marks the engine so subsequent
@@ -119,6 +176,9 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 		ctx = context.Background()
 	}
 	e.FlushActiveStreams()
+
+	e.plannedRestart.ioMu.Lock()
+	defer e.plannedRestart.ioMu.Unlock()
 
 	now := time.Now().UTC()
 	trimmedReason := strings.TrimSpace(reason)
@@ -180,23 +240,38 @@ func (e *Engine) PreparePlannedRestart(ctx context.Context, reason string) (Plan
 		}
 		return turns[i].AgentID < turns[j].AgentID
 	})
+	prevActive := e.plannedRestart.active
+	prevReason := e.plannedRestart.reason
+	prevExpiresAt := e.plannedRestart.expiresAt
+	expiresAt := now.Add(e.plannedRestartTTLLocked())
 	e.plannedRestart.active = true
 	e.plannedRestart.reason = trimmedReason
+	e.plannedRestart.expiresAt = expiresAt
 	e.mu.Unlock()
 
 	manifest := PlannedRestartManifest{
 		Version:        plannedRestartManifestVersion,
 		Reason:         trimmedReason,
 		CreatedAt:      now,
-		ExpiresAt:      now.Add(PlannedRestartTTL),
+		ExpiresAt:      expiresAt,
 		Turns:          turns,
 		ParallelGroups: groups,
 	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {
+		e.mu.Lock()
+		e.plannedRestart.active = prevActive
+		e.plannedRestart.reason = prevReason
+		e.plannedRestart.expiresAt = prevExpiresAt
+		e.mu.Unlock()
 		return PlannedRestartManifest{}, fmt.Errorf("marshal planned restart manifest: %w", err)
 	}
 	if err := e.store.SetSetting(ctx, PlannedRestartSettingKey, string(raw)); err != nil {
+		e.mu.Lock()
+		e.plannedRestart.active = prevActive
+		e.plannedRestart.reason = prevReason
+		e.plannedRestart.expiresAt = prevExpiresAt
+		e.mu.Unlock()
 		return PlannedRestartManifest{}, fmt.Errorf("persist planned restart manifest: %w", err)
 	}
 	applog.Info("engine", "planned_restart.prepared", "reason", trimmedReason, "turns", len(turns))
@@ -209,10 +284,15 @@ func (e *Engine) ClearPlannedRestart(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	e.plannedRestart.ioMu.Lock()
+	defer e.plannedRestart.ioMu.Unlock()
+
 	e.mu.Lock()
-	e.plannedRestart.active = false
-	e.plannedRestart.reason = ""
+	e.clearPlannedRestartLocked()
 	e.mu.Unlock()
+	if e.store == nil {
+		return nil
+	}
 	return e.store.DeleteSetting(ctx, PlannedRestartSettingKey)
 }
 

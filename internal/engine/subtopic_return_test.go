@@ -719,3 +719,101 @@ func TestSpawnThenWaitsPastParallelGroupAndActionApproval(t *testing.T) {
 		t.Fatalf("expected final return receipt in source topic, got %+v", srcMsgs)
 	}
 }
+
+func TestSpawnReturnSuppressedDuringPlannedRestartAndRecoversAfterClearOrTTL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if req.AgentID == "codex" {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "子任务已完成"})
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收到子话题回传"})
+	})
+
+	src, err := st.CreateTopic(ctx, store.Topic{Title: "主话题", LeadAgentID: "claude"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Inside valid planned-restart window: --then return MUST stay suppressed.
+	if _, err := eng.PreparePlannedRestart(ctx, "window check"); err != nil {
+		t.Fatalf("PreparePlannedRestart: %v", err)
+	}
+	resDuring, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: src.ID,
+		Title:         "窗口内子话题",
+		Targets:       []string{"codex"},
+		ThenNotify:    "claude",
+		Prompt:        "窗口内执行",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	if subDuring, _ := st.GetTopic(ctx, resDuring.Topic.ID); subDuring.ReturnTopicID != src.ID {
+		t.Fatalf("expected return hook preserved during active planned-restart window, got %+v", subDuring)
+	}
+	if msgs, _ := st.ListMessages(ctx, src.ID, 0); len(msgs) != 0 {
+		t.Fatalf("expected no return message while planned-restart window is active, got %+v", msgs)
+	}
+
+	// 2. Explicit ClearPlannedRestart immediately restores --then return for new subtopics.
+	if err := eng.ClearPlannedRestart(ctx); err != nil {
+		t.Fatalf("ClearPlannedRestart: %v", err)
+	}
+	resCleared, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: src.ID,
+		Title:         "清理后子话题",
+		Targets:       []string{"codex"},
+		ThenNotify:    "claude",
+		Prompt:        "清理后执行",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	if subCleared, _ := st.GetTopic(ctx, resCleared.Topic.ID); subCleared.ReturnTopicID != "" {
+		t.Fatalf("expected return hook consumed after ClearPlannedRestart, got %+v", subCleared)
+	}
+	msgsAfterClear, _ := st.ListMessages(ctx, src.ID, 0)
+	if len(msgsAfterClear) < 2 || !strings.Contains(msgsAfterClear[0].Content, "清理后子话题") {
+		t.Fatalf("expected return receipt in source topic after ClearPlannedRestart, got %+v", msgsAfterClear)
+	}
+
+	// 3. After TTL expires without restart or manual clear: --then return auto-recovers and clears manifest.
+	eng.SetPlannedRestartTTL(30 * time.Millisecond)
+	if _, err := eng.PreparePlannedRestart(ctx, "abandoned ttl check"); err != nil {
+		t.Fatalf("PreparePlannedRestart 2: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	resAfterTTL, err := eng.SpawnSubtopic(ctx, SpawnSubtopicRequest{
+		SourceTopicID: src.ID,
+		Title:         "超时恢复子话题",
+		Targets:       []string{"codex"},
+		ThenNotify:    "claude",
+		Prompt:        "TTL 过期后执行",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	if subTTL, _ := st.GetTopic(ctx, resAfterTTL.Topic.ID); subTTL.ReturnTopicID != "" {
+		t.Fatalf("expected return hook consumed after planned-restart TTL expiry, got %+v", subTTL)
+	}
+	if raw, err := st.GetSetting(ctx, PlannedRestartSettingKey); err != nil || raw != "" {
+		t.Fatalf("expected expired planned-restart manifest deleted automatically, got raw=%q err=%v", raw, err)
+	}
+	msgsAfterTTL, _ := st.ListMessages(ctx, src.ID, 0)
+	foundTTLReturn := false
+	for _, m := range msgsAfterTTL {
+		if m.SenderType == store.SenderSystem && strings.Contains(m.Content, "超时恢复子话题") {
+			foundTTLReturn = true
+			break
+		}
+	}
+	if !foundTTLReturn {
+		t.Fatalf("expected return receipt for TTL-recovered subtopic, got %+v", msgsAfterTTL)
+	}
+}

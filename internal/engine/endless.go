@@ -278,12 +278,19 @@ func (e *Engine) latestPublicTrigger(ctx context.Context, topicID string) (store
 func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply *store.Message) bool {
 	ctx := context.Background()
 	e.mu.Lock()
+	expired := e.expirePlannedRestartLocked(time.Now().UTC())
 	if e.handover.shuttingDown {
 		e.mu.Unlock()
+		if expired {
+			e.deleteExpiredPlannedRestartSetting()
+		}
 		return false
 	}
 	startEpoch := e.endless.cancelEpoch[topicID]
 	e.mu.Unlock()
+	if expired {
+		e.deleteExpiredPlannedRestartSetting()
+	}
 
 	tp, err := e.store.GetTopic(ctx, topicID)
 	if err != nil || tp.Archived || !tp.EndlessMode || strings.TrimSpace(tp.LeadAgentID) == "" || tp.Status == store.TopicError {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -258,12 +259,19 @@ func (e *Engine) scheduleDrainTopic(topicID string) {
 		return
 	}
 	e.mu.Lock()
+	expired := e.expirePlannedRestartLocked(time.Now().UTC())
 	if e.handover.shuttingDown || e.handover.draining {
 		e.mu.Unlock()
+		if expired {
+			e.deleteExpiredPlannedRestartSetting()
+		}
 		return
 	}
 	e.wg.Add(1)
 	e.mu.Unlock()
+	if expired {
+		e.deleteExpiredPlannedRestartSetting()
+	}
 	go func() {
 		defer e.wg.Done()
 		e.tryDrainTopic(topicID)
@@ -567,8 +575,12 @@ func (e *Engine) finalizeDispatchedQueueEntry(
 
 func (e *Engine) isStopping() bool {
 	e.mu.Lock()
+	expired := e.expirePlannedRestartLocked(time.Now().UTC())
 	stopping := e.handover.shuttingDown || e.handover.draining
 	e.mu.Unlock()
+	if expired {
+		e.deleteExpiredPlannedRestartSetting()
+	}
 	return stopping
 }
 

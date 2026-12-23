@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -17,8 +18,13 @@ const (
 
 func (e *Engine) isShuttingDownOrPlannedRestart() bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.handover.shuttingDown || e.plannedRestart.active
+	expired := e.expirePlannedRestartLocked(time.Now().UTC())
+	active := e.handover.shuttingDown || e.plannedRestart.active
+	e.mu.Unlock()
+	if expired {
+		e.deleteExpiredPlannedRestartSetting()
+	}
+	return active
 }
 
 func (e *Engine) canConsumeSpawnReturn(ctx context.Context, tp store.Topic, excludeAgentID string) bool {

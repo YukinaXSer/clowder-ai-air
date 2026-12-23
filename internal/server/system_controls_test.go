@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -249,5 +252,80 @@ func TestSystemOpenLogAndDataDir(t *testing.T) {
 	srv.Handler().ServeHTTP(w4, r4)
 	if w4.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid target, got %d", w4.Code)
+	}
+}
+
+func TestLocalClearPlannedRestartEndpointAndColdRestartFailureRollback(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	srv.SetFeedbackDataPath(dbPath)
+	srv.SetVersion("v2.0.39")
+
+	// 1. Non-loopback DELETE /api/v1/local/planned-restart must be rejected with 403.
+	reqRemote := httptest.NewRequest(http.MethodDelete, "/api/v1/local/planned-restart", nil)
+	reqRemote.RemoteAddr = "198.51.100.10:54321"
+	recRemote := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recRemote, reqRemote)
+	if recRemote.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback DELETE planned-restart, got %d", recRemote.Code)
+	}
+
+	// 2. Direct loopback POST then DELETE clears persisted planned-restart manifest.
+	reqPrep := newLocalReq(http.MethodPost, "/api/v1/local/planned-restart", `{"reason":"manual check"}`)
+	recPrep := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recPrep, reqPrep)
+	if recPrep.Code != http.StatusOK {
+		t.Fatalf("POST planned-restart code=%d body=%s", recPrep.Code, recPrep.Body.String())
+	}
+	if raw, _ := srv.store.GetSetting(context.Background(), engine.PlannedRestartSettingKey); raw == "" {
+		t.Fatal("expected planned-restart manifest persisted after POST")
+	}
+
+	reqDel := newLocalReq(http.MethodDelete, "/api/v1/local/planned-restart", "")
+	recDel := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE planned-restart code=%d body=%s", recDel.Code, recDel.Body.String())
+	}
+	if raw, _ := srv.store.GetSetting(context.Background(), engine.PlannedRestartSettingKey); raw != "" {
+		t.Fatalf("expected planned-restart manifest cleared after DELETE, got %q", raw)
+	}
+
+	// 3. Cold restart failure via POST /api/v1/system/restart rolls back planned-restart state.
+	clearedCh := make(chan struct{}, 1)
+	srv.SetClearPlannedRestartHandler(func(ctx context.Context) error {
+		err := srv.engine.ClearPlannedRestart(ctx)
+		select {
+		case clearedCh <- struct{}{}:
+		default:
+		}
+		return err
+	})
+	srv.SetColdRestartHandler(func(_ context.Context, _ string) error {
+		return errors.New("simulated cold restart failure")
+	})
+
+	reqRestart := newLocalReq(http.MethodPost, "/api/v1/system/restart", `{"mode":"now","reason":"fail test"}`)
+	recRestart := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recRestart, reqRestart)
+	if recRestart.Code != http.StatusAccepted {
+		t.Fatalf("POST system/restart code=%d body=%s", recRestart.Code, recRestart.Body.String())
+	}
+	select {
+	case <-clearedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected ClearPlannedRestart rollback on cold restart failure")
+	}
+	if raw, _ := srv.store.GetSetting(context.Background(), engine.PlannedRestartSettingKey); raw != "" {
+		t.Fatalf("expected manifest cleared after failed cold restart, got %q", raw)
 	}
 }

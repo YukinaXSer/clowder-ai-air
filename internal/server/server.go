@@ -127,23 +127,24 @@ type serverDiagnosticsState struct {
 }
 
 type serverLifecycle struct {
-	draining           atomic.Bool
-	mu                 sync.Mutex
-	ctx                context.Context
-	cancel             context.CancelFunc
-	closed             bool
-	bgWG               sync.WaitGroup
-	sseStopOnce        sync.Once
-	sseStopCh          chan struct{}
-	handoverMu         sync.RWMutex
-	handoverFn         func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
-	plannedRestartFn   func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
-	deferRestartFn     func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)
-	coldRestartFn      func(ctx context.Context, reason string) error
-	restartInFlight    atomic.Bool
-	idleRestartPending atomic.Bool
-	startedAt          time.Time
-	autoArchiver       *autoArchiveLoop
+	draining              atomic.Bool
+	mu                    sync.Mutex
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	closed                bool
+	bgWG                  sync.WaitGroup
+	sseStopOnce           sync.Once
+	sseStopCh             chan struct{}
+	handoverMu            sync.RWMutex
+	handoverFn            func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
+	plannedRestartFn      func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
+	clearPlannedRestartFn func(ctx context.Context) error
+	deferRestartFn        func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)
+	coldRestartFn         func(ctx context.Context, reason string) error
+	restartInFlight       atomic.Bool
+	idleRestartPending    atomic.Bool
+	startedAt             time.Time
+	autoArchiver          *autoArchiveLoop
 }
 
 type serverOSHooks struct {
@@ -413,6 +414,27 @@ func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req Plann
 	s.lifecycle.handoverMu.Lock()
 	s.lifecycle.plannedRestartFn = fn
 	s.lifecycle.handoverMu.Unlock()
+}
+
+// SetClearPlannedRestartHandler registers the callback invoked by DELETE /api/v1/local/planned-restart
+// and failed manual cold-restart rollbacks.
+func (s *Server) SetClearPlannedRestartHandler(fn func(ctx context.Context) error) {
+	s.lifecycle.handoverMu.Lock()
+	s.lifecycle.clearPlannedRestartFn = fn
+	s.lifecycle.handoverMu.Unlock()
+}
+
+func (s *Server) clearPlannedRestart(ctx context.Context) (bool, error) {
+	s.lifecycle.handoverMu.RLock()
+	fn := s.lifecycle.clearPlannedRestartFn
+	s.lifecycle.handoverMu.RUnlock()
+	if fn != nil {
+		return true, fn(ctx)
+	}
+	if s.engine == nil {
+		return false, nil
+	}
+	return true, s.engine.ClearPlannedRestart(ctx)
 }
 
 // SetDeferRestartHandler registers the callback invoked by POST /api/v1/local/defer-restart.

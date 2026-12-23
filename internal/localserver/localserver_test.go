@@ -409,3 +409,39 @@ func TestStartDoesNotSeedCwdProjectByDefault(t *testing.T) {
 		t.Fatalf("expected 0 auto-seeded projects on fresh start, got %+v", out.Projects)
 	}
 }
+
+func TestLocalServerClearPlannedRestartEndpoint(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLOWDER_HOST_HOME", t.TempDir())
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "clear-planned.db")
+	inst, err := Start(ctx, Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.0",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = inst.Close(ctx) }()
+
+	if _, err := RequestPlannedRestart(ctx, inst.Addr(), server.PlannedRestartRequest{
+		Reason:       "rollback test",
+		CancelActive: true,
+	}); err != nil {
+		t.Fatalf("RequestPlannedRestart: %v", err)
+	}
+	if raw, err := inst.st.GetSetting(ctx, engine.PlannedRestartSettingKey); err != nil || raw == "" {
+		t.Fatalf("expected manifest persisted after RequestPlannedRestart, got raw=%q err=%v", raw, err)
+	}
+
+	if err := ClearPlannedRestart(ctx, inst.Addr()); err != nil {
+		t.Fatalf("ClearPlannedRestart: %v", err)
+	}
+	if raw, err := inst.st.GetSetting(ctx, engine.PlannedRestartSettingKey); err != nil || raw != "" {
+		t.Fatalf("expected manifest deleted after ClearPlannedRestart, got raw=%q err=%v", raw, err)
+	}
+}

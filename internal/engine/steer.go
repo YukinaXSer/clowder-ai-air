@@ -47,8 +47,12 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, s
 func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
+	expired := e.expirePlannedRestartLocked(time.Now().UTC())
 	if e.handover.shuttingDown {
 		e.mu.Unlock()
+		if expired {
+			e.deleteExpiredPlannedRestartSetting()
+		}
 		return false, errors.New("engine is shutting down")
 	}
 	s := e.slots[key]
@@ -61,6 +65,9 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 		readyCh = s.handleReady
 	}
 	e.mu.Unlock()
+	if expired {
+		e.deleteExpiredPlannedRestartSetting()
+	}
 
 	if h == nil && readyCh != nil {
 		waitTimer := time.NewTimer(3 * time.Second)

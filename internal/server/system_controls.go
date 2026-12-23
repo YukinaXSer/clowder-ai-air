@@ -248,6 +248,7 @@ func (s *Server) handleSystemRestart(w http.ResponseWriter, r *http.Request) {
 			_, err = deferFn(ctx, DeferRestartRequest{TargetVersion: s.serverVersion(), Reason: reason})
 		}
 		if err != nil {
+			_, _ = s.clearPlannedRestart(ctx)
 			s.lifecycle.restartInFlight.Store(false)
 			log.Printf("warn: manual cold restart failed: %v", err)
 		}

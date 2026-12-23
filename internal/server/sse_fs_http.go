@@ -355,6 +355,24 @@ func (s *Server) handleLocalPlannedRestart(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) handleLocalClearPlannedRestart(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("local planned-restart endpoint only accepts direct loopback requests"))
+		return
+	}
+	handled, err := s.clearPlannedRestart(r.Context())
+	if !handled {
+		writeErr(w, http.StatusNotImplemented, errors.New("engine is not available"))
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Connection", "close")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+}
+
 // --- Filesystem directory browser ---
 
 func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {

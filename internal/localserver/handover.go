@@ -417,6 +417,40 @@ func RequestPlannedRestart(ctx context.Context, addr string, req server.PlannedR
 	return res, nil
 }
 
+// ClearPlannedRestart cancels a pending planned-restart preparation on the running
+// local Clowder server at addr (used when stopping or relaunching the server fails).
+func ClearPlannedRestart(ctx context.Context, addr string) error {
+	base := strings.TrimRight(NormalizeLoopbackURL(addr), "/")
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+"/api/v1/local/planned-restart", nil)
+	if err != nil {
+		return err
+	}
+
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return ErrHandoverNotSupported
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errResp) == nil && errResp.Error != "" {
+			return errors.New(errResp.Error)
+		}
+		return fmt.Errorf("clear planned-restart HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
 // RequestDeferRestart asks a running local Clowder server (or desktop embedded backend)
 // to arm an automatic idle-triggered restart once all working topics settle.
 func RequestDeferRestart(ctx context.Context, addr string, req server.DeferRestartRequest) (server.DeferRestartResult, error) {

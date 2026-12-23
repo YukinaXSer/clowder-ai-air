@@ -140,10 +140,15 @@ type engineHandoverState struct {
 }
 
 // enginePlannedRestartState groups planned-restart state guarded by Engine.mu.
+// ioMu serializes SQLite manifest persistence/deletion and is always acquired before Engine.mu.
 type enginePlannedRestartState struct {
-	active  bool
-	reason  string
-	stagger time.Duration
+	ioMu            sync.Mutex
+	active          bool
+	reason          string
+	expiresAt       time.Time
+	setShuttingDown bool
+	ttl             time.Duration
+	stagger         time.Duration
 }
 
 // engineEndlessState groups endless-mode tuning and cooldown timers guarded by Engine.mu
@@ -305,6 +310,7 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 			shutdownCh:    make(chan struct{}),
 		},
 		plannedRestart: enginePlannedRestartState{
+			ttl:     PlannedRestartTTL,
 			stagger: defaultPlannedRestartStagger,
 		},
 		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
@@ -406,10 +412,15 @@ func (e *Engine) CancelAllForPlannedRestart(reason string) {
 }
 
 func (e *Engine) cancelAllWithReason(planned bool, _ string) {
+	now := time.Now().UTC()
 	var msgReason string
 	e.mu.Lock()
+	expired := e.expirePlannedRestartLocked(now)
 	isPlanned := planned || e.plannedRestart.active
 	e.mu.Unlock()
+	if expired {
+		e.deleteExpiredPlannedRestartSetting()
+	}
 	if isPlanned {
 		msgReason = plannedRestartCancelMessage(e.resolvedLocale(context.Background()))
 	}
@@ -417,12 +428,18 @@ func (e *Engine) cancelAllWithReason(planned bool, _ string) {
 	e.mu.Lock()
 	if !e.handover.shuttingDown {
 		e.handover.shuttingDown = true
+		e.plannedRestart.setShuttingDown = planned
 		if e.handover.shutdownCh != nil {
 			close(e.handover.shutdownCh)
 		}
+	} else if !planned {
+		e.plannedRestart.setShuttingDown = false
 	}
 	if planned {
 		e.plannedRestart.active = true
+		if e.plannedRestart.expiresAt.IsZero() {
+			e.plannedRestart.expiresAt = now.Add(e.plannedRestartTTLLocked())
+		}
 	}
 	for _, s := range e.slots {
 		for _, pending := range s.queue {

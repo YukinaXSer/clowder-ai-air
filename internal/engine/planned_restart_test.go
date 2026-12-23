@@ -734,3 +734,133 @@ func TestPlannedRestartParallel(t *testing.T) {
 		})
 	}
 }
+
+func TestPlannedRestartTTLExpiryResetsActiveAndCancelReason(t *testing.T) {
+	t.Parallel()
+	turnStarted := make(chan struct{})
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-ttl"})
+		close(turnStarted)
+		<-ctx.Done()
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "计划重启超时复位"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	if _, err := eng.PreparePlannedRestart(ctx, "active window"); err != nil {
+		t.Fatalf("PreparePlannedRestart: %v", err)
+	}
+	if !eng.isShuttingDownOrPlannedRestart() {
+		t.Fatal("expected planned restart flag active within TTL window")
+	}
+	if raw, err := st.GetSetting(ctx, PlannedRestartSettingKey); err != nil || raw == "" {
+		t.Fatalf("expected persisted manifest within TTL window, got raw=%q err=%v", raw, err)
+	}
+
+	// Re-prepare with a short TTL and wait past it so planned-restart state auto-expires.
+	eng.SetPlannedRestartTTL(30 * time.Millisecond)
+	if _, err := eng.PreparePlannedRestart(ctx, "abandoned restart"); err != nil {
+		t.Fatalf("PreparePlannedRestart short TTL: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	if eng.isShuttingDownOrPlannedRestart() {
+		t.Fatal("expected planned restart flag auto-cleared after TTL expiry")
+	}
+	if raw, err := st.GetSetting(ctx, PlannedRestartSettingKey); err != nil || raw != "" {
+		t.Fatalf("expected expired manifest removed after TTL expiry, got raw=%q err=%v", raw, err)
+	}
+
+	// Start a turn after TTL expiry and trigger an unplanned CancelAll(); it must NOT be labeled as planned restart.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始任务"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	select {
+	case <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn start")
+	}
+	eng.CancelAll()
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	var agentMsg *store.Message
+	for i := range msgs {
+		if msgs[i].SenderType == store.SenderAgent {
+			agentMsg = &msgs[i]
+		}
+	}
+	if agentMsg == nil {
+		t.Fatalf("expected interrupted agent message, got %+v", msgs)
+	}
+	if strings.Contains(agentMsg.ErrorText, "服务更新重启中") || strings.Contains(agentMsg.ErrorText, "restarting for update") {
+		t.Fatalf("unexpected planned-restart cancel reason after TTL expiry: %q", agentMsg.ErrorText)
+	}
+}
+
+func TestPlannedRestartCancelActiveReversibleByClearAndTTLButHardShutdownIrreversible(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		calls.Add(1)
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "恢复后正常完成"})
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "取消活跃回合后可恢复"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	// 1. Prepare + CancelAllForPlannedRestart, then explicit ClearPlannedRestart recovers enqueue.
+	if _, err := eng.PreparePlannedRestart(ctx, "cli restart"); err != nil {
+		t.Fatalf("PreparePlannedRestart: %v", err)
+	}
+	eng.CancelAllForPlannedRestart("cli restart")
+	if !eng.isShuttingDownOrPlannedRestart() {
+		t.Fatal("expected planned restart shutdown active")
+	}
+	if err := eng.ClearPlannedRestart(ctx); err != nil {
+		t.Fatalf("ClearPlannedRestart: %v", err)
+	}
+	if eng.isShuttingDownOrPlannedRestart() {
+		t.Fatal("expected planned restart shutdown cleared")
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 显式清理后继续"}); err != nil {
+		t.Fatalf("post after ClearPlannedRestart: %v", err)
+	}
+	eng.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 turn executed after ClearPlannedRestart, got %d", calls.Load())
+	}
+
+	// 2. Prepare + CancelAllForPlannedRestart without clear; TTL expiry also recovers enqueue.
+	eng.SetPlannedRestartTTL(30 * time.Millisecond)
+	if _, err := eng.PreparePlannedRestart(ctx, "cli restart abandoned"); err != nil {
+		t.Fatalf("PreparePlannedRestart 2: %v", err)
+	}
+	eng.CancelAllForPlannedRestart("cli restart abandoned")
+	time.Sleep(50 * time.Millisecond)
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude TTL 过期后继续"}); err != nil {
+		t.Fatalf("post after TTL expiry: %v", err)
+	}
+	eng.Wait()
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 turns executed after TTL recovery, got %d", calls.Load())
+	}
+
+	// 3. Hard shutdown CancelAll() must remain irreversible even if ClearPlannedRestart is called.
+	eng.CancelAll()
+	if err := eng.ClearPlannedRestart(ctx); err != nil {
+		t.Fatalf("ClearPlannedRestart after hard shutdown: %v", err)
+	}
+	if !eng.isShuttingDownOrPlannedRestart() {
+		t.Fatal("hard shutdown must remain active after ClearPlannedRestart")
+	}
+}

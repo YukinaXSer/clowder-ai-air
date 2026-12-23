@@ -343,6 +343,7 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"POST /api/v1/local/events":                      relayPolicyLocalOnly,
 	"POST /api/v1/local/handover":                    relayPolicyLocalOnly,
 	"POST /api/v1/local/planned-restart":             relayPolicyLocalOnly,
+	"DELETE /api/v1/local/planned-restart":           relayPolicyLocalOnly,
 	"POST /api/v1/local/defer-restart":               relayPolicyLocalOnly,
 	"POST /api/v1/local/open-url":                    relayPolicyLocalOnly,
 	"GET /api/v1/ingress/sources":                    relayPolicyLocalOnly,
