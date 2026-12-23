@@ -560,6 +560,16 @@ function useSidebarController(props: SidebarProps) {
   };
 }
 
+export function resolveContextMenuTopic(
+  menu: TopicContextMenuState | null, topicsById: ReadonlyMap<string, Topic>, archivedTopics: Topic[],
+) {
+  if (!menu) return undefined;
+  const { id, archived } = menu.topic;
+  // An archive or restore invalidates actions from the previous list.
+  const current = archived ? archivedTopics.find((t) => t.id === id) : topicsById.get(id);
+  return current && !!current.archived === !!archived ? current : undefined;
+}
+
 export function Sidebar(props: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const { resolvedLocale, isEn, t, L } = useI18n();
@@ -581,6 +591,13 @@ export function Sidebar(props: SidebarProps) {
   const newTopicButtonPosition =
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
   const topicsById = useMemo(() => new Map(props.topics.map((tp) => [tp.id, tp])), [props.topics]);
+  const { ctxMenu, closeTopicContextMenu, sidebarRef } = ctrl;
+  const menuTopic = resolveContextMenuTopic(ctxMenu, topicsById, archivedTopics);
+  useLayoutEffect(() => {
+    if (!ctxMenu || menuTopic) return;
+    closeTopicContextMenu();
+    if (sidebarRef.current) restoreTopicProjectFocus(sidebarRef.current, ctxMenu.topic.id, ctxMenu.returnFocusEl);
+  }, [ctxMenu, menuTopic, closeTopicContextMenu, sidebarRef]);
   const projectTopic = projectTarget && topicsById.get(projectTarget.topic.id);
   const previousTarget = useRef<TopicContextMenuState | null>(null);
   useLayoutEffect(() => {
@@ -714,8 +731,8 @@ export function Sidebar(props: SidebarProps) {
         state={ctrl.state}
         agents={agents}
         manualContext={ctrl.manual.context}
-        ctxMenu={ctrl.ctxMenu}
-        ctxMenuTopic={ctrl.ctxMenu ? topicsById.get(ctrl.ctxMenu.topic.id) : undefined}
+        ctxMenu={menuTopic ? ctxMenu : null}
+        ctxMenuTopic={menuTopic}
         activeTopicId={props.activeTopicId}
         chatViewActive={chatViewActive}
         newTopicActive={newTopicActive}

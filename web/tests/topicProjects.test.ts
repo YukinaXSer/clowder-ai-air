@@ -137,6 +137,22 @@ test("an unrelated reorder before the PUT response does not turn a successful ch
   assert.equal(current.projects[0].id, "new");
 });
 
+test("an open menu tracks its own list and expires on removal, archive or restore", async (t) => {
+  const vite = await loadComponents(t);
+  const { resolveContextMenuTopic } = await vite.ssrLoadModule("/src/components/Sidebar.tsx");
+  const topic = { id: "b", status: "idle", archived: false };
+  const menu = { topic };
+  const busy = { ...topic, status: "working" };
+  const archived = { ...topic, archived: true };
+  const topics = new Map([["b", busy]]);
+  assert.equal(resolveContextMenuTopic(menu, topics, []), busy);
+  assert.equal(resolveContextMenuTopic(menu, new Map(), []), undefined);
+  assert.equal(resolveContextMenuTopic(menu, new Map(), [archived]), undefined);
+  assert.equal(resolveContextMenuTopic(menu, new Map([["b", archived]]), []), undefined);
+  assert.equal(resolveContextMenuTopic({ topic: archived }, new Map(), [archived]), archived);
+  assert.equal(resolveContextMenuTopic({ topic: archived }, topics, []), undefined);
+});
+
 test("return focus to the original row, moved topic, selection, or new topic action after closing", async (t) => {
   const vite = await loadComponents(t);
   const { restoreTopicProjectFocus } = await vite.ssrLoadModule("/src/components/sidebar/TopicProjectDialog.tsx");

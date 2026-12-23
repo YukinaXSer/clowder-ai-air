@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isCompanionDailyTopic, isFriendTopic, isGroupTopic, type Topic } from "../lib/api";
+import { recoverFocusAfterDisable } from "../lib/dialogFocus";
 import { relayClient } from "../lib/relayClient";
 import { computeVerticalFocusIndex } from "../lib/sidebarKeyboard";
 import { buildTopicDeepLink, buildTopicMarkdownLink } from "../lib/topicLink";
@@ -681,17 +682,13 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
   const { menu, isManuallyUnread = false, onClose, onNotify } = props;
   const { L } = useI18n();
   const s = useTopicContextMenuState(menu, onClose);
-  useEffect(() => {
-    // Disabling the focused project action can leave the keyboard outside the open menu.
-    if (props.liveTopic?.status === "working" && document.activeElement === document.body) {
-      getMenuItems(s.menuRef.current)[0]?.focus({ preventScroll: true });
-    }
+  useLayoutEffect(() => {
+    if (props.liveTopic?.status === "working" && s.menuRef.current) recoverFocusAfterDisable(s.menuRef.current);
   }, [props.liveTopic?.status, s.menuRef]);
 
-  if (!menu) return null;
-
   // Keep the menu anchor stable so live status changes don't reset focus or close submenus.
-  const topic = props.liveTopic ?? menu.topic;
+  const topic = props.liveTopic;
+  if (!menu || !topic) return null;
   const primaryProjectPath = topic.projects[0]?.path?.trim() || "";
   const isUnread = (topic.unreadCount ?? 0) > 0 || isManuallyUnread;
 

@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, type Project, type Topic } from "../../lib/api";
-import { focusInitialDialogElement } from "../../lib/dialogFocus";
+import { recoverFocusAfterDisable } from "../../lib/dialogFocus";
 import { useI18n } from "../../lib/i18n";
 import { relayClient } from "../../lib/relayClient";
 import { getTopicDisplayTitle } from "../../lib/topicTitle";
@@ -43,9 +43,8 @@ export function TopicProjectDialog({ onSave, onRegisterProjectPath, ...props }: 
   const [selected, setSelected] = useState("");
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState("");
-  // Disabling the focused button during a save leaves Escape targeting the page.
   useLayoutEffect(() => {
-    if (!saving && dialog.current && document.activeElement === document.body) focusInitialDialogElement(dialog.current);
+    if (!saving && dialog.current) recoverFocusAfterDisable(dialog.current);
   }, [saving, props.topic.status, props.projects]);
   const register = async (path: string) => {
     if (!dialog.current) return;
@@ -112,7 +111,8 @@ export function TopicProjectForm({
         onKeyDown={(e) => { if (e.key === "Escape" && !e.nativeEvent.isComposing && !saving) { e.stopPropagation(); onClose(); } }}>
         <header><h3>{label}</h3><strong>{getTopicDisplayTitle(topic.title, L)}</strong></header>
         {options.length > 0 ? <div>
-          <SelectField value={selected} options={options} ariaLabel={L("目标项目", "Target project")}
+          {/* Close the portaled list when work starts. The chosen project lives in the dialog. */}
+          <SelectField key={busy ? "busy" : "idle"} value={selected} options={options} ariaLabel={L("目标项目", "Target project")}
             placeholder={L("选择项目", "Choose project")}
             variant="field" fullWidth searchable disabled={saving || busy} onChange={onSelect} />
           {target && <code>{target.path}</code>}

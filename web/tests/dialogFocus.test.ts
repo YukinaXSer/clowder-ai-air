@@ -8,6 +8,7 @@ import {
   getFocusableElements,
   handleDialogTabKeyDown,
   hasBlockingOverlay,
+  recoverFocusAfterDisable,
 } from "../src/lib/dialogFocus.ts";
 import { DEFAULT_NOTIFICATION_PREFS } from "../src/lib/notifications.ts";
 
@@ -251,6 +252,31 @@ class FakeDocument {
     return event;
   }
 }
+
+test("busy menu and dialog controls hand off focus before or after native blur", () => {
+  for (const role of ["menu", "dialog"]) {
+    const doc = new FakeDocument();
+    const layer = doc.body.appendChild(doc.createElement("div", { role }));
+    const action = layer.appendChild(doc.createElement("button"));
+    const fallback = layer.appendChild(doc.createElement("button"));
+    const other = layer.appendChild(doc.createElement("button"));
+    const outside = doc.body.appendChild(doc.createElement("button"));
+    const recover = () => recoverFocusAfterDisable(layer as unknown as HTMLElement);
+
+    action.focus();
+    action.disabled = true;
+    recover();
+    assert.equal(doc.activeElement, fallback, "disabled action still owns focus");
+    doc.body.focus();
+    recover();
+    assert.equal(doc.activeElement, fallback, "native blur already ran");
+    for (const target of [other, outside]) {
+      target.focus();
+      recover();
+      assert.equal(doc.activeElement, target, "preserve a newer focus target");
+    }
+  }
+});
 
 test("dialog focus trap moves focus into dialog on open, cycles Tab/Shift+Tab without leaking to background, and restores focus on close", () => {
   const doc = new FakeDocument();

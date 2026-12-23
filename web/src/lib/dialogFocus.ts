@@ -183,6 +183,14 @@ function focusElement(
   return true;
 }
 
+// During a React commit, native blur may not have run yet on a newly disabled control.
+export function recoverFocusAfterDisable(container: HTMLElement): void {
+  const { activeElement: active, body } = container.ownerDocument;
+  const disabledHere = active && container.contains(active) && active.matches(":disabled");
+  if (active !== body && !disabledHere) return;
+  if (!hasBlockingOverlay(container, active)) focusElement(getFocusableElements(container)[0], true);
+}
+
 export function focusInitialDialogElement(
   container: HTMLElement,
   options?: { preferred?: HTMLElement | null; doc?: Document },
