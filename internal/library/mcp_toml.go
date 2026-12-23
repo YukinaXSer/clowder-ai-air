@@ -350,14 +350,14 @@ func renderTOMLInlineTable(m map[string]string) string {
 	return "{ " + strings.Join(parts, ", ") + " }"
 }
 
-func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool) ([]string, bool, error) {
+func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[string]MCPServer, owned map[string]bool, opts mcpSyncOpts) (mcpFileSyncResult, error) {
 	raw, err := os.ReadFile(path)
 	existed := err == nil
 	if err != nil && !os.IsNotExist(err) {
-		return nil, false, err
+		return mcpFileSyncResult{}, err
 	}
 	if !existed && len(desired) == 0 {
-		return nil, false, nil
+		return mcpFileSyncResult{}, nil
 	}
 
 	orig := string(raw)
@@ -369,28 +369,30 @@ func (m *Manager) syncTOMLMCPFile(path string, format mcpFormat, desired map[str
 		lines = strings.Split(strings.TrimRight(norm, "\n"), "\n")
 	}
 
-	desiredBlocks, written := renderDesiredTOMLBlocks(format, desired)
-	outLines := mergeTOMLMCPLines(lines, desiredBlocks, written, owned)
-	next := formatTOMLOutput(outLines, useCRLF)
+	existingNames := map[string]bool{}
+	for _, sec := range parseTOMLSections(lines) {
+		if name, _, ok := tomlMCPServerName(sec.key); ok {
+			existingNames[name] = true
+		}
+	}
 
-	if next == orig {
-		return written, false, nil
+	var parsedByName map[string]MCPServer
+	isResidual := func(name string) func() bool {
+		return func() bool {
+			if parsedByName == nil {
+				parsedByName = map[string]MCPServer{}
+				for _, item := range readTOMLMCPServersParsed(norm) {
+					parsedByName[item.Server.Name] = item.Server
+				}
+			}
+			srv, ok := parsedByName[name]
+			return ok && m.isBuiltinMCPResidual(srv)
+		}
 	}
-	if existed {
-		_ = m.backupFile(path)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, false, err
-	}
-	if err := atomicWriteFile(path, []byte(next), 0o600); err != nil {
-		return nil, false, err
-	}
-	return written, true, nil
-}
 
-func renderDesiredTOMLBlocks(format mcpFormat, desired map[string]MCPServer) (map[string][]string, []string) {
 	desiredBlocks := map[string][]string{}
 	var written []string
+	var conflicts []unmanagedMCPConflict
 	names := make([]string, 0, len(desired))
 	for name := range desired {
 		names = append(names, name)
@@ -401,10 +403,30 @@ func renderDesiredTOMLBlocks(format mcpFormat, desired map[string]MCPServer) (ma
 		if rerr != nil {
 			continue
 		}
+		if existingNames[name] && m.isUnmanagedExistingMCP(name, owned, opts, isResidual(name)) {
+			conflicts = append(conflicts, unmanagedMCPConflict{name: name, path: path})
+			continue
+		}
 		desiredBlocks[name] = blk
 		written = append(written, name)
 	}
-	return desiredBlocks, written
+
+	outLines := mergeTOMLMCPLines(lines, desiredBlocks, written, owned)
+	next := formatTOMLOutput(outLines, useCRLF)
+
+	if next == orig {
+		return mcpFileSyncResult{written: written, conflicts: conflicts}, nil
+	}
+	if existed {
+		_ = m.backupFile(path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return mcpFileSyncResult{}, err
+	}
+	if err := atomicWriteFile(path, []byte(next), 0o600); err != nil {
+		return mcpFileSyncResult{}, err
+	}
+	return mcpFileSyncResult{written: written, changed: true, conflicts: conflicts}, nil
 }
 
 func mergeTOMLMCPLines(lines []string, desiredBlocks map[string][]string, written []string, owned map[string]bool) []string {
