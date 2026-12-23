@@ -283,6 +283,14 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 		m.notifyUpdated(ctx)
 		return nil
 	}
+	m.mu.RLock()
+	ensureTopic := m.ensureTopicFn
+	m.mu.RUnlock()
+	if ensureTopic != nil {
+		if tp, terr := ensureTopic(ctx, g.ID, g.Name); terr == nil && tp.ID != "" && tp.ID != g.TopicID {
+			g.TopicID = tp.ID
+		}
+	}
 	if len(wire.Files) > 0 && g.TopicID != "" {
 		m.saveFileRefs(g.TopicID, wire.Files)
 	}

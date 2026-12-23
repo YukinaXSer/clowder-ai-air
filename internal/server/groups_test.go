@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/friends"
@@ -393,4 +394,172 @@ func TestLeaveGroupCleansTopicDirsAndPublishesTopicDeletedContract(t *testing.T)
 	}
 	assertTopicDeleted("global", globalCh)
 	assertTopicDeleted("topic", topicCh)
+}
+
+func TestDeleteActiveGroupTopicRejectedWhileLeaveSucceeds(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srv, st, _, _ := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"受保护群话题"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct DELETE /api/v1/topics/{id} must be rejected while the group is active.
+	recDel := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/api/v1/topics/"+created.TopicID, nil))
+	if recDel.Code != http.StatusBadRequest {
+		t.Fatalf("DELETE active group topic status=%d, want 400 (body=%s)", recDel.Code, recDel.Body.String())
+	}
+	if !strings.Contains(recDel.Body.String(), "退出猫猫群") {
+		t.Fatalf("expected error hint to leave cat group, got %q", recDel.Body.String())
+	}
+	if _, err := st.GetTopic(context.Background(), created.TopicID); err != nil {
+		t.Fatalf("active group topic must stay intact after rejected delete: %v", err)
+	}
+
+	// Leaving the group must still delete the bound topic cleanly.
+	recLeave := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recLeave, httptest.NewRequest(http.MethodPost, "/api/v1/groups/"+created.ID+"/leave", strings.NewReader("{}")))
+	if recLeave.Code != http.StatusOK {
+		t.Fatalf("leave group status=%d body=%s", recLeave.Code, recLeave.Body.String())
+	}
+	if _, err := st.GetTopic(context.Background(), created.TopicID); err != store.ErrNotFound {
+		t.Fatalf("expected group topic deleted after leave, got %v", err)
+	}
+}
+
+func TestEnsureGroupTopicSelfHealsDanglingBindingAndRestoresCatReplyUpload(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	_, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	ctx := context.Background()
+
+	// 1. A creates group bringing banban and invites B.
+	rec := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"自愈绑定测试群","myCatIds":["banban"]}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	oldTopicID := created.TopicID
+	if err := gmA.InviteMember(ctx, created.ID, friends.InviteTarget{
+		DeviceID:    rmB.Identity().DeviceID(),
+		SignPub:     relay.B64U(rmB.Identity().PublicBytes()),
+		DisplayName: "老王",
+		Cats:        []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Simulate legacy dangling cat_groups.topic_id by deleting the old topic row directly.
+	if err := stA.DeleteTopic(ctx, oldTopicID); err != nil {
+		t.Fatalf("simulate legacy dangling topic: %v", err)
+	}
+
+	globalChA, unsubGlobalA := srvA.engine.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsubGlobalA()
+
+	// 3. B sends a group message; A syncs -> EnsureGroupTopic recreates topic and self-heals cat_groups.topic_id.
+	if _, _, err := gmB.SendHumanMessage(ctx, created.ID, "触发自愈恢复", nil); err != nil {
+		t.Fatal(err)
+	}
+	recSyncA := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recSyncA, httptest.NewRequest(http.MethodPost, "/api/v1/groups/sync", strings.NewReader("{}")))
+	if recSyncA.Code != http.StatusOK {
+		t.Fatalf("sync A status=%d body=%s", recSyncA.Code, recSyncA.Body.String())
+	}
+
+	snapA := gmA.Snapshot(ctx)
+	if len(snapA.Groups) != 1 {
+		t.Fatalf("expected 1 group on A, got %+v", snapA.Groups)
+	}
+	newTopicID := snapA.Groups[0].TopicID
+	if newTopicID == "" || newTopicID == oldTopicID {
+		t.Fatalf("expected cat_groups.topic_id rebound to new topic, old=%q got=%q", oldTopicID, newTopicID)
+	}
+	if _, err := stA.GetTopic(ctx, newTopicID); err != nil {
+		t.Fatalf("rebound topic %q should exist: %v", newTopicID, err)
+	}
+	if gByTopic, err := stA.GetCatGroupByTopicID(ctx, newTopicID); err != nil || gByTopic.ID != created.ID {
+		t.Fatalf("GetCatGroupByTopicID(%q) failed: g=%+v err=%v", newTopicID, gByTopic, err)
+	}
+
+	// Verify groups_updated SSE carried the rebound topicId.
+	sawGroupsUpdated := false
+	for i := 0; i < 16; i++ {
+		select {
+		case ev := <-globalChA:
+			if ev.Type != "groups_updated" {
+				continue
+			}
+			if snap, ok := ev.Data.(friends.GroupSnapshotView); ok && len(snap.Groups) == 1 && snap.Groups[0].TopicID == newTopicID {
+				sawGroupsUpdated = true
+			}
+		default:
+		}
+	}
+	if !sawGroupsUpdated {
+		t.Fatalf("expected groups_updated SSE event with rebound topicId=%q", newTopicID)
+	}
+
+	// 4. A posts @斑斑·丰 in the rebound topic; local mock cat replies and reply-upload hook syncs it to B.
+	postBody, _ := json.Marshal(map[string]any{"content": "@斑斑·丰 恢复后打个招呼"})
+	recPost := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+newTopicID+"/messages", bytes.NewReader(postBody)))
+	if recPost.Code != http.StatusCreated {
+		t.Fatalf("post to rebound topic status=%d body=%s", recPost.Code, recPost.Body.String())
+	}
+
+	snapB := gmB.Snapshot(ctx)
+	topicIDB := snapB.Groups[0].TopicID
+	deadline := time.Now().Add(8 * time.Second)
+	sawCatReplyOnB := false
+	for time.Now().Before(deadline) {
+		_ = gmB.SyncAll(ctx)
+		msgsB, _ := stB.ListMessages(ctx, topicIDB, 0)
+		for _, m := range msgsB {
+			if m.EventMeta != nil && strings.Contains(m.EventMeta.Title, "kind=cat|") && strings.Contains(m.EventMeta.Title, "cat=斑斑·丰|") {
+				sawCatReplyOnB = true
+				break
+			}
+		}
+		if sawCatReplyOnB {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if !sawCatReplyOnB {
+		msgsB, _ := stB.ListMessages(ctx, topicIDB, 0)
+		t.Fatalf("expected B to receive local cat reply after topic self-heal, B msgs=%+v", msgsB)
+	}
 }

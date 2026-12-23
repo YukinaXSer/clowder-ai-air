@@ -135,6 +135,9 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 	)
 
 	if s.engine != nil {
+		s.engine.SetGroupTopicReboundHook(func(ctx context.Context, groupID, topicID string) {
+			mgr.NotifyUpdated(ctx)
+		})
 		s.engine.SetGroupPromptResolver(func(topicID string, loc i18n.Locale) string {
 			g, err := s.store.GetCatGroupByTopicID(context.Background(), topicID)
 			if err != nil {
@@ -364,6 +367,11 @@ func (s *Server) handlePostGroupTopicMessage(
 		writeErr(w, http.StatusNotFound, errors.New("未找到对应的猫猫群"))
 		return
 	}
+	if g.TopicID != tp.ID && s.engine != nil {
+		if ensured, eerr := s.engine.EnsureGroupTopic(r.Context(), g.ID, g.Name); eerr == nil && ensured.ID != "" {
+			g.TopicID = ensured.ID
+		}
+	}
 
 	// Encrypt and upload any attached files to the hub blob store first.
 	fileRefs := make([]friends.GroupFileRef, 0, len(attachments))
@@ -546,6 +554,11 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 		if !found {
 			writeErr(w, http.StatusNotFound, errors.New("未找到该猫猫群"))
 			return
+		}
+	}
+	if s.engine != nil {
+		if tp, terr := s.engine.EnsureGroupTopic(r.Context(), g.ID, g.Name); terr == nil && tp.ID != "" {
+			g.TopicID = tp.ID
 		}
 	}
 

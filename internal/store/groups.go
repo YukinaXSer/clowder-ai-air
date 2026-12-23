@@ -151,6 +151,26 @@ func (s *Store) UpdateCatGroupSyncSeq(ctx context.Context, groupID string, seq i
 	return err
 }
 
+// UpdateCatGroupTopicID rebinds a cat group to topicID when its stored topic_id differs.
+// Returns updated=true when an existing cat_groups row was updated.
+func (s *Store) UpdateCatGroupTopicID(ctx context.Context, groupID, topicID string) (bool, error) {
+	groupID = strings.TrimSpace(groupID)
+	topicID = strings.TrimSpace(topicID)
+	if groupID == "" || topicID == "" {
+		return false, nil
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE cat_groups
+		SET topic_id = ?, updated_at = ?
+		WHERE id = ? AND topic_id != ?
+	`, topicID, formatSortableTimestamp(time.Now().UTC()), groupID, topicID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // DeleteCatGroup removes a local cat group record and cascades to its members.
 func (s *Store) DeleteCatGroup(ctx context.Context, groupID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM cat_groups WHERE id = ?`, strings.TrimSpace(groupID))

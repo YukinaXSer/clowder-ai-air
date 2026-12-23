@@ -333,6 +333,11 @@ func (m *GroupManager) notifyUpdated(ctx context.Context) {
 	}
 }
 
+// NotifyUpdated pushes a fresh group snapshot to registered observers.
+func (m *GroupManager) NotifyUpdated(ctx context.Context) {
+	m.notifyUpdated(ctx)
+}
+
 func (m *GroupManager) reconcileRelayWatch(ctx context.Context) {
 	if m.relayMgr == nil {
 		return

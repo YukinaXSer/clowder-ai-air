@@ -33,7 +33,8 @@ type GroupIncomingDelivery struct {
 	IsRenameOrSystem  bool
 }
 
-// EnsureGroupTopic lazily creates (or unarchives) the dedicated conversation topic for a cat group.
+// EnsureGroupTopic lazily creates (or unarchives) the dedicated conversation topic for a cat group,
+// and self-heals cat_groups.topic_id if it drifted from the resolved topic.
 func (e *Engine) EnsureGroupTopic(ctx context.Context, groupID, groupName string) (store.Topic, error) {
 	key := store.GroupTopicExternalKey(groupID)
 	if existing, err := e.store.GetTopicByExternalKey(ctx, key); err == nil && existing.ID != "" {
@@ -45,6 +46,7 @@ func (e *Engine) EnsureGroupTopic(ctx context.Context, groupID, groupName string
 				e.broker.Publish(GlobalTopicKey, SSEEvent{Type: "topic_updated", Data: existing})
 			}
 		}
+		e.reconcileGroupTopicBinding(ctx, groupID, existing.ID)
 		return existing, nil
 	}
 	title := strings.TrimSpace(groupName)
@@ -59,12 +61,20 @@ func (e *Engine) EnsureGroupTopic(ctx context.Context, groupID, groupName string
 	}, nil)
 	if err != nil {
 		if existing, gerr := e.store.GetTopicByExternalKey(ctx, key); gerr == nil && existing.ID != "" {
+			e.reconcileGroupTopicBinding(ctx, groupID, existing.ID)
 			return existing, nil
 		}
 		return store.Topic{}, err
 	}
+	e.reconcileGroupTopicBinding(ctx, groupID, created.ID)
 	e.broker.Publish(GlobalTopicKey, SSEEvent{Type: "topic_created", Data: created})
 	return created, nil
+}
+
+func (e *Engine) reconcileGroupTopicBinding(ctx context.Context, groupID, topicID string) {
+	if updated, err := e.store.UpdateCatGroupTopicID(ctx, groupID, topicID); err == nil && updated {
+		e.notifyGroupTopicRebound(ctx, groupID, topicID)
+	}
 }
 
 // PostGroupHumanMessage persists a locally sent human group message (already accepted by the hub with seq)

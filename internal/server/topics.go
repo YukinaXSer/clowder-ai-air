@@ -634,6 +634,15 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("主猫日常话题受保护，不能彻底删除"))
 		return
 	}
+	if groupID := store.GroupIDFromExternalKey(tp.ExternalKey); groupID != "" {
+		if _, gErr := s.store.GetCatGroup(r.Context(), groupID); gErr == nil {
+			writeErr(w, http.StatusBadRequest, errors.New("该话题已绑定活跃猫猫群，不能直接删除，请先退出猫猫群"))
+			return
+		}
+	} else if _, gErr := s.store.GetCatGroupByTopicID(r.Context(), tp.ID); gErr == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("该话题已绑定活跃猫猫群，不能直接删除，请先退出猫猫群"))
+		return
+	}
 	if err := s.deleteTopicAndCleanup(r.Context(), tp); err != nil {
 		writeErrOrNotFound(w, http.StatusInternalServerError, err)
 		return
