@@ -20,7 +20,7 @@ import { useI18n } from "../lib/i18n";
 import { parseFriendEventTopicKey } from "../lib/friendDm";
 import { humanizeCron } from "../lib/scheduleCron";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
-import type { MessageTimelineBlock } from "../lib/messageTimeline";
+import { splitLeadingProcessBlocks, type MessageTimelineBlock } from "../lib/messageTimeline";
 import { AgentRuntimeBadges, getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
 import { GroupMessageRow } from "./GroupMessageRow";
 import {
@@ -190,7 +190,7 @@ function AgentTimelineBlockItem({
     return <AgentSteerBreak block={block} onJumpToMessage={props.onJumpToMessage} />;
   }
   const showCaret = m.status === "streaming" && isTrailingBlock;
-  const body = (
+  return (
     <div className={`msg-body${showCaret ? " is-streaming" : ""}`}>
       <MarkdownContent
         content={block.text}
@@ -206,35 +206,53 @@ function AgentTimelineBlockItem({
       />
     </div>
   );
-  if (m.senderType !== "agent") return body;
-  return (
-    <CollapsibleMessageBody
-      blockKey={m.id + ":" + block.id}
-      foldMode={props.replyFoldMode}
-      settled={isSettled(m.status)}
-      streaming={m.status === "streaming"}
-      currentTurn={props.currentTurn}
-      firstView={props.firstUnreadView}
-      searchHit={props.searchHit}
-      onToggle={props.onToggleBody}
-    >
-      {body}
-    </CollapsibleMessageBody>
-  );
 }
 
 export function AgentTimelineBlocks(props: AgentTimelineBlocksProps) {
-  const { timelineBlocks } = props;
+  const { m, timelineBlocks } = props;
+  const { leading, body } = splitLeadingProcessBlocks(timelineBlocks);
+  const lastBlockIdx = timelineBlocks.length - 1;
+  const bodyContent =
+    body.length > 0 ? (
+      <>
+        {body.map((block, idx) => (
+          <AgentTimelineBlockItem
+            key={block.id}
+            block={block}
+            isTrailingBlock={leading.length + idx === lastBlockIdx}
+            props={props}
+          />
+        ))}
+      </>
+    ) : null;
+
   return (
     <>
-      {timelineBlocks.map((block, blockIdx) => (
+      {leading.map((block, idx) => (
         <AgentTimelineBlockItem
           key={block.id}
           block={block}
-          isTrailingBlock={blockIdx === timelineBlocks.length - 1}
+          isTrailingBlock={idx === lastBlockIdx}
           props={props}
         />
       ))}
+      {bodyContent &&
+        (m.senderType === "agent" ? (
+          <CollapsibleMessageBody
+            blockKey={m.id}
+            foldMode={props.replyFoldMode}
+            settled={isSettled(m.status)}
+            streaming={m.status === "streaming"}
+            currentTurn={props.currentTurn}
+            firstView={props.firstUnreadView}
+            searchHit={props.searchHit}
+            onToggle={props.onToggleBody}
+          >
+            {bodyContent}
+          </CollapsibleMessageBody>
+        ) : (
+          bodyContent
+        ))}
     </>
   );
 }

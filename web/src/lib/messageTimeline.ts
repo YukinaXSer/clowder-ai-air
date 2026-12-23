@@ -237,6 +237,25 @@ export function buildMessageTimeline(
   return blocks;
 }
 
+/**
+ * Separates leading process-only blocks before the first prose segment from the
+ * message-level collapsible body so an agent reply renders at most one fold control
+ * at the bottom instead of splitting mid-message when tools interleave with prose.
+ */
+export function splitLeadingProcessBlocks(blocks: readonly MessageTimelineBlock[]): {
+  leading: MessageTimelineBlock[];
+  body: MessageTimelineBlock[];
+} {
+  const firstTextIdx = blocks.findIndex((b) => b.kind === "text");
+  if (firstTextIdx < 0) {
+    return { leading: [...blocks], body: [] };
+  }
+  return {
+    leading: blocks.slice(0, firstTextIdx),
+    body: blocks.slice(firstTextIdx),
+  };
+}
+
 function stepsBlockHasPendingTools(events: ToolEvent[]): boolean {
   const pending: Array<{ id: string; toolName: string }> = [];
   for (const ev of events) {

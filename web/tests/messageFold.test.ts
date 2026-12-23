@@ -242,3 +242,22 @@ test("ChatPane shares session fold overrides across topics and GeneralSettingsTa
   assert.match(settingsSrc, /默认展开/);
   assert.match(settingsSrc, /仅首次展开/);
 });
+
+test("AgentTimelineBlocks applies a single message-level CollapsibleMessageBody instead of per-text-block folding", () => {
+  const partsSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/components/ChatTimelineAgentParts.tsx"),
+    "utf8",
+  );
+  const itemFn = partsSrc.slice(
+    partsSrc.indexOf("function AgentTimelineBlockItem"),
+    partsSrc.indexOf("export function AgentTimelineBlocks"),
+  );
+  const blocksFn = partsSrc.slice(
+    partsSrc.indexOf("export function AgentTimelineBlocks"),
+    partsSrc.indexOf("function AgentErrorBanner"),
+  );
+
+  assert.doesNotMatch(itemFn, /CollapsibleMessageBody/);
+  assert.match(blocksFn, /splitLeadingProcessBlocks\(timelineBlocks\)/);
+  assert.match(blocksFn, /<CollapsibleMessageBody[\s\S]*?blockKey=\{m\.id\}/);
+});

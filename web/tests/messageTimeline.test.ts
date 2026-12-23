@@ -4,6 +4,7 @@ import type { Message } from "../src/lib/api.ts";
 import {
   buildMessageTimeline,
   formatStepDuration,
+  splitLeadingProcessBlocks,
 } from "../src/lib/messageTimeline.ts";
 
 function makeMsg(overrides: Partial<Message>): Message {
@@ -329,7 +330,52 @@ test("keeps non-trailing steps block marked hasPendingTools while async subagent
       ],
     }),
   );
-  if (fallbackBlocks[0].kind === "steps") {
-    assert.equal(fallbackBlocks[0].hasPendingTools, false);
-  }
+  assert.equal(fallbackBlocks[0].kind === "steps" && fallbackBlocks[0].hasPendingTools, false);
+});
+
+test("splitLeadingProcessBlocks keeps pre-prose steps outside and groups interleaved prose/tools under one body", () => {
+  assert.deepEqual(splitLeadingProcessBlocks([]), { leading: [], body: [] });
+
+  const stepsOnly = buildMessageTimeline(
+    makeMsg({
+      content: "",
+      toolEvents: [
+        { id: "t1", type: "tool_use", toolName: "Read", input: "a.go", status: "pending", timestamp: "" },
+        { id: "t1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", timestamp: "" },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    splitLeadingProcessBlocks(stepsOnly).leading.map((b) => b.kind),
+    ["steps"],
+  );
+  assert.equal(splitLeadingProcessBlocks(stepsOnly).body.length, 0);
+
+  const seg1 = "先看方案。";
+  const interleaved = buildMessageTimeline(
+    makeMsg({
+      content: `${seg1}\n\n再看补充细节。`,
+      toolEvents: [
+        { id: "t1", type: "tool_use", toolName: "Read", input: "a.go", status: "pending", textOffset: 0, timestamp: "" },
+        { id: "t1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", textOffset: 0, timestamp: "" },
+        { id: "t2", type: "tool_use", toolName: "Run ask_question", input: "{}", status: "pending", textOffset: seg1.length, timestamp: "" },
+      ],
+    }),
+  );
+  const splitInterleaved = splitLeadingProcessBlocks(interleaved);
+  assert.deepEqual(splitInterleaved.leading.map((b) => b.kind), ["steps"]);
+  assert.deepEqual(splitInterleaved.body.map((b) => b.kind), ["text", "steps", "text"]);
+
+  const proseFirst = buildMessageTimeline(
+    makeMsg({
+      content: `${seg1}\n\n继续。`,
+      toolEvents: [
+        { id: "s1", type: "steer", toolName: "Steer", input: "用户", output: "改一下", textOffset: seg1.length, timestamp: "" },
+        { id: "t3", type: "tool_use", toolName: "Edit", input: "a.go", status: "pending", textOffset: seg1.length, timestamp: "" },
+      ],
+    }),
+  );
+  const splitProseFirst = splitLeadingProcessBlocks(proseFirst);
+  assert.equal(splitProseFirst.leading.length, 0);
+  assert.deepEqual(splitProseFirst.body.map((b) => b.kind), ["text", "steer", "steps", "text"]);
 });

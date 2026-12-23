@@ -4,7 +4,10 @@
 }
 
 .reply-natural {
-  display: flow-root;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
 }
 
 .reply-clipped {
