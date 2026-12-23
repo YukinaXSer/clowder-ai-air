@@ -675,3 +675,206 @@ func TestReAddExistingFriendPreservesLocalAliasAndRefreshesMetadata(t *testing.T
 		t.Fatalf("persisted friend name mismatch: %+v ok=%v", gotB, ok)
 	}
 }
+
+func TestCancelAndRejectMatchOriginalReqIDAndLegacyFallback(t *testing.T) {
+	t.Parallel()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "小A", false, nil)
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "小B", false, nil)
+	ctx := context.Background()
+
+	waitConnected(t, rmA)
+	waitConnected(t, rmB)
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) A sends request 1 -> both sides persist the same original fr_ ReqID.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "第一版申请"); err != nil || res.Status != "pending" {
+		t.Fatalf("A add B (req1): res=%+v err=%v", res, err)
+	}
+	out1, ok := fmA.store.getOutgoingRequest(devB)
+	if !ok || out1.ReqID == "" {
+		t.Fatalf("expected non-empty outgoing ReqID on A, got %+v ok=%v", out1, ok)
+	}
+	in1, ok := fmB.store.getIncomingRequest(devA)
+	if !ok || in1.ReqID != out1.ReqID {
+		t.Fatalf("expected B incoming ReqID=%q to match A outgoing ReqID, got %+v ok=%v", out1.ReqID, in1, ok)
+	}
+
+	// Build delayed cancel & reject packets targeting req1.
+	staleCancelBody, _ := json.Marshal(friendCancelPayload{ReqID: "fc_stale", TargetReqID: out1.ReqID})
+	staleCancelPkt, err := SealPacket(rmA.Identity(), devB, rmB.Identity().PublicBytes(), KindFriendCancel, staleCancelBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleRejectBody, _ := json.Marshal(friendRejectPayload{ReqID: "fj_stale", TargetReqID: in1.ReqID})
+	staleRejectPkt, err := SealPacket(rmB.Identity(), devA, rmA.Identity().PublicBytes(), KindFriendReject, staleRejectBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) A resends request 2 -> both sides replace ReqID with a new fr_ ID.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "第二版申请"); err != nil || res.Status != "pending" {
+		t.Fatalf("A resend B (req2): res=%+v err=%v", res, err)
+	}
+	out2, ok := fmA.store.getOutgoingRequest(devB)
+	if !ok || out2.ReqID == "" || out2.ReqID == out1.ReqID {
+		t.Fatalf("expected fresh outgoing ReqID on A (old=%q), got %+v ok=%v", out1.ReqID, out2, ok)
+	}
+	in2, ok := fmB.store.getIncomingRequest(devA)
+	if !ok || in2.ReqID != out2.ReqID {
+		t.Fatalf("expected B incoming ReqID=%q to match req2, got %+v ok=%v", out2.ReqID, in2, ok)
+	}
+
+	// 3) Delayed cancel for req1 arrives online -> must NOT delete req2 on B and must return clean ACK (Accepted=false).
+	replyRaw, err := fmB.handleIncomingPacket(ctx, staleCancelPkt, ViaRelay)
+	if err != nil {
+		t.Fatalf("stale online cancel should return clean ACK without error, got %v", err)
+	}
+	openedAck, err := OpenPacket(rmA.Identity(), replyRaw, rmB.Identity().PublicBytes())
+	if err != nil {
+		t.Fatalf("open stale cancel ack: %v", err)
+	}
+	var cancelAck friendAcceptAckPayload
+	if err := json.Unmarshal(openedAck.Plaintext, &cancelAck); err != nil || cancelAck.ReqID != "fc_stale" || cancelAck.Accepted {
+		t.Fatalf("expected stale cancel ACK(reqId=fc_stale, accepted=false), got %+v err=%v", cancelAck, err)
+	}
+	if curIn, ok := fmB.store.getIncomingRequest(devA); !ok || curIn.ReqID != in2.ReqID || curIn.Note != "第二版申请" {
+		t.Fatalf("stale online cancel must preserve req2 on B, got %+v ok=%v", curIn, ok)
+	}
+
+	// Stale cancel arriving via relay mailbox must be ACKed (consumed) without deleting req2.
+	if !fmB.processMailboxItem(ctx, rmB.Identity(), relay.PeerMailboxItem{
+		ID:           "mb_stale_cancel",
+		FromDeviceID: devA,
+		Kind:         KindFriendCancel,
+		Payload:      json.RawMessage(staleCancelPkt),
+	}) {
+		t.Fatalf("expected stale mailbox cancel to be ACKed instead of looping")
+	}
+	if curIn, ok := fmB.store.getIncomingRequest(devA); !ok || curIn.ReqID != in2.ReqID {
+		t.Fatalf("stale mailbox cancel must preserve req2 on B, got %+v ok=%v", curIn, ok)
+	}
+
+	// 4) Delayed reject for req1 arrives on A (online + mailbox) -> must NOT delete req2 on A.
+	if _, err := fmA.handleIncomingPacket(ctx, staleRejectPkt, ViaRelay); err != nil {
+		t.Fatalf("stale online reject should return clean ACK without error, got %v", err)
+	}
+	if !fmA.processMailboxItem(ctx, rmA.Identity(), relay.PeerMailboxItem{
+		ID:           "mb_stale_reject",
+		FromDeviceID: devB,
+		Kind:         KindFriendReject,
+		Payload:      json.RawMessage(staleRejectPkt),
+	}) {
+		t.Fatalf("expected stale mailbox reject to be ACKed instead of looping")
+	}
+	if curOut, ok := fmA.store.getOutgoingRequest(devB); !ok || curOut.ReqID != out2.ReqID || curOut.Note != "第二版申请" {
+		t.Fatalf("stale reject must preserve req2 on A, got %+v ok=%v", curOut, ok)
+	}
+
+	// 5) Exact-match cancel (targetReqId == req2) removes req2 on B.
+	matchCancelBody, _ := json.Marshal(friendCancelPayload{ReqID: "fc_match", TargetReqID: out2.ReqID})
+	matchCancelPkt, err := SealPacket(rmA.Identity(), devB, rmB.Identity().PublicBytes(), KindFriendCancel, matchCancelBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.handleIncomingPacket(ctx, matchCancelPkt, ViaRelay); err != nil {
+		t.Fatalf("matching cancel failed: %v", err)
+	}
+	if _, ok := fmB.store.getIncomingRequest(devA); ok {
+		t.Fatalf("matching cancel must remove incoming req2 on B")
+	}
+
+	// Exact-match reject (targetReqId == req2) removes req2 on A.
+	matchRejectBody, _ := json.Marshal(friendRejectPayload{ReqID: "fj_match", TargetReqID: out2.ReqID})
+	matchRejectPkt, err := SealPacket(rmB.Identity(), devA, rmA.Identity().PublicBytes(), KindFriendReject, matchRejectBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmA.handleIncomingPacket(ctx, matchRejectPkt, ViaRelay); err != nil {
+		t.Fatalf("matching reject failed: %v", err)
+	}
+	if _, ok := fmA.store.getOutgoingRequest(devB); ok {
+		t.Fatalf("matching reject must remove outgoing req2 on A")
+	}
+
+	// 6) Legacy compatibility:
+	// (a) Legacy sender omitting targetReqId still removes new receiver's request.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "兼容旧端测试"); err != nil || res.Status != "pending" {
+		t.Fatalf("A add B (req3): res=%+v err=%v", res, err)
+	}
+	legacyCancelBody, _ := json.Marshal(friendCancelPayload{ReqID: "fc_legacy_only"})
+	legacyCancelPkt, err := SealPacket(rmA.Identity(), devB, rmB.Identity().PublicBytes(), KindFriendCancel, legacyCancelBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.handleIncomingPacket(ctx, legacyCancelPkt, ViaRelay); err != nil {
+		t.Fatalf("legacy cancel failed: %v", err)
+	}
+	if _, ok := fmB.store.getIncomingRequest(devA); ok {
+		t.Fatalf("legacy cancel with empty targetReqId must still remove incoming request")
+	}
+
+	// (b) Pre-upgrade stored request with empty ReqID still gets removed by a new cancel carrying targetReqId.
+	if err := fmB.store.upsertIncomingRequest(FriendRequest{
+		DeviceID: devA,
+		SignPub:  relay.B64U(rmA.Identity().PublicBytes()),
+		Name:     "旧存量申请",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newCancelForLegacyStoredBody, _ := json.Marshal(friendCancelPayload{ReqID: "fc_new", TargetReqID: "fr_any"})
+	newCancelForLegacyStoredPkt, err := SealPacket(rmA.Identity(), devB, rmB.Identity().PublicBytes(), KindFriendCancel, newCancelForLegacyStoredBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.handleIncomingPacket(ctx, newCancelForLegacyStoredPkt, ViaRelay); err != nil {
+		t.Fatalf("new cancel against legacy stored request failed: %v", err)
+	}
+	if _, ok := fmB.store.getIncomingRequest(devA); ok {
+		t.Fatalf("new cancel must remove legacy stored incoming request whose ReqID is empty")
+	}
+
+	// 7) Real concurrent cancel + immediate resend loop: delayed async cancel of old request must never delete new request.
+	for i := 0; i < 6; i++ {
+		if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "并发旧申请"); err != nil || res.Status != "pending" {
+			t.Fatalf("iter %d initial add: res=%+v err=%v", i, res, err)
+		}
+		if _, err := fmA.CancelRequest(ctx, devB); err != nil {
+			t.Fatalf("iter %d cancel: %v", i, err)
+		}
+		// Immediately resend without waiting for the async cancel goroutine to finish.
+		if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "并发新申请"); err != nil || res.Status != "pending" {
+			t.Fatalf("iter %d immediate resend: res=%+v err=%v", i, res, err)
+		}
+		newOut, ok := fmA.store.getOutgoingRequest(devB)
+		if !ok || newOut.ReqID == "" {
+			t.Fatalf("iter %d missing new outgoing request", i)
+		}
+		// Give the async cancel goroutine time to land and verify B still holds the new request.
+		time.Sleep(60 * time.Millisecond)
+		curIn, ok := fmB.store.getIncomingRequest(devA)
+		if !ok || curIn.ReqID != newOut.ReqID || curIn.Note != "并发新申请" {
+			t.Fatalf("iter %d delayed cancel clobbered new request on B: got %+v ok=%v wantReqID=%q", i, curIn, ok, newOut.ReqID)
+		}
+		// Clean up for next iteration.
+		if _, err := fmA.CancelRequest(ctx, devB); err != nil {
+			t.Fatalf("iter %d cleanup cancel: %v", i, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, exists := fmB.store.getIncomingRequest(devA); !exists {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}

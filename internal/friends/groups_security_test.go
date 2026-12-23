@@ -136,9 +136,13 @@ func TestGroupSealedInviteSecurityAndTokenIsolation(t *testing.T) {
 		},
 		func(deviceID string) bool { return deviceID == friendID.DeviceID() },
 		func(ctx context.Context, groupID, name string) (store.Topic, error) {
+			key := store.GroupTopicExternalKey(groupID)
+			if existing, err := stB.GetTopicByExternalKey(ctx, key); err == nil && existing.ID != "" {
+				return existing, nil
+			}
 			return stB.CreateTopic(ctx, store.Topic{
 				Title:       name,
-				ExternalKey: store.GroupTopicExternalKey(groupID),
+				ExternalKey: key,
 				Status:      store.TopicIdle,
 			}, nil)
 		},
@@ -273,9 +277,13 @@ func TestGroupSealedInviteSecurityAndTokenIsolation(t *testing.T) {
 		},
 		func(deviceID string) bool { return !unfriended && deviceID == friendID.DeviceID() },
 		func(ctx context.Context, groupID, name string) (store.Topic, error) {
+			key := store.GroupTopicExternalKey(groupID)
+			if existing, err := stB.GetTopicByExternalKey(ctx, key); err == nil && existing.ID != "" {
+				return existing, nil
+			}
 			return stB.CreateTopic(ctx, store.Topic{
 				Title:       name,
-				ExternalKey: store.GroupTopicExternalKey(groupID),
+				ExternalKey: key,
 				Status:      store.TopicIdle,
 			}, nil)
 		},

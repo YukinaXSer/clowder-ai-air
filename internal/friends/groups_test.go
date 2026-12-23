@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,9 +47,13 @@ func setupTestGroupPeer(t *testing.T, relayURL, displayName string, cats []store
 		},
 		func(deviceID string) bool { return true },
 		func(ctx context.Context, groupID, name string) (store.Topic, error) {
+			key := store.GroupTopicExternalKey(groupID)
+			if existing, err := st.GetTopicByExternalKey(ctx, key); err == nil && existing.ID != "" {
+				return existing, nil
+			}
 			return st.CreateTopic(ctx, store.Topic{
 				Title:       name,
-				ExternalKey: store.GroupTopicExternalKey(groupID),
+				ExternalKey: key,
 				Status:      store.TopicIdle,
 			}, nil)
 		},
@@ -550,4 +558,230 @@ func TestGroupWorkingLifecycleRefreshClearAndExpiry(t *testing.T) {
 	gm.updateWorking(g.ID, catWP)
 	waitWorkingCount(1, "re-arm working before TTL expiry")
 	waitWorkingCount(0, "TTL expiry actively pushes empty working state")
+}
+
+func TestGroupSyncAdvancesCursorOnlyAfterPersistenceAndSkipsMalformedRecords(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-group-sync-cursor")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatalf("enable rooms: %v", err)
+	}
+	defer hub.Close()
+	srv := httptest.NewServer(hub.Handler())
+	defer srv.Close()
+
+	ctx := context.Background()
+	gmA, stA, rmA, _, _ := setupTestGroupPeer(t, srv.URL, "政东", []store.CatGroupCat{{ID: "banban", Name: "斑斑"}})
+	gmB, stB, rmB, _, _ := setupTestGroupPeer(t, srv.URL, "老王", []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}})
+
+	trustedPubs := map[string]string{
+		rmA.Identity().DeviceID(): relay.B64U(rmA.Identity().PublicBytes()),
+		rmB.Identity().DeviceID(): relay.B64U(rmB.Identity().PublicBytes()),
+	}
+	lookupPub := func(deviceID string) (string, bool) {
+		p, ok := trustedPubs[deviceID]
+		return p, ok
+	}
+	gmA.SetFriendSignPubProvider(lookupPub)
+	gmB.SetFriendSignPubProvider(lookupPub)
+
+	var (
+		failEnsureTopic atomic.Bool
+		failOnIncoming  atomic.Bool
+		persistedMu     sync.Mutex
+		persistedSeqs   = make(map[int64]string)
+		persistedOrder  []string
+	)
+	gmB.SetProviders(
+		func(ctx context.Context) (string, string, []store.CatGroupCat, error) {
+			return "老王", "", []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}}, nil
+		},
+		func(deviceID string) bool { return true },
+		func(ctx context.Context, groupID, name string) (store.Topic, error) {
+			if failEnsureTopic.Load() {
+				return store.Topic{}, errors.New("simulated ensureTopic transient db error")
+			}
+			key := store.GroupTopicExternalKey(groupID)
+			if existing, err := stB.GetTopicByExternalKey(ctx, key); err == nil && existing.ID != "" {
+				return existing, nil
+			}
+			return stB.CreateTopic(ctx, store.Topic{
+				Title:       name,
+				ExternalKey: key,
+				Status:      store.TopicIdle,
+			}, nil)
+		},
+		func(ctx context.Context, topicID, name string) error { return nil },
+		func(ctx context.Context, topicID string) error { return stB.DeleteTopic(ctx, topicID) },
+		func(ctx context.Context, ev IncomingMessageEvent) error {
+			if failOnIncoming.Load() {
+				return errors.New("simulated onIncoming transient persistence failure")
+			}
+			persistedMu.Lock()
+			if _, dup := persistedSeqs[ev.Seq]; !dup {
+				persistedSeqs[ev.Seq] = ev.Wire.Text
+				persistedOrder = append(persistedOrder, ev.Wire.Text)
+			}
+			persistedMu.Unlock()
+			return nil
+		},
+	)
+
+	viewA, err := gmA.CreateGroup(ctx, "游标可靠性测试群", []string{"banban"}, []InviteTarget{{
+		DeviceID:    rmB.Identity().DeviceID(),
+		SignPub:     relay.B64U(rmB.Identity().PublicBytes()),
+		DisplayName: "老王",
+		Cats:        []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}},
+	}}, srv.URL)
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("B initial sync: %v", err)
+	}
+	gB0, err := stB.GetCatGroup(ctx, viewA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseSeq := gB0.LastSyncedSeq
+
+	// 1) Transient onIncoming failure during HTTP SyncAll must NOT advance LastSyncedSeq;
+	// after recovery, both msg1 and msg2 replay and persist cleanly without loss.
+	rec1, _, err := gmA.SendHumanMessage(ctx, viewA.ID, "消息一", nil)
+	if err != nil {
+		t.Fatalf("send msg1: %v", err)
+	}
+	rec2, _, err := gmA.SendHumanMessage(ctx, viewA.ID, "消息二", nil)
+	if err != nil {
+		t.Fatalf("send msg2: %v", err)
+	}
+
+	failOnIncoming.Store(true)
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("SyncAll during transient failure returned unexpected error: %v", err)
+	}
+	gBAfterFail, err := stB.GetCatGroup(ctx, viewA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gBAfterFail.LastSyncedSeq != baseSeq {
+		t.Fatalf("LastSyncedSeq advanced despite onIncoming failure: got %d, want %d", gBAfterFail.LastSyncedSeq, baseSeq)
+	}
+
+	failOnIncoming.Store(false)
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("SyncAll after recovery failed: %v", err)
+	}
+	gBRecovered, err := stB.GetCatGroup(ctx, viewA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gBRecovered.LastSyncedSeq != rec2.Seq {
+		t.Fatalf("LastSyncedSeq after recovery = %d, want %d", gBRecovered.LastSyncedSeq, rec2.Seq)
+	}
+	persistedMu.Lock()
+	got1, ok1 := persistedSeqs[rec1.Seq]
+	got2, ok2 := persistedSeqs[rec2.Seq]
+	persistedMu.Unlock()
+	if !ok1 || got1 != "消息一" || !ok2 || got2 != "消息二" {
+		t.Fatalf("expected msg1 & msg2 persisted after replay, got ok1=%v(%q) ok2=%v(%q)", ok1, got1, ok2, got2)
+	}
+
+	// 2) Transient ensureTopic failure must NOT advance LastSyncedSeq; recovery replays msg3.
+	rec3, _, err := gmA.SendHumanMessage(ctx, viewA.ID, "消息三", nil)
+	if err != nil {
+		t.Fatalf("send msg3: %v", err)
+	}
+	failEnsureTopic.Store(true)
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("SyncAll during ensureTopic failure: %v", err)
+	}
+	if gNow, _ := stB.GetCatGroup(ctx, viewA.ID); gNow.LastSyncedSeq != rec2.Seq {
+		t.Fatalf("LastSyncedSeq advanced despite ensureTopic failure: got %d, want %d", gNow.LastSyncedSeq, rec2.Seq)
+	}
+	failEnsureTopic.Store(false)
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("SyncAll after ensureTopic recovery: %v", err)
+	}
+	if gNow, _ := stB.GetCatGroup(ctx, viewA.ID); gNow.LastSyncedSeq != rec3.Seq {
+		t.Fatalf("LastSyncedSeq after ensureTopic recovery = %d, want %d", gNow.LastSyncedSeq, rec3.Seq)
+	}
+	persistedMu.Lock()
+	got3, ok3 := persistedSeqs[rec3.Seq]
+	persistedMu.Unlock()
+	if !ok3 || got3 != "消息三" {
+		t.Fatalf("expected msg3 persisted after ensureTopic recovery, got ok=%v (%q)", ok3, got3)
+	}
+
+	// 3) WS push room_msg transient failure keeps cursor behind; next room_msg triggers gap catch-up replay.
+	rec4, _, err := gmA.SendHumanMessage(ctx, viewA.ID, "推送消息四", nil)
+	if err != nil {
+		t.Fatalf("send msg4: %v", err)
+	}
+	rec5, _, err := gmA.SendHumanMessage(ctx, viewA.ID, "推送消息五", nil)
+	if err != nil {
+		t.Fatalf("send msg5: %v", err)
+	}
+	failOnIncoming.Store(true)
+	raw4, _ := json.Marshal(rec4)
+	gmB.handleRelayRoomEvent("room_msg", raw4)
+	if gNow, _ := stB.GetCatGroup(ctx, viewA.ID); gNow.LastSyncedSeq != rec3.Seq {
+		t.Fatalf("WS room_msg advanced cursor despite onIncoming failure: got %d, want %d", gNow.LastSyncedSeq, rec3.Seq)
+	}
+	failOnIncoming.Store(false)
+	raw5, _ := json.Marshal(rec5)
+	gmB.handleRelayRoomEvent("room_msg", raw5)
+	if gNow, _ := stB.GetCatGroup(ctx, viewA.ID); gNow.LastSyncedSeq != rec5.Seq {
+		t.Fatalf("WS room_msg catch-up cursor = %d, want %d", gNow.LastSyncedSeq, rec5.Seq)
+	}
+	persistedMu.Lock()
+	got4, ok4 := persistedSeqs[rec4.Seq]
+	got5, ok5 := persistedSeqs[rec5.Seq]
+	persistedMu.Unlock()
+	if !ok4 || got4 != "推送消息四" || !ok5 || got5 != "推送消息五" {
+		t.Fatalf("expected msg4 & msg5 persisted via WS catch-up, got ok4=%v(%q) ok5=%v(%q)", ok4, got4, ok5, got5)
+	}
+
+	// 4) Permanent poison records (corrupt ciphertext + invalid JSON plaintext) must be skipped
+	// so subsequent valid messages are never permanently blocked.
+	gA, err := stA.GetCatGroup(ctx, viewA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gmA.doHubJSON(ctx, gA.HubURL, http.MethodPost, "/relay/rooms/"+url.PathEscape(gA.ID)+"/messages", map[string]any{
+		"msgId": "gm_poison_bad_ct",
+		"epoch": gA.Epoch,
+		"ct":    "!!!not-valid-aead-ciphertext!!!",
+	}, nil); err != nil {
+		t.Fatalf("append corrupt ciphertext record: %v", err)
+	}
+	badJSONCt, err := SealGroupPayload(gA.RoomKeyB64, gA.ID, gA.Epoch, []byte("{not-valid-json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gmA.doHubJSON(ctx, gA.HubURL, http.MethodPost, "/relay/rooms/"+url.PathEscape(gA.ID)+"/messages", map[string]any{
+		"msgId": "gm_poison_bad_json",
+		"epoch": gA.Epoch,
+		"ct":    badJSONCt,
+	}, nil); err != nil {
+		t.Fatalf("append invalid json record: %v", err)
+	}
+	rec6, _, err := gmA.SendHumanMessage(ctx, viewA.ID, "坏包之后的正常消息", nil)
+	if err != nil {
+		t.Fatalf("send msg6: %v", err)
+	}
+
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("SyncAll past poison records failed: %v", err)
+	}
+	if gNow, _ := stB.GetCatGroup(ctx, viewA.ID); gNow.LastSyncedSeq != rec6.Seq {
+		t.Fatalf("LastSyncedSeq did not advance past poison records: got %d, want %d", gNow.LastSyncedSeq, rec6.Seq)
+	}
+	persistedMu.Lock()
+	got6, ok6 := persistedSeqs[rec6.Seq]
+	persistedMu.Unlock()
+	if !ok6 || got6 != "坏包之后的正常消息" {
+		t.Fatalf("expected valid msg6 after poison records to be persisted, got ok=%v (%q)", ok6, got6)
+	}
 }

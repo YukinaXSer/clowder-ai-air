@@ -205,6 +205,7 @@ func (m *Manager) handleFriendRequestCore(ctx context.Context, id *relay.Identit
 	}
 
 	incoming := FriendRequest{
+		ReqID:       strings.TrimSpace(req.ReqID),
 		DeviceID:    opened.FromDeviceID,
 		SignPub:     relay.B64U(opened.FromSignPub),
 		Name:        senderName,
@@ -389,17 +390,22 @@ func (m *Manager) handleFriendRejectCore(id *relay.IdentityKey, fromDeviceID str
 	if err := json.Unmarshal(opened.Plaintext, &payload); err != nil {
 		return nil, errors.New("invalid friend reject payload")
 	}
-	_, _, _ = m.store.removeOutgoingRequest(outReq.DeviceID)
-	m.reconcileRelayDemand()
-	m.reconcileLocalRetryLoop()
-	m.notifyUpdated()
+	_, removed, err := m.store.removeOutgoingRequestIfReqID(outReq.DeviceID, payload.TargetReqID)
+	if err != nil {
+		return nil, err
+	}
+	if removed {
+		m.reconcileRelayDemand()
+		m.reconcileLocalRetryLoop()
+		m.notifyUpdated()
+	}
 
 	if fromMailbox {
 		return nil, nil
 	}
 	ackBytes, err := json.Marshal(friendAcceptAckPayload{
 		ReqID:    payload.ReqID,
-		Accepted: true,
+		Accepted: removed,
 	})
 	if err != nil {
 		return nil, err
@@ -433,16 +439,21 @@ func (m *Manager) handleFriendCancelCore(id *relay.IdentityKey, fromDeviceID str
 	if err := json.Unmarshal(opened.Plaintext, &payload); err != nil {
 		return nil, errors.New("invalid friend cancel payload")
 	}
-	_, _, _ = m.store.removeIncomingRequest(inReq.DeviceID)
-	m.reconcileRelayDemand()
-	m.notifyUpdated()
+	_, removed, err := m.store.removeIncomingRequestIfReqID(inReq.DeviceID, payload.TargetReqID)
+	if err != nil {
+		return nil, err
+	}
+	if removed {
+		m.reconcileRelayDemand()
+		m.notifyUpdated()
+	}
 
 	if fromMailbox {
 		return nil, nil
 	}
 	ackBytes, err := json.Marshal(friendAcceptAckPayload{
 		ReqID:    payload.ReqID,
-		Accepted: true,
+		Accepted: removed,
 	})
 	if err != nil {
 		return nil, err

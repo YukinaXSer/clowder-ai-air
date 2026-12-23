@@ -259,7 +259,7 @@ func (m *Manager) flushOneOutgoingRequest(deviceID string) {
 		RelayURL: req.RelayURL,
 		LANAddrs: req.LANAddrs,
 	}
-	resp, packet, via, latency, activeAddr, err := m.sendFriendRequestPacket(ctx, id, card, peerPubRaw, req.Note)
+	reqID, resp, packet, via, latency, activeAddr, err := m.sendFriendRequestPacket(ctx, id, card, peerPubRaw, req.Note)
 	if err == nil {
 		// Re-check that the user did not cancel while in flight.
 		curReq, stillPending := m.store.getOutgoingRequest(deviceID)
@@ -286,6 +286,7 @@ func (m *Manager) flushOneOutgoingRequest(deviceID string) {
 		if displayName == "" {
 			displayName = FormatFriendID(curReq.DeviceID)
 		}
+		curReq.ReqID = reqID
 		curReq.SignPub = signPub
 		curReq.Name = displayName
 		if dn := sanitizeDisplayLabel(resp.DeviceName, 64); dn != "" {
@@ -319,6 +320,7 @@ func (m *Manager) flushOneOutgoingRequest(deviceID string) {
 			curReq.Name = peerName
 		}
 		if m.enqueueMailboxPacket(ctx, curReq.DeviceID, KindFriendRequest, packet) {
+			curReq.ReqID = reqID
 			curReq.Delivery = RequestDeliveryMailbox
 			if err := m.store.upsertOutgoingRequest(curReq); err == nil {
 				m.reconcileLocalRetryLoop()

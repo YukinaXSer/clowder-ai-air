@@ -265,6 +265,8 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 	return nil
 }
 
+var errMalformedGroupRecord = errors.New("malformed group record")
+
 func (m *GroupManager) syncGroupLocked(ctx context.Context, groupID string) error {
 	if !IsSafeGroupIdentifier(groupID) {
 		return ErrInvalidGroupIdentifier
@@ -291,13 +293,26 @@ func (m *GroupManager) syncGroupLocked(ctx context.Context, groupID string) erro
 		if len(resp.Messages) == 0 {
 			return nil
 		}
+		prevSeq := g.LastSyncedSeq
 		for _, rec := range resp.Messages {
-			_ = m.processIncomingRecord(ctx, g, rec)
-			if rec.Seq > g.LastSyncedSeq {
-				g.LastSyncedSeq = rec.Seq
+			if err := m.processIncomingRecordState(ctx, &g, rec); err != nil {
+				if errors.Is(err, errMalformedGroupRecord) {
+					// Poison/corrupt ciphertext or JSON can never recover on retry:
+					// advance past this single record so subsequent messages are not permanently blocked.
+					if uerr := m.store.UpdateCatGroupSyncSeq(ctx, g.ID, rec.Seq); uerr != nil {
+						return uerr
+					}
+					if rec.Seq > g.LastSyncedSeq {
+						g.LastSyncedSeq = rec.Seq
+					}
+					continue
+				}
+				// Transient local persistence failure: keep LastSyncedSeq before this record
+				// so the next sync replays and persists it without losing messages.
+				return err
 			}
 		}
-		if len(resp.Messages) < syncPageLimit {
+		if len(resp.Messages) < syncPageLimit || g.LastSyncedSeq <= prevSeq {
 			return nil
 		}
 	}
@@ -321,17 +336,21 @@ func (m *GroupManager) reconcileRoster(ctx context.Context, groupID string, memb
 }
 
 func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGroup, rec relay.RoomMessageRecord) error {
+	return m.processIncomingRecordState(ctx, &g, rec)
+}
+
+func (m *GroupManager) processIncomingRecordState(ctx context.Context, g *store.CatGroup, rec relay.RoomMessageRecord) error {
 	plain, err := OpenGroupPayload(g.RoomKeyB64, g.ID, rec.Epoch, rec.Ciphertext)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errMalformedGroupRecord, err)
 	}
 	var wire WireMessage
 	if err := json.Unmarshal(plain, &wire); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errMalformedGroupRecord, err)
 	}
 	// Update sender profile, avatar & exposed cats from every message.
 	if rec.SenderDeviceID != "" && (wire.SenderName != "" || wire.SenderAvatar != "" || len(wire.SenderCats) > 0 || wire.Kind == "profile") {
-		_ = m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
+		if err := m.store.UpsertCatGroupMember(ctx, store.CatGroupMember{
 			GroupID:       g.ID,
 			DeviceID:      rec.SenderDeviceID,
 			DisplayName:   wire.SenderName,
@@ -340,13 +359,17 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 			Cats:          sanitizeGroupCats(wire.SenderCats),
 			ReplaceCats:   wire.Kind == "profile",
 			Online:        true,
-		})
+		}); err != nil {
+			return err
+		}
 	}
 	if wire.Kind == "rename" && strings.TrimSpace(wire.GroupName) != "" {
 		nextName := cleanGroupName(wire.GroupName)
 		if nextName != g.Name {
 			g.Name = nextName
-			_, _ = m.store.UpsertCatGroup(ctx, g)
+			if _, err := m.store.UpsertCatGroup(ctx, *g); err != nil {
+				return err
+			}
 			m.mu.RLock()
 			renameFn := m.renameTopicFn
 			m.mu.RUnlock()
@@ -355,28 +378,27 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 			}
 		}
 	}
-	_ = m.store.UpdateCatGroupSyncSeq(ctx, g.ID, rec.Seq)
 
 	if wire.Kind == "profile" {
+		if err := m.store.UpdateCatGroupSyncSeq(ctx, g.ID, rec.Seq); err != nil {
+			return err
+		}
+		if rec.Seq > g.LastSyncedSeq {
+			g.LastSyncedSeq = rec.Seq
+		}
 		m.notifyUpdated(ctx)
 		return nil
 	}
-	if wire.Kind == "chat" && wire.SenderKind == "cat" && strings.TrimSpace(rec.SenderDeviceID) != "" {
-		isRecent := true
-		if ts := strings.TrimSpace(rec.CreatedAt); ts != "" {
-			if createdAt, perr := time.Parse(time.RFC3339, ts); perr == nil && time.Since(createdAt) > m.workingTTLDuration() {
-				isRecent = false
-			}
-		}
-		if isRecent {
-			m.clearWorkingForCat(g.ID, rec.SenderDeviceID, wire.CatID, wire.CatName)
-		}
-	}
+
 	m.mu.RLock()
 	ensureTopic := m.ensureTopicFn
 	m.mu.RUnlock()
 	if ensureTopic != nil {
-		if tp, terr := ensureTopic(ctx, g.ID, g.Name); terr == nil && tp.ID != "" && tp.ID != g.TopicID {
+		tp, terr := ensureTopic(ctx, g.ID, g.Name)
+		if terr != nil {
+			return terr
+		}
+		if tp.ID != "" && tp.ID != g.TopicID {
 			g.TopicID = tp.ID
 		}
 	}
@@ -388,9 +410,12 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 	onIncoming := m.onIncomingFn
 	m.mu.RUnlock()
 	if onIncoming != nil {
-		members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
-		_ = onIncoming(ctx, IncomingMessageEvent{
-			Group:          g,
+		members, err := m.store.ListCatGroupMembers(ctx, g.ID)
+		if err != nil {
+			return err
+		}
+		if err := onIncoming(ctx, IncomingMessageEvent{
+			Group:          *g,
 			Members:        members,
 			Seq:            rec.Seq,
 			MsgID:          rec.MsgID,
@@ -398,7 +423,28 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 			FromMe:         rec.SenderDeviceID == m.myDeviceID(),
 			Wire:           wire,
 			CreatedAt:      rec.CreatedAt,
-		})
+		}); err != nil {
+			return err
+		}
+	}
+
+	if wire.Kind == "chat" && wire.SenderKind == "cat" && strings.TrimSpace(rec.SenderDeviceID) != "" {
+		isRecent := true
+		if ts := strings.TrimSpace(rec.CreatedAt); ts != "" {
+			if createdAt, perr := time.Parse(time.RFC3339, ts); perr == nil && time.Since(createdAt) > m.workingTTLDuration() {
+				isRecent = false
+			}
+		}
+		if isRecent {
+			m.clearWorkingForCat(g.ID, rec.SenderDeviceID, wire.CatID, wire.CatName)
+		}
+	}
+
+	if err := m.store.UpdateCatGroupSyncSeq(ctx, g.ID, rec.Seq); err != nil {
+		return err
+	}
+	if rec.Seq > g.LastSyncedSeq {
+		g.LastSyncedSeq = rec.Seq
 	}
 	m.notifyUpdated(ctx)
 	return nil
@@ -428,15 +474,20 @@ func (m *GroupManager) handleRelayRoomEvent(op string, payload json.RawMessage) 
 	case "room_msg":
 		var rec relay.RoomMessageRecord
 		if json.Unmarshal(payload, &rec) == nil && IsSafeGroupIdentifier(rec.RoomID) {
+			m.syncMu.Lock()
 			if g, err := m.store.GetCatGroup(ctx, rec.RoomID); err == nil {
-				if rec.Seq > g.LastSyncedSeq+1 {
-					m.syncMu.Lock()
+				switch {
+				case rec.Seq <= g.LastSyncedSeq:
+					// Already synced.
+				case rec.Seq > g.LastSyncedSeq+1:
 					_ = m.syncGroupLocked(ctx, g.ID)
-					m.syncMu.Unlock()
-				} else {
-					_ = m.processIncomingRecord(ctx, g, rec)
+				default:
+					if perr := m.processIncomingRecordState(ctx, &g, rec); errors.Is(perr, errMalformedGroupRecord) {
+						_ = m.store.UpdateCatGroupSyncSeq(ctx, g.ID, rec.Seq)
+					}
 				}
 			}
+			m.syncMu.Unlock()
 		}
 	case "room_member":
 		var ev struct {

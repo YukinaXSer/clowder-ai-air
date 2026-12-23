@@ -275,7 +275,7 @@ func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) 
 	}
 
 	m.relayMgr.SetDemandPeerRelay(true)
-	resp, packet, via, latency, activeAddr, err := m.sendFriendRequestPacket(ctx, id, card, peerPubRaw, cleanNote)
+	reqID, resp, packet, via, latency, activeAddr, err := m.sendFriendRequestPacket(ctx, id, card, peerPubRaw, cleanNote)
 	if err != nil {
 		if errors.Is(err, ErrFriendOffline) {
 			displayName := sanitizeDisplayLabel(card.Name, 48)
@@ -289,6 +289,7 @@ func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) 
 				resultVia = ViaRelay
 			}
 			outReq := FriendRequest{
+				ReqID:       reqID,
 				DeviceID:    card.DeviceID,
 				SignPub:     card.SignPub,
 				Name:        displayName,
@@ -352,6 +353,7 @@ func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) 
 		displayName = FormatFriendID(card.DeviceID)
 	}
 	outReq := FriendRequest{
+		ReqID:       reqID,
 		DeviceID:    card.DeviceID,
 		SignPub:     card.SignPub,
 		Name:        displayName,
@@ -380,10 +382,10 @@ func (m *Manager) sendFriendRequestPacket(
 	card CardPayload,
 	peerPubRaw []byte,
 	note string,
-) (friendRequestRespPayload, []byte, TransportVia, time.Duration, string, error) {
+) (string, friendRequestRespPayload, []byte, TransportVia, time.Duration, string, error) {
 	reqID, err := newReqID("fr_")
 	if err != nil {
-		return friendRequestRespPayload{}, nil, ViaOffline, 0, "", err
+		return "", friendRequestRespPayload{}, nil, ViaOffline, 0, "", err
 	}
 	st := m.store.snapshot()
 	myCats, _ := m.LocalExposedCats(ctx)
@@ -398,11 +400,11 @@ func (m *Manager) sendFriendRequestPacket(
 		Cats:       myCats,
 	})
 	if err != nil {
-		return friendRequestRespPayload{}, nil, ViaOffline, 0, "", err
+		return "", friendRequestRespPayload{}, nil, ViaOffline, 0, "", err
 	}
 	packet, err := SealPacket(id, card.DeviceID, peerPubRaw, KindFriendRequest, reqBody)
 	if err != nil {
-		return friendRequestRespPayload{}, nil, ViaOffline, 0, "", err
+		return "", friendRequestRespPayload{}, nil, ViaOffline, 0, "", err
 	}
 
 	var verifiedResp friendRequestRespPayload
@@ -423,7 +425,7 @@ func (m *Manager) sendFriendRequestPacket(
 	}
 
 	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, card.DeviceID, card.LANAddrs, packet, true, verifyResp)
-	return verifiedResp, packet, via, latency, activeAddr, err
+	return reqID, verifiedResp, packet, via, latency, activeAddr, err
 }
 
 func buildFriendFromCardResp(card CardPayload, resp friendRequestRespPayload, alias, fallbackRelayURL string) Friend {
@@ -606,7 +608,10 @@ func (m *Manager) RejectRequest(ctx context.Context, query string) (SnapshotView
 	if id, err := m.identity(); err == nil {
 		if peerPubRaw, perr := relay.DecodeB64U(req.SignPub); perr == nil {
 			if reqID, rerr := newReqID("fj_"); rerr == nil {
-				if body, merr := json.Marshal(friendRejectPayload{ReqID: reqID}); merr == nil {
+				if body, merr := json.Marshal(friendRejectPayload{
+					ReqID:       reqID,
+					TargetReqID: strings.TrimSpace(req.ReqID),
+				}); merr == nil {
 					if packet, serr := SealPacket(id, req.DeviceID, peerPubRaw, KindFriendReject, body); serr == nil {
 						go func(targetID string, pkt []byte, lanAddrs []string) {
 							nctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -641,7 +646,10 @@ func (m *Manager) CancelRequest(ctx context.Context, query string) (SnapshotView
 			if id, err := m.identity(); err == nil {
 				if peerPubRaw, perr := relay.DecodeB64U(req.SignPub); perr == nil {
 					if reqID, rerr := newReqID("fc_"); rerr == nil {
-						if body, merr := json.Marshal(friendCancelPayload{ReqID: reqID}); merr == nil {
+						if body, merr := json.Marshal(friendCancelPayload{
+							ReqID:       reqID,
+							TargetReqID: strings.TrimSpace(req.ReqID),
+						}); merr == nil {
 							if packet, serr := SealPacket(id, req.DeviceID, peerPubRaw, KindFriendCancel, body); serr == nil {
 								dispatched = true
 								go func(targetID string, pkt []byte, lanAddrs []string) {

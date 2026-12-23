@@ -219,11 +219,13 @@ type friendAcceptAckPayload struct {
 }
 
 type friendRejectPayload struct {
-	ReqID string `json:"reqId"`
+	ReqID       string `json:"reqId"`
+	TargetReqID string `json:"targetReqId,omitempty"`
 }
 
 type friendCancelPayload struct {
-	ReqID string `json:"reqId"`
+	ReqID       string `json:"reqId"`
+	TargetReqID string `json:"targetReqId,omitempty"`
 }
 
 type pingPayload struct {

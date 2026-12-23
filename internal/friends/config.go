@@ -128,6 +128,7 @@ type Friend struct {
 
 // FriendRequest represents a pending incoming or outgoing friend request persisted in friends.json.
 type FriendRequest struct {
+	ReqID       string      `json:"reqId,omitempty"`
 	DeviceID    string      `json:"deviceId"`
 	SignPub     string      `json:"signPub"`
 	Name        string      `json:"name"`
@@ -668,17 +669,34 @@ func (fs *fileStore) findIncomingRequest(query string) (FriendRequest, error) {
 	return cloneFriendRequest(fs.state.IncomingRequests[idx]), nil
 }
 
-func (fs *fileStore) removeIncomingRequest(deviceID string) (FriendRequest, bool, error) {
+func requestIDMatchesForRemoval(storedReqID, targetReqID string) bool {
+	target, stored := strings.TrimSpace(targetReqID), strings.TrimSpace(storedReqID)
+	return target == "" || stored == "" || stored == target
+}
+
+func (fs *fileStore) removeRequest(list *[]FriendRequest, deviceID, targetReqID string) (FriendRequest, bool, error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	for i, r := range fs.state.IncomingRequests {
+	items := *list
+	for i, r := range items {
 		if r.DeviceID == deviceID {
+			if !requestIDMatchesForRemoval(r.ReqID, targetReqID) {
+				return FriendRequest{}, false, nil
+			}
 			removed := cloneFriendRequest(r)
-			fs.state.IncomingRequests = append(fs.state.IncomingRequests[:i], fs.state.IncomingRequests[i+1:]...)
+			*list = append(items[:i], items[i+1:]...)
 			return removed, true, fs.saveLocked()
 		}
 	}
 	return FriendRequest{}, false, nil
+}
+
+func (fs *fileStore) removeIncomingRequest(deviceID string) (FriendRequest, bool, error) {
+	return fs.removeRequest(&fs.state.IncomingRequests, deviceID, "")
+}
+
+func (fs *fileStore) removeIncomingRequestIfReqID(deviceID, targetReqID string) (FriendRequest, bool, error) {
+	return fs.removeRequest(&fs.state.IncomingRequests, deviceID, targetReqID)
 }
 
 func (fs *fileStore) upsertOutgoingRequest(req FriendRequest) error {
@@ -727,16 +745,11 @@ func (fs *fileStore) findOutgoingRequest(query string) (FriendRequest, error) {
 }
 
 func (fs *fileStore) removeOutgoingRequest(deviceID string) (FriendRequest, bool, error) {
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	for i, r := range fs.state.OutgoingRequests {
-		if r.DeviceID == deviceID {
-			removed := cloneFriendRequest(r)
-			fs.state.OutgoingRequests = append(fs.state.OutgoingRequests[:i], fs.state.OutgoingRequests[i+1:]...)
-			return removed, true, fs.saveLocked()
-		}
-	}
-	return FriendRequest{}, false, nil
+	return fs.removeRequest(&fs.state.OutgoingRequests, deviceID, "")
+}
+
+func (fs *fileStore) removeOutgoingRequestIfReqID(deviceID, targetReqID string) (FriendRequest, bool, error) {
+	return fs.removeRequest(&fs.state.OutgoingRequests, deviceID, targetReqID)
 }
 
 func (fs *fileStore) saveThread(tr ThreadRoute) error {
