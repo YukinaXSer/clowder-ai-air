@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type TopicFilePreview } from "../../lib/api";
+import { api, type Topic, type TopicFilePreview } from "../../lib/api";
+import { openFriendTopicIfHostActive } from "../../lib/friendPrivacy";
 import { I18nContext } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import { groupTimelineItems } from "../../lib/messagePresentation";
@@ -114,6 +115,7 @@ interface MobileRelayOverlaysProps {
   handleOpenFilePreview: (ref: string) => void;
   showToast: (msg: string) => void;
   onSelectInboxTopic: (tid: string, hostId?: string, focusMessageId?: string) => void;
+  onOpenFriendTopic: (topic: Topic) => void;
 }
 
 function MobileRelayTopicSheets({
@@ -125,19 +127,17 @@ function MobileRelayTopicSheets({
   closeSheet,
   setSheet,
   showToast,
+  onOpenFriendTopic,
 }: Pick<
   MobileRelayOverlaysProps,
-  "sheet" | "host" | "session" | "leadAgent" | "L" | "closeSheet" | "setSheet" | "showToast"
+  "sheet" | "host" | "session" | "leadAgent" | "L" | "closeSheet" | "setSheet" | "showToast" | "onOpenFriendTopic"
 >) {
   return (
     <>
       {sheet === "friends" && (
         <Suspense fallback={null}>
           <MobileFriendsSheet key={host.activeHostId} agents={host.agents} onClose={closeSheet}
-            onOpenTopic={(topic) => {
-              host.setTopics(prev => [topic, ...prev.filter(t => t.id !== topic.id)]);
-              session.selectTopic(topic.id);
-            }} />
+            onOpenTopic={onOpenFriendTopic} />
         </Suspense>
       )}
       <MobileTopicsSheet
@@ -175,13 +175,14 @@ function MobileRelayOverlays(props: MobileRelayOverlaysProps) {
   const {
     sheet, initialPairError, host, session, leadAgent, filePreview, lightboxImg,
     resolvedLightbox, L, closeSheet, setSheet, setLightboxImg,
-    handleOpenFilePreview, showToast, onSelectInboxTopic,
+    handleOpenFilePreview, showToast, onSelectInboxTopic, onOpenFriendTopic,
   } = props;
   return (
     <>
       <MobileRelayTopicSheets
         sheet={sheet} host={host} session={session} leadAgent={leadAgent}
         L={L} closeSheet={closeSheet} setSheet={setSheet} showToast={showToast}
+        onOpenFriendTopic={onOpenFriendTopic}
       />
       <MobileFilePreviewSheet
         open={sheet === "filePreview"} filePreviewRef={filePreview.ref}
@@ -397,12 +398,27 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   }, [session.activeTopic?.id, attentionTargets, requestFocusMessage]);
 
   const selectMobileTopic = session.selectTopic;
+  const setHostTopics = host.setTopics;
+  const activeHostId = host.activeHostId;
   const handleSelectInboxTopic = useCallback(
     (tid: string, hostId?: string, focusMessageId?: string) => {
       selectMobileTopic(tid, hostId);
       requestFocusMessage(tid, focusMessageId);
     },
     [selectMobileTopic, requestFocusMessage],
+  );
+  // Capture request host id in this callback closure so late responses after a host switch are dropped.
+  const handleOpenFriendTopic = useCallback(
+    (topic: Topic) => {
+      openFriendTopicIfHostActive({
+        requestHostId: activeHostId,
+        activeHostId: relayClient.getActiveHostId(),
+        topic,
+        setTopics: setHostTopics,
+        selectTopic: selectMobileTopic,
+      });
+    },
+    [activeHostId, setHostTopics, selectMobileTopic],
   );
 
   useEffect(() => {
@@ -464,6 +480,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
               }
               session.selectTopic(tid);
             }}
+            onSelectFriendTopic={handleOpenFriendTopic}
             onResolveApproval={session.handleResolveApproval}
             onOpenFile={handleOpenFilePreview} onFillComposer={handleFillComposer}
             onOpenLightbox={setLightboxImg} onToast={showToast}
@@ -479,6 +496,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             setSheet={setSheet} setLightboxImg={setLightboxImg}
             handleOpenFilePreview={handleOpenFilePreview} showToast={showToast}
             onSelectInboxTopic={handleSelectInboxTopic}
+            onOpenFriendTopic={handleOpenFriendTopic}
           />
         </div>
       </UIStyleContext.Provider>
