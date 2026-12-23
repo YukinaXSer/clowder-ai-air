@@ -28,6 +28,7 @@ type worktreeAgentView struct {
 }
 
 type worktreeEntryView struct {
+	keepBranch     bool
 	mergeOID       string
 	status         *storage.WorktreeStatus
 	Detached       bool                `json:"-"`
@@ -419,9 +420,11 @@ func classifyWorktreeLifecycle(
 	if hasWorking {
 		return "working", false
 	}
-	args := []string{"--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=normal"}
+	args := []string{"--no-optional-locks", "status", "--porcelain=v2", "-z"}
 	if status != nil {
-		args = append(args, "--ignored=matching")
+		args = append(args, "--untracked-files=all", "--ignored=matching")
+	} else {
+		args = append(args, "--untracked-files=normal")
 	}
 	raw, err := runGit(ctx, w.Path, args...)
 	if err != nil {
