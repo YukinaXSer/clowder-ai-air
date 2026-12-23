@@ -83,43 +83,35 @@
 }
 
 .msg-user-ear {
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 6px;
   padding-bottom: 4px;
   flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.msg-user-row:hover .msg-user-ear,
+.msg-user-row:focus-within .msg-user-ear,
+.msg-user-ear.is-copied {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .msg-user-time {
   display: inline-flex;
   align-items: center;
   height: 24px;
-  padding-right: 2px;
-  font-size: 0.85714rem;
+  font-size: 0.82143rem;
   line-height: 1;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
-  transition: opacity 0.12s ease;
-}
-
-/* When left-ear actions coexist, anchor the resting timestamp right beside the bubble
-   so switching between timestamp and actions causes zero bubble shift. */
-.msg-user-ear.has-actions > .msg-user-time {
-  position: absolute;
-  right: 2px;
-  bottom: 4px;
-  padding-right: 0;
-}
-
-.msg-user-row:hover .msg-user-ear.has-actions > .msg-user-time,
-.msg-user-row:focus-within .msg-user-ear.has-actions > .msg-user-time,
-.msg-user-row:has(.msg-user-actions.is-copied) .msg-user-ear.has-actions > .msg-user-time {
-  opacity: 0;
-  pointer-events: none;
 }
 
 .msg-user-actions {
@@ -127,16 +119,6 @@
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease;
-}
-
-.msg-user-row:hover .msg-user-actions,
-.msg-user-row:focus-within .msg-user-actions,
-.msg-user-actions.is-copied {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .msg-att-img-wrap {
@@ -216,27 +198,6 @@
   .msg-user-ear {
     padding-bottom: 0;
     padding-right: 44px;
-    gap: 6px;
-  }
-
-  .msg-user-ear > .msg-user-time,
-  .msg-user-ear.has-actions > .msg-user-time {
-    position: static;
-    order: 2;
-    padding-right: 0;
-    font-size: 0.82143rem;
-  }
-
-  .msg-user-row:hover .msg-user-ear.has-actions > .msg-user-time,
-  .msg-user-row:focus-within .msg-user-ear.has-actions > .msg-user-time,
-  .msg-user-row:has(.msg-user-actions.is-copied) .msg-user-ear.has-actions > .msg-user-time {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .msg-user-actions {
-    order: 1;
-    padding-bottom: 0;
   }
 
   .msg-block > .msg-user-note,

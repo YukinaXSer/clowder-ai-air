@@ -499,7 +499,7 @@ function UserMessageEar({
   if (!timeText && !hasActions) return null;
 
   return (
-    <div className={`msg-user-ear${hasActions ? " has-actions" : ""}`}>
+    <div className={`msg-user-ear${isCopied ? " is-copied" : ""}`}>
       {timeText && (
         <time
           className="msg-user-time"
@@ -510,7 +510,7 @@ function UserMessageEar({
         </time>
       )}
       {hasActions && (
-        <div className={`msg-user-actions${isCopied ? " is-copied" : ""}`}>
+        <div className="msg-user-actions">
           {onContinueDirect && (
             <button
               type="button"

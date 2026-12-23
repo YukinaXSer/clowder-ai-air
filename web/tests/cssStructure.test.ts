@@ -1106,7 +1106,7 @@ test("user message bubble caps width on .msg-user-main rather than using percent
   }
 });
 
-test("user bubble left-ear timestamp rests beside the bubble, yields to actions on desktop hover, and stays right-aligned on narrow viewports", () => {
+test("user bubble left-ear timestamp stays hidden at rest and reveals alongside actions on hover/focus", () => {
   const rowCss = stripCssComments(
     fs.readFileSync(path.join(SRC_DIR, "components/ChatTimelineRow.css"), "utf8"),
   );
@@ -1117,8 +1117,8 @@ test("user bubble left-ear timestamp rests beside the bubble, yields to actions 
 
   assert.match(
     rowPartsTsx,
-    /className=\{`msg-user-ear\$\{hasActions \? " has-actions" : ""\}`\}/,
-    "UserMessageEar must tag .has-actions so timestamps without actions remain in flow and never fade on hover",
+    /className=\{`msg-user-ear\$\{isCopied \? " is-copied" : ""\}`\}/,
+    "UserMessageEar must render a unified .msg-user-ear wrapper for timestamp and actions",
   );
   assert.match(
     rowPartsTsx,
@@ -1128,40 +1128,28 @@ test("user bubble left-ear timestamp rests beside the bubble, yields to actions 
   assert.doesNotMatch(
     rowPartsTsx,
     /msg-direct-time/,
-    "HumanDirectOutboundNote must not duplicate the timestamp already shown in the unified left-ear slot",
+    "HumanDirectOutboundNote must not duplicate the timestamp in the note rail",
   );
 
-  const timeBaseRule = rowCss.match(/(?:^|\n)\.msg-user-time\s*\{([\s\S]*?)\}/);
-  assert.ok(timeBaseRule, "ChatTimelineRow.css must define .msg-user-time");
-  assert.doesNotMatch(
-    timeBaseRule[1],
-    /\bposition\s*:\s*absolute\b/,
-    ".msg-user-time must stay in normal flow when no actions are present",
-  );
+  const earRule = rowCss.match(/(?:^|\n)\.msg-user-ear\s*\{([\s\S]*?)\}/);
+  assert.ok(earRule, "ChatTimelineRow.css must define .msg-user-ear");
   assert.match(
-    timeBaseRule[1],
+    earRule[1],
+    /\bopacity\s*:\s*0\b/,
+    ".msg-user-ear must stay hidden at rest to avoid duplicating same-minute agent reply timestamps",
+  );
+
+  assert.match(
+    rowCss,
+    /\.msg-user-row:hover\s+\.msg-user-ear[\s\S]*?\.msg-user-row:focus-within\s+\.msg-user-ear[\s\S]*?opacity\s*:\s*1\b/,
+    ".msg-user-ear must reveal timestamp and actions together on hover and focus-within",
+  );
+
+  const timeRule = rowCss.match(/(?:^|\n)\.msg-user-time\s*\{([\s\S]*?)\}/);
+  assert.ok(timeRule, "ChatTimelineRow.css must define .msg-user-time");
+  assert.match(
+    timeRule[1],
     /\bfont-variant-numeric\s*:\s*tabular-nums\b/,
     ".msg-user-time must use tabular-nums for steady alignment",
-  );
-
-  const absTimeRule = rowCss.match(/\.msg-user-ear\.has-actions\s*>\s*\.msg-user-time\s*\{([\s\S]*?)\}/);
-  assert.ok(absTimeRule, "ChatTimelineRow.css must anchor .msg-user-ear.has-actions > .msg-user-time");
-  assert.match(
-    absTimeRule[1],
-    /\bposition\s*:\s*absolute\b/,
-    "Desktop timestamp coexisting with actions must anchor absolutely so hover swap causes 0px bubble shift",
-  );
-
-  const narrowBlock = rowCss.match(/@media\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/);
-  assert.ok(narrowBlock, "ChatTimelineRow.css must define @media (max-width: 560px) narrow fallback");
-  assert.match(
-    narrowBlock[1],
-    /\.msg-user-ear\.has-actions\s*>\s*\.msg-user-time\s*\{[^}]*\bposition\s*:\s*static\b[^}]*\border\s*:\s*2\b/s,
-    "Narrow fallback must restore static flow and order: 2 so the timestamp stays flush right beside the bubble edge",
-  );
-  assert.match(
-    narrowBlock[1],
-    /\.msg-user-actions\s*\{[^}]*\border\s*:\s*1\b/s,
-    "Narrow fallback must place .msg-user-actions to the left of the timestamp (order: 1)",
   );
 });
