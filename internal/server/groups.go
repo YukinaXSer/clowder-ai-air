@@ -584,10 +584,31 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 			writeErr(w, http.StatusBadRequest, aerr)
 			return
 		}
-		rec, _, err := s.remoteState.groups.SendCatMessage(r.Context(), g.ID, ag.ID, ag.Name, ag.Color, ag.Adapter, "", body.Text, refs)
+		catName := strings.TrimSpace(ag.DisplayName)
+		if catName == "" {
+			catName = strings.TrimSpace(ag.Name)
+		}
+		rec, wire, err := s.remoteState.groups.SendCatMessage(r.Context(), g.ID, ag.ID, catName, ag.Color, ag.Adapter, "", body.Text, refs)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
+		}
+		if rec.Seq > 0 && s.engine != nil {
+			_, _ = s.engine.DeliverGroupIncoming(r.Context(), engine.GroupIncomingDelivery{
+				GroupID:        g.ID,
+				GroupName:      g.Name,
+				Seq:            rec.Seq,
+				SenderDeviceID: s.groupMyDeviceID(),
+				SenderName:     wire.SenderName,
+				SenderKind:     "cat",
+				CatName:        wire.CatName,
+				CatColor:       wire.CatColor,
+				CatAdapter:     wire.CatAdapter,
+				ReplyTo:        wire.ReplyTo,
+				Text:           wire.Text,
+				Attachments:    localAtts,
+				FromMe:         true,
+			})
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "seq": rec.Seq, "groupId": g.ID, "files": len(refs)})
 		return

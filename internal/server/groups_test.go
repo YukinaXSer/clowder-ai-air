@@ -646,3 +646,137 @@ func TestPatchGroupEmptyMyCatIDsClearsPeerCatsOverHTTP(t *testing.T) {
 		t.Fatalf("expected A in B's member list, got %+v", snapB.Groups[0].Members)
 	}
 }
+
+func TestSendGroupMessageCLIAgentBranchMirrorsToLocalTopicWithAttachment(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	ctx := context.Background()
+
+	// 1. A creates group and invites B.
+	recCreate := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recCreate, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"CLI猫发消息测试群","myCatIds":["banban"]}`)))
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(recCreate.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if err := gmA.InviteMember(ctx, created.ID, friends.InviteTarget{
+		DeviceID:    rmB.Identity().DeviceID(),
+		SignPub:     relay.B64U(rmB.Identity().PublicBytes()),
+		DisplayName: "老王",
+		Cats:        []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. A sends a CLI cat message (agentId branch) with an attachment and a self-mention.
+	tmpFile := filepath.Join(t.TempDir(), "report.md")
+	wantBytes := []byte("# report\ncat cli mirror ok\n")
+	if err := os.WriteFile(tmpFile, wantBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msgText := "cat-cli-message @斑斑·丰"
+	sendBody, _ := json.Marshal(map[string]any{
+		"text":      msgText,
+		"agentId":   "banban",
+		"filePaths": []string{tmpFile},
+	})
+	recSend := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recSend, httptest.NewRequest(http.MethodPost, "/api/v1/groups/"+created.ID+"/messages", bytes.NewReader(sendBody)))
+	if recSend.Code != http.StatusCreated {
+		t.Fatalf("send CLI cat msg status=%d body=%s", recSend.Code, recSend.Body.String())
+	}
+	var sendRes struct {
+		OK    bool  `json:"ok"`
+		Seq   int64 `json:"seq"`
+		Files int   `json:"files"`
+	}
+	if err := json.NewDecoder(recSend.Body).Decode(&sendRes); err != nil {
+		t.Fatal(err)
+	}
+	if !sendRes.OK || sendRes.Seq <= 0 || sendRes.Files != 1 {
+		t.Fatalf("unexpected CLI cat send response: %+v", sendRes)
+	}
+
+	// 3. A's local group topic immediately mirrors the cat message and its viewable attachment.
+	msgsA, err := stA.ListMessages(ctx, created.TopicID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mirrored *store.Message
+	for i := range msgsA {
+		if msgsA[i].Content == msgText {
+			mirrored = &msgsA[i]
+			break
+		}
+	}
+	if mirrored == nil {
+		t.Fatalf("expected CLI cat message mirrored in A local topic, msgs=%+v", msgsA)
+	}
+	if mirrored.EventMeta == nil || !strings.Contains(mirrored.EventMeta.Title, "kind=cat|") || !strings.Contains(mirrored.EventMeta.Title, "cat=斑斑·丰|") {
+		t.Fatalf("unexpected EventMeta on mirrored CLI cat message: %+v", mirrored.EventMeta)
+	}
+	if len(mirrored.Attachments) != 1 || mirrored.Attachments[0].URL == "" {
+		t.Fatalf("expected 1 viewable attachment on mirrored CLI cat message, got %+v", mirrored.Attachments)
+	}
+
+	// Attachment is downloadable on A.
+	recFileA := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recFileA, httptest.NewRequest(http.MethodGet, mirrored.Attachments[0].URL, nil))
+	if recFileA.Code != http.StatusOK || !bytes.Equal(recFileA.Body.Bytes(), wantBytes) {
+		t.Fatalf("GET attachment on A status=%d got=%q want=%q", recFileA.Code, recFileA.Body.String(), string(wantBytes))
+	}
+
+	// 4. Re-syncing A and giving time for any stray hook must not duplicate the message or trigger a loop.
+	if err := gmA.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	msgsAAfter, err := stA.ListMessages(ctx, created.TopicID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgsAAfter) != len(msgsA) {
+		t.Fatalf("expected no duplicate or loop messages on A after sync, before=%d after=%d msgs=%+v", len(msgsA), len(msgsAAfter), msgsAAfter)
+	}
+
+	// 5. B syncs and sees exactly one copy of the cat message (no duplicate relay upload) and can download the file.
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapB := gmB.Snapshot(ctx)
+	msgsB, err := stB.ListMessages(ctx, snapB.Groups[0].TopicID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catMsgCountB := 0
+	var fileURLB string
+	for _, m := range msgsB {
+		if m.Content == msgText {
+			catMsgCountB++
+			if len(m.Attachments) == 1 {
+				fileURLB = m.Attachments[0].URL
+			}
+		}
+	}
+	if catMsgCountB != 1 || fileURLB == "" {
+		t.Fatalf("expected exactly 1 cat CLI message with attachment on B, count=%d fileURL=%q msgs=%+v", catMsgCountB, fileURLB, msgsB)
+	}
+	recFileB := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recFileB, httptest.NewRequest(http.MethodGet, fileURLB, nil))
+	if recFileB.Code != http.StatusOK || !bytes.Equal(recFileB.Body.Bytes(), wantBytes) {
+		t.Fatalf("GET attachment on B status=%d got=%q want=%q", recFileB.Code, recFileB.Body.String(), string(wantBytes))
+	}
+}
