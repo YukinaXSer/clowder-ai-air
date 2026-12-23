@@ -60,14 +60,14 @@ func TestClaudeRunHandleReplayAccountingCrossPlatform(t *testing.T) {
 	// Replaying steer-1 alone still leaves steer-2 pending -> stdin must stay open.
 	h.markUserReplay("clowder-steer-1")
 	h.finishResult(false)
-	if h.closed {
+	if h.closed.Load() {
 		t.Fatalf("expected stdin still open while steer-2 is pending")
 	}
 
 	// Replaying steer-2 drains pendingSteers -> finishResult closes stdin cleanly.
 	h.markUserReplay("clowder-steer-2")
 	h.finishResult(false)
-	if !h.closed {
+	if !h.closed.Load() {
 		t.Fatalf("expected stdin closed once all steers replayed")
 	}
 	if err := h.Steer(context.Background(), "late"); err != ErrSteerClosed {
