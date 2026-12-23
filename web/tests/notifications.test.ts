@@ -144,6 +144,17 @@ test("detectTopicAlert: error & auth expiry transitions", () => {
   assert.ok(authAlert);
   assert.equal(authAlert.kind, "error");
   assert.equal(authAlert.title, "需要重新登录 · 核心接口重构");
+
+  // NODE_TLS_REJECT_UNAUTHORIZED / oauth EOF / EPIPE must NOT trigger sign-in required prefix.
+  const tlsNoiseErr = makeTopic({
+    status: "error",
+    statusNote:
+      "Worker 执行出错（上游临时波动）：Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' ... error: EPIPE: broken pipe",
+  });
+  const tlsNoiseAlert = detectTopicAlert(working, tlsNoiseErr);
+  assert.ok(tlsNoiseAlert);
+  assert.equal(tlsNoiseAlert.kind, "error");
+  assert.equal(tlsNoiseAlert.title, "出错了 · 核心接口重构");
 });
 
 test("detectTopicAlert: background round completion respects manual stop, pause, and archive", () => {

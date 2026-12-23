@@ -9,6 +9,7 @@ import {
   type WorkCardRef,
 } from "../lib/api";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
+import { isAuthErrorText } from "../lib/authError";
 import { useI18n } from "../lib/i18n";
 import { isSettled } from "../lib/messageFold";
 import {
@@ -56,20 +57,6 @@ import { WaitingDots } from "../ui/WorkingIndicator";
 
 export { TimelineDmGroupRow } from "./ChatTimelineDmGroup";
 export type { TimelineItem };
-
-function isAuthErrorText(text: string): boolean {
-  const lower = text.toLowerCase();
-  return (
-    text.includes("登录或鉴权失效") ||
-    lower.includes("not signed in") ||
-    lower.includes("not logged in") ||
-    lower.includes("not authenticated") ||
-    lower.includes("authentication required") ||
-    lower.includes("authentication failed") ||
-    lower.includes("auth token is invalid") ||
-    lower.includes("unauthorized")
-  );
-}
 
 function MessageInfo({ className, children }: { className: string; children: React.ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
