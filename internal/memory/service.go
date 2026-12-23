@@ -32,6 +32,7 @@ func withTickInterval(d time.Duration) Option { return func(s *Service) { s.tick
 type Service struct {
 	*Store
 	mu             sync.Mutex
+	dreamMu        sync.Mutex // Only one manual or idle batch may review the same memories at a time.
 	openErr        error
 	closed         bool
 	closeErr       error
@@ -180,6 +181,9 @@ func (s *Service) dreamScope(ctx context.Context, cfg Config, comp Completer, sc
 	edits := consolidate(items, hints)
 	var run DreamRunView
 	err = s.write(ctx, func(tx *sql.Tx) error {
+		if err := checkDreamSnapshot(ctx, tx, edits); err != nil {
+			return err
+		}
 		run, err = s.dreamTx(ctx, tx, scope, owner, reason, edits)
 		return err
 	})
@@ -220,6 +224,10 @@ func (s *Service) Dream(ctx context.Context) ([]DreamRunView, error) {
 	if cfg.AgentID == "" {
 		return nil, ErrAgentRequired
 	}
+	if !s.dreamMu.TryLock() {
+		return nil, classifyDreamError(ctx, ctx, ErrDreamBusy)
+	}
+	defer s.dreamMu.Unlock()
 	dreamCtx, cancel := withBudget(ctx, timeout)
 	defer cancel()
 	groups, err := s.scopeGroups(dreamCtx)

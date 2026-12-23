@@ -30,6 +30,8 @@ var (
 	ErrAgentRequired   = errors.New("memory agent not selected")
 	ErrContextRequired = errors.New("missing memory scope context")
 	ErrDreamTimeout    = errors.New("memory consolidation timed out")
+	ErrDreamBusy       = errors.New("memory consolidation already in progress")
+	ErrDreamConflict   = errors.New("memory changed during consolidation")
 )
 
 // ContextError describes missing scope context (such as agent or bound project)

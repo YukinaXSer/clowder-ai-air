@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -57,6 +58,37 @@ func dreamSummary(edits []dreamChange) string {
 	}
 	return strings.Join(parts, " · ")
 }
+
+// The model runs outside the transaction. Check both sides of all proposed
+// pairs before applying any edits so a stale scope cannot partially commit.
+func checkDreamSnapshot(ctx context.Context, tx *sql.Tx, edits []dreamChange) error {
+	if len(edits) == 0 {
+		return nil
+	}
+	versions := make(map[string]int64, len(edits))
+	for _, edit := range edits {
+		versions[edit.Before.ID] = edit.Before.Version
+		if edit.Related != nil {
+			versions[edit.Related.ID] = edit.Related.Version
+		}
+	}
+	expected, err := json.Marshal(versions)
+	if err != nil {
+		return err
+	}
+	var matched int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM json_each(?) AS expected
+		JOIN memories AS m ON m.id = expected.key AND m.version = CAST(expected.value AS INTEGER)
+		WHERE m.archived = ''`, string(expected)).Scan(&matched)
+	if err != nil {
+		return err
+	}
+	if matched != len(versions) {
+		return ErrDreamConflict
+	}
+	return nil
+}
+
 func (s *Store) dreamTx(ctx context.Context, tx *sql.Tx, scope, owner, reason string, edits []dreamChange) (DreamRunView, error) {
 	applied := make([]dreamChange, 0, len(edits))
 	archivedIDs := make(map[string]bool, len(edits))

@@ -660,6 +660,21 @@ func TestMemoryContextErrorsAndCrossProjectSecurity(t *testing.T) {
 	memTestMust(t, rec.Code == 200, "REST agent save: %d %s", rec.Code, rec.Body.String())
 }
 
+func TestMemoryDreamConflictCodesDoNotExposeWrappedDetails(t *testing.T) {
+	for code, cause := range map[string]error{
+		"memory_dream_busy":     memory.ErrDreamBusy,
+		"memory_dream_conflict": memory.ErrDreamConflict,
+	} {
+		rec := httptest.NewRecorder()
+		writeMemoryError(rec, t.Context(), errors.Join(cause, errors.New("private memory content")))
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 409 ||
+			len(body) != 2 || body["code"] != code || body["error"] != cause.Error() {
+			t.Errorf("%s: status %d, body %s", code, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 	root, ctx := t.TempDir(), context.Background()
 	st, err := store.Open(filepath.Join(root, "clowder.db"))
@@ -820,9 +835,11 @@ func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 		"short caller deadline: %d %s", rec.Code, rec.Body.String())
 	memTestMust(t, elapsed < 220*time.Millisecond, "short caller deadline took too long: %v", elapsed)
 
-	// 4) Explicit caller cancel returns 499 request_canceled (not 504, not 500).
+	// 4) A second request conflicts without disturbing the first caller's cancellation.
+	runnerStarted := make(chan struct{}, 1)
 	runnerCanceled := make(chan struct{}, 1)
 	mock.Handler = func(runCtx context.Context, _ runtime.RunRequest, _ func(runtime.Event)) {
+		runnerStarted <- struct{}{}
 		<-runCtx.Done()
 		select {
 		case runnerCanceled <- struct{}{}:
@@ -830,11 +847,19 @@ func TestMemoryDreamHTTPBudgetTimeoutCancelAndNoReplay(t *testing.T) {
 		}
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
-	go func() {
-		time.Sleep(40 * time.Millisecond)
-		cancel()
-	}()
-	rec = postDream(cancelCtx)
+	defer cancel()
+	pending := make(chan *httptest.ResponseRecorder, 1)
+	go func() { pending <- postDream(cancelCtx) }()
+	select {
+	case <-runnerStarted:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not start")
+	}
+	busy := postDream(ctx)
+	cancel()
+	rec = <-pending
+	memTestMust(t, busy.Code == 409 && strings.Contains(busy.Body.String(), `"memory_dream_busy"`) && !strings.Contains(busy.Body.String(), secretMemB),
+		"concurrent dream: %d %s", busy.Code, busy.Body.String())
 	memTestMust(t, rec.Code == 499 && strings.Contains(rec.Body.String(), `"request_canceled"`) && !strings.Contains(rec.Body.String(), secretMemB),
 		"caller cancel: %d %s", rec.Code, rec.Body.String())
 	select {

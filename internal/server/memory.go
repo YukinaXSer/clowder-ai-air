@@ -375,6 +375,12 @@ func writeMemoryError(w http.ResponseWriter, reqCtx context.Context, err error) 
 		status, msg = http.StatusForbidden, "access denied"
 	case errors.Is(err, memory.ErrDreamTimeout):
 		status, msg, code = http.StatusGatewayTimeout, "memory consolidation timed out", "memory_dream_timeout"
+	case errors.Is(err, memory.ErrDreamBusy):
+		writeErrWithFields(w, http.StatusConflict, memory.ErrDreamBusy, map[string]any{"code": "memory_dream_busy"})
+		return
+	case errors.Is(err, memory.ErrDreamConflict):
+		writeErrWithFields(w, http.StatusConflict, memory.ErrDreamConflict, map[string]any{"code": "memory_dream_conflict"})
+		return
 	case errors.Is(err, context.DeadlineExceeded):
 		status, msg, code = http.StatusGatewayTimeout, "memory operation timed out", "memory_timeout"
 	case errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled)):
