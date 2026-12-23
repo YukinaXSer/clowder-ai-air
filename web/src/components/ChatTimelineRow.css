@@ -50,6 +50,30 @@
   margin-top: 1px;
 }
 
+.msg-peer-avatar {
+  margin-top: 1px;
+}
+
+.msg-peer-bubble {
+  --reply-fold-bg: var(--subtle);
+  align-self: flex-start;
+  max-width: min(84%, 680px);
+  background: var(--subtle);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: var(--font-size-content);
+  line-height: 1.62;
+  color: var(--ink);
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
+
+.msg-peer-atts {
+  margin-top: 4px;
+}
+
 .msg-block > .msg-user-note,
 .msg-block > .msg-spawned-links.is-user {
   padding-right: 47px;

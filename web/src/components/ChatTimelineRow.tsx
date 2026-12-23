@@ -11,11 +11,16 @@ import {
   type Work,
   type WorkCardRef,
 } from "../lib/api";
-import { isFlatFriendTopicMessage } from "../lib/friendPrivacy";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
 import type { FriendDirectTarget } from "../lib/friendDirect";
 import { useI18n } from "../lib/i18n";
-import { DEFAULT_REPLY_FOLD_MODE, type ReplyFoldMode } from "../lib/messageFold";
+import { DEFAULT_REPLY_FOLD_MODE, isSettled, type ReplyFoldMode } from "../lib/messageFold";
+import {
+  classifyTimelineMessage,
+  formatGroupCatByline,
+  type NormalizedGroupMessage,
+  type TimelineItem,
+} from "../lib/messagePresentation";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import type { EffortTier } from "../lib/topicEffort";
 import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
@@ -25,6 +30,7 @@ import {
   resolveFormattedAgentRuntime,
   resolveMessageRuntime,
 } from "../ui/AgentAvatar";
+import { HumanAvatar } from "../ui/HumanAvatar";
 import {
   AgentMessageAttachmentsAndErrors,
   AgentMessageHeader,
@@ -35,16 +41,21 @@ import {
   SystemMessageRow,
 } from "./ChatTimelineAgentParts";
 import "./ChatTimelineRow.css";
-import { resolveReplyRefInfo, UserMessageRow } from "./ChatTimelineRowParts";
+import {
+  formatTime,
+  MessageAttachmentsStrip,
+  resolveReplyRefInfo,
+  SpawnedTopicLinks,
+  UserMessageRow,
+} from "./ChatTimelineRowParts";
+import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
+import { MarkdownContent } from "./markdown/MarkdownContent";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import { WaitingDots } from "../ui/WorkingIndicator";
 
 export { TimelineDmGroupRow } from "./ChatTimelineDmGroup";
-
-export type TimelineItem =
-  | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }
-  | { kind: "dm_group"; id: string; messages: Message[] };
+export type { TimelineItem };
 
 function isAuthErrorText(text: string): boolean {
   const lower = text.toLowerCase();
@@ -427,16 +438,118 @@ function AgentMessageRow({
   );
 }
 
-export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
+const EMPTY_MODEL_DETAILS: string[] = [];
+
+function GroupSpeakerRow({
+  props,
+  group,
+}: {
+  props: TimelineMessageRowProps;
+  group: NormalizedGroupMessage;
+}) {
+  const { resolvedLocale } = useI18n();
   const m = props.message;
-  const isFlatFriend = isFlatFriendTopicMessage(m, props.topicExternalKey);
-  const isAgentStreaming = !isFlatFriend && m.senderType === "agent" && m.status === "streaming";
+  const atts = m.attachments ?? [];
+  const isCat = group.kind === "cat";
+  const senderLabel = isCat ? group.catName : group.ownerName;
+  const metaText = isCat
+    ? `${formatGroupCatByline(group, resolvedLocale)} · ${formatTime(m.createdAt)}`
+    : formatTime(m.createdAt);
+
+  const mdContent = m.content ? (
+    <MarkdownContent
+      content={m.content}
+      topicId={props.topicId}
+      agents={props.agents}
+      works={props.works}
+      compact={!isCat}
+      onOpenFile={props.onOpenFile}
+      onOpenWork={props.onOpenWork}
+      onOpenLightbox={props.onOpenLightbox}
+    />
+  ) : null;
+
+  const bodyEl = mdContent ? (
+    <CollapsibleMessageBody
+      blockKey={m.id}
+      foldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
+      settled={isSettled(m.status)}
+      streaming={false}
+      currentTurn={props.currentTurn}
+      firstView={Boolean(props.firstUnreadView)}
+      searchHit={props.searchHit}
+      onToggle={props.onToggleBody}
+    >
+      {isCat ? <div className="msg-body">{mdContent}</div> : mdContent}
+    </CollapsibleMessageBody>
+  ) : null;
+
+  return (
+    <article
+      className={`msg-agent-row${props.isHighlighted ? " is-jump-highlight" : ""}`}
+      id={`msg-${m.id}`}
+      data-scroll-anchor={m.id}
+    >
+      {isCat ? (
+        <AgentAvatar agent={group.catAgent} size={AVATAR_SIZE.message} showHarnessCorner />
+      ) : (
+        <HumanAvatar
+          name={group.ownerName}
+          avatar={group.ownerAvatar}
+          seed={group.ownerSeed}
+          size={AVATAR_SIZE.message}
+          className="msg-peer-avatar"
+          title={group.ownerName}
+        />
+      )}
+      <div className="msg-agent-col">
+        <div className="msg-agent-head">
+          <div className="msg-agent-head-left">
+            <span className="msg-sender">{senderLabel}</span>
+            <span className="msg-meta">{metaText}</span>
+          </div>
+        </div>
+        {bodyEl && (isCat ? bodyEl : <div className="msg-peer-bubble">{bodyEl}</div>)}
+        {atts.length > 0 && (
+          <MessageAttachmentsStrip
+            attachments={atts}
+            onOpenFile={props.onOpenFile}
+            onOpenLightbox={props.onOpenLightbox}
+            className="msg-peer-atts"
+          />
+        )}
+        <AgentMessageFooter
+          m={m}
+          isCopied={props.isCopied}
+          hasMetaInfo={false}
+          modelDetails={EMPTY_MODEL_DETAILS}
+          hasUsage={false}
+          inTok={0}
+          outTok={0}
+          onCopyContent={props.onCopyContent}
+          onSpawnFromMessage={props.onSpawnFromMessage}
+        />
+        <SpawnedTopicLinks topics={props.spawnedTopics} onSelectTopic={props.onSelectTopic} />
+      </div>
+    </article>
+  );
+}
+
+export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
+  const { resolvedLocale } = useI18n();
+  const m = props.message;
+  const classified = classifyTimelineMessage(m, {
+    topicExternalKey: props.topicExternalKey,
+    groupMembers: props.groupMembers,
+    locale: resolvedLocale,
+  });
+  const isAgentStreaming = classified.kind === "agent" && m.status === "streaming";
   const agentLastEventMs = isAgentStreaming
     ? resolveAgentLastEventMs(props.agentRuntimeState, m)
     : null;
   const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
 
-  if (isFlatFriend) {
+  if (classified.kind === "friend_glass") {
     return (
       <FriendGlassBoxRow
         m={m}
@@ -451,7 +564,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
     );
   }
 
-  if (m.senderType === "user") {
+  if (classified.kind === "user") {
     return (
       <UserMessageRow
         m={m}
@@ -477,13 +590,15 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       />
     );
   }
-  if (m.senderType === "event") {
+  if (classified.kind === "group_cat" || classified.kind === "group_human") {
+    return <GroupSpeakerRow props={props} group={classified.group} />;
+  }
+  if (classified.kind === "event") {
     return (
       <EventMessageRow
         m={m}
         topicId={props.topicId}
         agents={props.agents}
-        groupMembers={props.groupMembers}
         works={props.works}
         isHighlighted={props.isHighlighted}
         onOpenFile={props.onOpenFile}
@@ -492,7 +607,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       />
     );
   }
-  if (m.senderType === "schedule") {
+  if (classified.kind === "schedule") {
     return (
       <ScheduleMessageRow
         m={m}
@@ -506,7 +621,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       />
     );
   }
-  if (m.senderType === "system") {
+  if (classified.kind === "system") {
     return (
       <SystemMessageRow
         m={m}

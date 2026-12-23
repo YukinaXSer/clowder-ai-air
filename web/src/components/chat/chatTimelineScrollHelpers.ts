@@ -1,9 +1,10 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { Message } from "../../lib/api.ts";
-import { isFlatFriendTopicMessage } from "../../lib/friendPrivacy.ts";
+import {
+  groupTimelineItems as groupTimelineItemsCore,
+  type TimelineItem,
+} from "../../lib/messagePresentation.ts";
 import type { TopicScrollSnapshot } from "../../lib/scrollMemory.ts";
-import { collectTimelineWorkRefs } from "../../lib/works.ts";
-import type { TimelineItem } from "../ChatTimelineRow.tsx";
 
 export const BOTTOM_PIN_THRESHOLD = 48;
 export const JUMP_BTN_THRESHOLD = 160;
@@ -43,23 +44,7 @@ export interface TimelineScrollRefs {
 }
 
 export function groupTimelineItems(messages: Message[], topicExternalKey?: string) {
-  const items: TimelineItem[] = [];
-  const { byMessage, redirects } = collectTimelineWorkRefs(messages);
-  for (const m of messages) {
-    if (isFlatFriendTopicMessage(m, topicExternalKey)) {
-      items.push({ kind: "message", message: m, workRefs: byMessage.get(m.id) });
-    } else if (m.channel === "dm") {
-      const prev = items[items.length - 1];
-      if (prev && prev.kind === "dm_group") {
-        prev.messages.push(m);
-      } else {
-        items.push({ kind: "dm_group", id: `dm-${m.id}`, messages: [m] });
-      }
-    } else if (!redirects.has(m.id)) {
-      items.push({ kind: "message", message: m, workRefs: byMessage.get(m.id) });
-    }
-  }
-  return { items, redirects };
+  return groupTimelineItemsCore(messages, { topicExternalKey, withWorkRedirects: true });
 }
 
 export function distanceFromBottom(el: HTMLElement): number {
