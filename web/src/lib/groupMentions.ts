@@ -93,7 +93,10 @@ export function buildGroupComposerAgents(
         aliases.add(v);
       }
     }
-    const handle = !isUnique && myOwner ? `${myOwner}/${catName}` : variants[variants.length - 1];
+    const handle =
+      !isUnique && myOwner
+        ? `${myOwner}/${variants[variants.length - 1]}`
+        : variants[variants.length - 1];
     aliases.delete(handle);
     out.push({
       ...ag,
@@ -139,4 +142,67 @@ export function buildGroupComposerAgents(
   }
 
   return out;
+}
+
+/**
+ * Builds the Agent list for rendering `@mention` chips in a Cat Group timeline:
+ * - Includes all active group cats (local + remote) from `buildGroupComposerAgents` so
+ *   `@Owner/Cat`, `@Owner·Cat`, hyphenated space variants, and unambiguous bare `@Cat`
+ *   mentions render as avatar chips matching Composer pills.
+ * - Also preserves non-colliding local agents (e.g. a local cat previously in the group)
+ *   without ever shadowing active group cats.
+ */
+export function buildGroupTimelineMentionAgents(
+  group: CatGroupView,
+  myDeviceId: string,
+  localAgents: readonly Agent[],
+): Agent[] {
+  const scoped = buildGroupComposerAgents(group, myDeviceId, localAgents);
+  const includedIds = new Set(scoped.map((a) => a.id));
+  const claimedBareNames = new Set<string>();
+  for (const m of group.members) {
+    for (const c of m.cats) {
+      const cname = c.name.trim().toLowerCase();
+      if (!cname) continue;
+      claimedBareNames.add(cname);
+      if (cname.includes(" ")) claimedBareNames.add(cname.replace(/\s+/g, "-"));
+    }
+  }
+  const ownerTags = resolveGroupMemberOwnerTags(group.members);
+  const myOwner = ownerTags.get(myDeviceId.trim()) ?? "";
+  const extra: Agent[] = [];
+
+  for (const ag of localAgents) {
+    if (includedIds.has(ag.id)) continue;
+    const catName = (ag.displayName || ag.name).trim();
+    if (!catName) continue;
+    const variants = catName.includes(" ") ? [catName, catName.replace(/\s+/g, "-")] : [catName];
+    const collidesBare = variants.some((v) => claimedBareNames.has(v.toLowerCase()));
+    const aliases = new Set<string>();
+    for (const v of variants) {
+      if (myOwner) {
+        aliases.add(`${myOwner}/${v}`);
+        aliases.add(`${myOwner}·${v}`);
+      }
+      if (!collidesBare) {
+        aliases.add(v);
+      }
+    }
+    const handle =
+      collidesBare && myOwner
+        ? `${myOwner}/${variants[variants.length - 1]}`
+        : variants[variants.length - 1];
+    aliases.delete(handle);
+    if (!collidesBare || myOwner) {
+      extra.push({
+        ...ag,
+        name: handle,
+        displayName: collidesBare && myOwner ? `${myOwner} · ${catName}` : catName,
+        customName: true,
+        aliases: Array.from(aliases),
+      });
+    }
+  }
+
+  return extra.length > 0 ? [...scoped, ...extra] : scoped;
 }

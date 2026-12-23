@@ -18,7 +18,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import type { Agent, Work } from "../../lib/api";
-import { buildMentionAliasTable } from "../../lib/composerHighlight";
+import { buildMentionAliasTable, type FriendChipTarget } from "../../lib/composerHighlight";
 import { markdownUrlTransform, rehypeNormalizeLocalFileHrefs } from "../../lib/fileRef";
 import { useI18n } from "../../lib/i18n";
 import type { LightboxImageItem } from "../../lib/topicImages";
@@ -55,6 +55,7 @@ export interface MarkdownContentProps {
   topicId?: string;
   basePath?: string;
   agents?: Agent[];
+  friendTargets?: readonly FriendChipTarget[];
   works?: readonly Work[];
   streaming?: boolean;
   compact?: boolean;
@@ -148,6 +149,30 @@ function createMarkdownComponents(
       ctxRef.current,
     );
   };
+  const MarkdownStrong: NonNullable<Components["strong"]> = function MarkdownStrong({
+    node: _node,
+    children,
+    ...rest
+  }) {
+    const insideLink = useContext(InsideLinkContext);
+    return <strong {...rest}>{decorateMentions(children, ctxRef.current, insideLink)}</strong>;
+  };
+  const MarkdownEm: NonNullable<Components["em"]> = function MarkdownEm({
+    node: _node,
+    children,
+    ...rest
+  }) {
+    const insideLink = useContext(InsideLinkContext);
+    return <em {...rest}>{decorateMentions(children, ctxRef.current, insideLink)}</em>;
+  };
+  const MarkdownDel: NonNullable<Components["del"]> = function MarkdownDel({
+    node: _node,
+    children,
+    ...rest
+  }) {
+    const insideLink = useContext(InsideLinkContext);
+    return <del {...rest}>{decorateMentions(children, ctxRef.current, insideLink)}</del>;
+  };
   return {
     pre({ children }) {
       const ctx = ctxRef.current;
@@ -176,6 +201,33 @@ function createMarkdownComponents(
     li({ node: _node, children, ...rest }) {
       return <li {...rest}>{decorateMentions(children, ctxRef.current)}</li>;
     },
+    td({ node: _node, children, ...rest }) {
+      return <td {...rest}>{decorateMentions(children, ctxRef.current)}</td>;
+    },
+    th({ node: _node, children, ...rest }) {
+      return <th {...rest}>{decorateMentions(children, ctxRef.current)}</th>;
+    },
+    h1({ node: _node, children, ...rest }) {
+      return <h1 {...rest}>{decorateMentions(children, ctxRef.current)}</h1>;
+    },
+    h2({ node: _node, children, ...rest }) {
+      return <h2 {...rest}>{decorateMentions(children, ctxRef.current)}</h2>;
+    },
+    h3({ node: _node, children, ...rest }) {
+      return <h3 {...rest}>{decorateMentions(children, ctxRef.current)}</h3>;
+    },
+    h4({ node: _node, children, ...rest }) {
+      return <h4 {...rest}>{decorateMentions(children, ctxRef.current)}</h4>;
+    },
+    h5({ node: _node, children, ...rest }) {
+      return <h5 {...rest}>{decorateMentions(children, ctxRef.current)}</h5>;
+    },
+    h6({ node: _node, children, ...rest }) {
+      return <h6 {...rest}>{decorateMentions(children, ctxRef.current)}</h6>;
+    },
+    strong: MarkdownStrong,
+    em: MarkdownEm,
+    del: MarkdownDel,
     blockquote({ node: _node, children, ...rest }) {
       const alert = extractGitHubAlert(children);
       if (alert) {
@@ -244,6 +296,7 @@ function useMarkdownRenderContext({
   topicId,
   basePath,
   agents,
+  friendTargets,
   works,
   streaming,
   disableMentions,
@@ -293,6 +346,7 @@ function useMarkdownRenderContext({
     isEn,
     L,
     mentionAliasTable,
+    friendTargets,
     worksBySlug,
     topicTitles: topicLinkCtx.topicTitles,
     onSelectTopic: topicLinkCtx.onSelectTopic,
@@ -321,6 +375,7 @@ function useMarkdownRenderContext({
       disableMentions,
       resolvedLocale,
       mentionAliasTable,
+      friendTargets,
       worksBySlug,
       topicLinkCtx.topicTitles,
       topicLinkCtx.loopTitles,

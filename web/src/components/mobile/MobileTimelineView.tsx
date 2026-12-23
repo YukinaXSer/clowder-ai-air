@@ -13,6 +13,7 @@ import type {
   ActiveAgentState,
   Agent,
   Approval,
+  CatGroupMember,
   DeliveryMode,
   DetectedHarness,
   Topic,
@@ -34,6 +35,9 @@ export interface MobileTimelineViewProps {
   activeTopic: Topic | undefined;
   topics: Topic[];
   agents: Agent[];
+  mentionAgents?: Agent[];
+  composerAgents?: Agent[];
+  groupMembers?: readonly CatGroupMember[];
   harnesses: DetectedHarness[];
   agentById: Map<string, Agent>;
   worksById: Map<string, Work>;
@@ -199,6 +203,8 @@ function MobileTimelineEmptyState({
 interface MobileTimelineMessagesProps {
   activeTopic: Topic;
   agents: Agent[];
+  mentionAgents?: Agent[];
+  groupMembers?: readonly CatGroupMember[];
   agentById: Map<string, Agent>;
   worksById: Map<string, Work>;
   agentRuntimeMetaById: Map<string, AgentRuntimeBadgeMeta>;
@@ -223,6 +229,8 @@ interface MobileTimelineMessagesProps {
 function MobileTimelineMessages({
   activeTopic,
   agents,
+  mentionAgents,
+  groupMembers,
   agentById,
   worksById,
   agentRuntimeMetaById,
@@ -271,7 +279,7 @@ function MobileTimelineMessages({
               key={item.id}
               messages={item.messages}
               topicId={activeTopic.id}
-              agents={agents}
+              agents={mentionAgents ?? agents}
               agentById={agentById}
               onOpenFile={onOpenFile}
               onFillComposer={onFillComposer}
@@ -295,7 +303,9 @@ function MobileTimelineMessages({
             agentRuntimeState={msg.agentId ? activeAgentStates[msg.agentId] : undefined}
             topicId={activeTopic.id}
             topicExternalKey={activeTopic.externalKey}
+            groupMembers={groupMembers}
             agents={agents}
+            mentionAgents={mentionAgents}
             agentById={agentById}
             worksById={worksById}
             approval={msg.approvalId ? topicApprovals[msg.approvalId] : undefined}
@@ -317,6 +327,7 @@ type MobileTimelineFooterProps = Pick<
   | "activeTopic"
   | "topics"
   | "agents"
+  | "composerAgents"
   | "harnesses"
   | "composerFocused"
   | "totalPendingCount"
@@ -373,7 +384,7 @@ function MobileTimelineFooter(props: MobileTimelineFooterProps) {
           topicId={activeTopic.id}
           leadAgentId={activeTopic.leadAgentId}
           fallbackAgentId={props.recentResponderId}
-          agents={props.agents}
+          agents={props.composerAgents ?? props.agents}
           harnesses={props.harnesses}
           agentEfforts={activeTopic.agentEfforts ?? {}}
           onChangeAgentEfforts={props.onChangeAgentEfforts}
@@ -459,7 +470,9 @@ export function MobileTimelineView(props: MobileTimelineViewProps) {
             />
           ) : (
             <MobileTimelineMessages
-              activeTopic={props.activeTopic!} agents={props.agents} agentById={props.agentById}
+              activeTopic={props.activeTopic!} agents={props.agents}
+              mentionAgents={props.mentionAgents} groupMembers={props.groupMembers}
+              agentById={props.agentById}
               worksById={props.worksById} agentRuntimeMetaById={props.agentRuntimeMetaById}
               activeAgentStates={props.activeAgentStates} topicApprovals={props.topicApprovals}
               timelineItems={props.timelineItems} hasMoreMessages={props.hasMoreMessages}
@@ -481,7 +494,8 @@ export function MobileTimelineView(props: MobileTimelineViewProps) {
       <MobileTimelineFooter
         jumpBottomSlot={docked && jump}
         activeHost={props.activeHost} activeTopic={props.activeTopic} topics={props.topics}
-        agents={props.agents} harnesses={props.harnesses} composerFocused={props.composerFocused}
+        agents={props.agents} composerAgents={props.composerAgents}
+        harnesses={props.harnesses} composerFocused={props.composerFocused}
         totalPendingCount={props.totalPendingCount}
         effectiveActiveAgents={props.effectiveActiveAgents}
         recentResponderId={props.recentResponderId} isWorking={props.isWorking}

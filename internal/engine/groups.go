@@ -158,6 +158,14 @@ func (e *Engine) PostGroupHumanMessage(
 	}, content, DeliveryAuto, loc, agents, userMsg, routing)
 }
 
+func sanitizeGroupMetaField(s string, maxRunes int) string {
+	cleaned := sanitizeFriendPromptLabel(s, maxRunes)
+	if !strings.ContainsRune(cleaned, '|') {
+		return cleaned
+	}
+	return strings.TrimSpace(strings.ReplaceAll(cleaned, "|", " "))
+}
+
 // DeliverGroupIncoming idempotently persists a synced group message and wakes targeted local cats.
 func (e *Engine) DeliverGroupIncoming(ctx context.Context, in GroupIncomingDelivery) (store.Message, error) {
 	tp, err := e.EnsureGroupTopic(ctx, in.GroupID, in.GroupName)
@@ -220,8 +228,13 @@ func (e *Engine) DeliverGroupIncoming(ctx context.Context, in GroupIncomingDeliv
 			}
 		}
 		metaPayload := fmt.Sprintf("kind=%s|owner=%s|cat=%s|color=%s|adapter=%s|replyTo=%s|dev=%s",
-			sourceKind, senderName, catName, sanitizeFriendPromptLabel(in.CatColor, 24),
-			sanitizeFriendPromptLabel(in.CatAdapter, 24), replyTo, sanitizeFriendPromptLabel(in.SenderDeviceID, 32))
+			sourceKind,
+			sanitizeGroupMetaField(senderName, 48),
+			sanitizeGroupMetaField(catName, 48),
+			sanitizeGroupMetaField(in.CatColor, 24),
+			sanitizeGroupMetaField(in.CatAdapter, 24),
+			sanitizeGroupMetaField(replyTo, 48),
+			sanitizeGroupMetaField(in.SenderDeviceID, 32))
 		msg = store.Message{
 			TopicID:     tp.ID,
 			SenderType:  store.SenderEvent,

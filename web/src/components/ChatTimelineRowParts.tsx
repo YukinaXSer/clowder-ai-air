@@ -760,6 +760,7 @@ export function UserMessageRow(props: UserMessageRowProps) {
                 content={m.content}
                 topicId={topicId}
                 agents={agents}
+                friendTargets={props.friendTargets}
                 works={works}
                 compact
                 onOpenFile={props.onOpenFile}

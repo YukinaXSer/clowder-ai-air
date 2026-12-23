@@ -59,6 +59,7 @@ export interface MobileMessageItemProps {
   topicExternalKey?: string;
   groupMembers?: readonly CatGroupMember[];
   agents: Agent[];
+  mentionAgents?: Agent[];
   agentById: Map<string, Agent>;
   worksById?: Map<string, Work>;
   approval?: Approval;
@@ -227,9 +228,10 @@ function MobileGroupMessage({
 export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMessageItemProps) {
   const {
     msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, topicExternalKey, groupMembers,
-    agents, agentById, worksById, approval, onResolveApproval, onOpenFile,
+    agents, mentionAgents, agentById, worksById, approval, onResolveApproval, onOpenFile,
     onFillComposer, onOpenLightbox, onToast,
   } = props;
+  const effectiveMentionAgents = mentionAgents ?? agents;
   const { L, resolvedLocale } = useI18n();
   const [copied, setCopied] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -252,7 +254,7 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
       <FriendGlassBoxRow
         m={msg}
         topicId={topicId}
-        agents={agents}
+        agents={effectiveMentionAgents}
         agentMap={agentById}
         onOpenFile={onOpenFile}
         onFillComposer={onFillComposer}
@@ -294,7 +296,7 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
     );
 
   const shared = {
-    msg, topicId, agents, worksList, workPreview, openWork,
+    msg, topicId, agents: effectiveMentionAgents, worksList, workPreview, openWork,
     onOpenFile, onFillComposer, onOpenLightbox,
   };
   if (classified.kind === "user") {

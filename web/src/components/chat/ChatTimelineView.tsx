@@ -48,6 +48,7 @@ interface ChatTimelineViewProps {
   messagesCount: number;
   messagesLoaded: boolean;
   agents: Agent[];
+  mentionAgents?: Agent[];
   agentMap: Map<string, Agent>;
   agentRuntimeMetaById: Map<string, AgentRuntimeMeta>;
   harnesses: DetectedHarness[];
@@ -278,6 +279,7 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
       topicExternalKey: viewProps.topic.externalKey,
       replyFoldMode: viewProps.replyFoldMode,
       agents: viewProps.agents,
+      mentionAgents: viewProps.mentionAgents ?? viewProps.agents,
       agentMap: viewProps.agentMap,
       works: viewProps.works,
       worksById: viewProps.worksById,
@@ -296,6 +298,7 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
       viewProps.topic.externalKey,
       viewProps.replyFoldMode,
       viewProps.agents,
+      viewProps.mentionAgents,
       viewProps.agentMap,
       viewProps.works,
       viewProps.worksById,

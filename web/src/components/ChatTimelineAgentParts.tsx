@@ -18,6 +18,7 @@ import type {
   Work,
   WorkCardRef,
 } from "../lib/api";
+import type { FriendChipTarget } from "../lib/composerHighlight";
 import { useI18n } from "../lib/i18n";
 import { parseFriendEventTopicKey } from "../lib/friendDm";
 import { humanizeCron } from "../lib/scheduleCron";
@@ -146,6 +147,7 @@ interface AgentTimelineBlocksProps {
   timelineBlocks: MessageTimelineBlock[];
   topicId: string;
   agents: Agent[];
+  friendTargets?: readonly FriendChipTarget[];
   works?: readonly Work[];
   drawerModelLine: string;
   silentHint?: string;
@@ -203,6 +205,7 @@ function AgentTimelineBlockItem({
         content={block.text}
         topicId={props.topicId}
         agents={props.agents}
+        friendTargets={props.friendTargets}
         works={props.works}
         streaming={showCaret}
         onOpenFile={props.onOpenFile}
@@ -405,6 +408,7 @@ export interface AgentMessageExtrasProps {
   workRefs: WorkCardRef[];
   topicId: string;
   agents: Agent[];
+  mentionAgents?: Agent[];
   agentMap: Map<string, Agent>;
   works?: readonly Work[];
   worksById?: Map<string, Work>;
@@ -462,7 +466,7 @@ export function AgentMessageAttachmentsAndErrors(props: AgentMessageExtrasProps)
           action={m.action}
           agentMap={props.agentMap}
           topicId={props.topicId}
-          agents={props.agents}
+          agents={props.mentionAgents ?? props.agents}
           works={props.works}
           onOpenFile={props.onOpenFile}
           onOpenWork={props.onOpenWork}
@@ -531,6 +535,7 @@ export function EventMessageRow({
   m,
   topicId,
   agents,
+  friendTargets,
   works,
   isHighlighted,
   onOpenFile,
@@ -540,6 +545,7 @@ export function EventMessageRow({
   m: Message;
   topicId: string;
   agents: Agent[];
+  friendTargets?: readonly FriendChipTarget[];
   works?: readonly Work[];
   isHighlighted: boolean;
   onOpenFile: (fileRef: string) => void;
@@ -604,6 +610,7 @@ export function EventMessageRow({
             content={m.content}
             topicId={topicId}
             agents={agents}
+            friendTargets={friendTargets}
             works={works}
             compact
             onOpenFile={onOpenFile}
@@ -697,6 +704,7 @@ export function SystemMessageRow({
   workRefs,
   topicId,
   agents,
+  mentionAgents,
   agentMap,
   works,
   worksById,
@@ -712,6 +720,7 @@ export function SystemMessageRow({
   workRefs: WorkCardRef[];
   topicId: string;
   agents: Agent[];
+  mentionAgents?: Agent[];
   agentMap: Map<string, Agent>;
   works?: readonly Work[];
   worksById?: Map<string, Work>;
@@ -742,7 +751,7 @@ export function SystemMessageRow({
             label={m.senderName || L("系统通知", "System")}
             timeText={formatTime(m.createdAt)}
             topicId={topicId}
-            agents={agents}
+            agents={mentionAgents ?? agents}
             works={works}
             onOpenFile={onOpenFile}
             onOpenWork={onOpenWork}

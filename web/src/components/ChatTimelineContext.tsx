@@ -59,6 +59,7 @@ export interface TimelineEnv {
   topicExternalKey?: string;
   replyFoldMode: ReplyFoldMode;
   agents: Agent[];
+  mentionAgents: Agent[];
   agentMap: Map<string, Agent>;
   works: readonly Work[];
   worksById: Map<string, Work>;

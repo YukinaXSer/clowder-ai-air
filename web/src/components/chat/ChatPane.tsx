@@ -28,7 +28,10 @@ import {
 } from "../../lib/api";
 import { supportsDesktopFileDrop } from "../../lib/desktopBridge";
 import type { FriendDirectTarget } from "../../lib/friendDirect";
-import { buildGroupComposerAgents } from "../../lib/groupMentions";
+import {
+  buildGroupComposerAgents,
+  buildGroupTimelineMentionAgents,
+} from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import {
@@ -500,6 +503,13 @@ function ChatPaneTimelineSlot({
   onContinueDirect?: (target: FriendDirectTarget) => void;
 }) {
   const { topic, messages, messagesLoaded, agents } = props;
+  const timelineMentionAgents = useMemo(
+    () =>
+      props.groupCtx
+        ? buildGroupTimelineMentionAgents(props.groupCtx.group, props.groupCtx.myDeviceId, agents)
+        : agents,
+    [props.groupCtx, agents],
+  );
   const timelineActions: TimelineActionsInput = {
     onToggleBody: scroll.releaseBottomPin,
     onOpenFile: cbs.handleOpenFile,
@@ -527,6 +537,7 @@ function ChatPaneTimelineSlot({
       messagesCount={messages.length}
       messagesLoaded={messagesLoaded}
       agents={agents}
+      mentionAgents={timelineMentionAgents}
       agentMap={derived.agentMap}
       agentRuntimeMetaById={derived.agentRuntimeMetaById}
       harnesses={harnesses}

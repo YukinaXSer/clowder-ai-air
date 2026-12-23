@@ -17,7 +17,7 @@ func sanitizeFriendPromptLabel(s string, maxRunes int) string {
 	var b strings.Builder
 	count := 0
 	for _, r := range strings.TrimSpace(s) {
-		if r == '<' || r == '>' || r == '"' || r == '\'' || r == '`' || r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
+		if r == '<' || r == '>' || r == '"' || r == '`' || r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
 			continue
 		}
 		b.WriteRune(r)

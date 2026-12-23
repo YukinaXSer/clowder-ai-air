@@ -153,3 +153,53 @@ func TestFormatFriendMessagePromptFromHumanUntrustedDisclaimer(t *testing.T) {
 		t.Fatalf("en fromHuman prompt missing untrusted remote disclaimer:\n%s", en)
 	}
 }
+
+func TestDeliverGroupIncomingPreservesApostropheAndSanitizesMetaDelimiter(t *testing.T) {
+	t.Parallel()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	eng := New(st, nil)
+	msg, err := eng.DeliverGroupIncoming(context.Background(), GroupIncomingDelivery{
+		GroupID:        "rg_apostrophe",
+		GroupName:      "猫猫观察局",
+		Seq:            1,
+		SenderKind:     "cat",
+		SenderName:     "Felix",
+		SenderDeviceID: "dev_felix",
+		CatName:        "Antigravity PM",
+		CatColor:       "#D97757",
+		CatAdapter:     "antigravity",
+		ReplyTo:        "Yuki's MBP",
+		Text:           "PR #269 已初审",
+	})
+	if err != nil {
+		t.Fatalf("DeliverGroupIncoming: %v", err)
+	}
+	if msg.EventMeta == nil || !strings.Contains(msg.EventMeta.Title, "replyTo=Yuki's MBP|") {
+		t.Fatalf("expected apostrophe preserved in EventMeta.Title, got %+v", msg.EventMeta)
+	}
+
+	pipeMsg, err := eng.DeliverGroupIncoming(context.Background(), GroupIncomingDelivery{
+		GroupID:        "rg_apostrophe",
+		GroupName:      "猫猫观察局",
+		Seq:            2,
+		SenderKind:     "human",
+		SenderName:     "Alice|Bob",
+		SenderDeviceID: "dev_alice",
+		ReplyTo:        "X|Y",
+		Text:           "hello",
+	})
+	if err != nil {
+		t.Fatalf("DeliverGroupIncoming pipe: %v", err)
+	}
+	if pipeMsg.EventMeta == nil || !strings.Contains(pipeMsg.EventMeta.Title, "owner=Alice Bob|") {
+		t.Fatalf("expected pipe delimiter sanitized in EventMeta.Title, got %+v", pipeMsg.EventMeta)
+	}
+	if !strings.Contains(pipeMsg.EventMeta.Title, "replyTo=X Y|") {
+		t.Fatalf("expected replyTo pipe sanitized in EventMeta.Title, got %+v", pipeMsg.EventMeta)
+	}
+}

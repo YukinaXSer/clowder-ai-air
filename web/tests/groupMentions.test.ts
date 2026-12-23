@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Agent, CatCafePreset, CatGroupView } from "../src/lib/api.ts";
-import { buildGroupComposerAgents, isGroupRemoteCatAgent } from "../src/lib/groupMentions.ts";
+import { buildMentionAliasTable, findInlineTokensInText } from "../src/lib/composerHighlight.ts";
+import {
+  buildGroupComposerAgents,
+  buildGroupTimelineMentionAgents,
+  isGroupRemoteCatAgent,
+} from "../src/lib/groupMentions.ts";
 import { inspectDraftMentions } from "../src/lib/mentionDraft.ts";
 
 function makeAgent(partial: Partial<Agent> & Pick<Agent, "id" | "name" | "displayName" | "adapter">): Agent {
@@ -247,6 +252,148 @@ describe("buildGroupComposerAgents", () => {
     assert.deepEqual(
       Array.from(inspectDraftMentions("@我的猫咖-9a8b/斑斑 在吗", scoped, PRESETS).mentionedAgentIds),
       ["group-cat:9a8b77cc11223344:antigravity"],
+    );
+  });
+
+  it("hyphenates local non-unique cat handles containing spaces just like remote handles", () => {
+    const localAgents: Agent[] = [
+      makeAgent({
+        id: "ag_pm",
+        name: "Antigravity PM",
+        displayName: "Antigravity PM",
+        adapter: "antigravity",
+        customName: true,
+      }),
+    ];
+    const group: CatGroupView = {
+      id: "rg_space_cat",
+      topicId: "tp_space_cat",
+      hubUrl: "https://example.com",
+      name: "猫猫观察局",
+      epoch: 1,
+      lastSyncedSeq: 1,
+      myCatIds: ["ag_pm"],
+      wakePolicy: "all",
+      members: [
+        {
+          groupId: "rg_space_cat",
+          deviceId: "dev_me",
+          displayName: "刘政东",
+          cats: [{ id: "ag_pm", name: "Antigravity PM", adapter: "antigravity" }],
+          online: true,
+          joinedAt: "",
+        },
+        {
+          groupId: "rg_space_cat",
+          deviceId: "dev_felix",
+          displayName: "Felix",
+          cats: [{ id: "pm", name: "Antigravity PM", adapter: "antigravity" }],
+          online: true,
+          joinedAt: "",
+        },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+    const scoped = buildGroupComposerAgents(group, "dev_me", localAgents);
+    assert.deepEqual(
+      scoped.map((a) => a.name),
+      ["刘政东/Antigravity-PM", "Felix/Antigravity-PM"],
+    );
+  });
+});
+
+describe("buildGroupTimelineMentionAgents", () => {
+  it("resolves remote @Owner/Cat, space-to-hyphen, apostrophe owners, and non-colliding historical local cats without matching npm packages", () => {
+    const localAgents: Agent[] = [
+      makeAgent({ id: "banban", name: "斑斑", displayName: "斑斑", adapter: "antigravity" }),
+      makeAgent({ id: "codex_local", name: "砚砚", displayName: "砚砚", adapter: "codex" }),
+      makeAgent({ id: "old_cat", name: "老猫", displayName: "老猫", adapter: "claude", customName: true }),
+    ];
+    const group: CatGroupView = {
+      id: "rg_obs",
+      topicId: "tp_obs",
+      hubUrl: "https://example.com",
+      name: "猫猫观察局",
+      epoch: 1,
+      lastSyncedSeq: 2,
+      myCatIds: ["banban"],
+      wakePolicy: "all",
+      members: [
+        {
+          groupId: "rg_obs",
+          deviceId: "dev_me",
+          displayName: "刘政东",
+          cats: [{ id: "banban", name: "斑斑", adapter: "antigravity" }],
+          online: true,
+          joinedAt: "",
+        },
+        {
+          groupId: "rg_obs",
+          deviceId: "dev_felix",
+          displayName: "Felix",
+          cats: [
+            {
+              id: "ag_pm",
+              name: "Antigravity PM",
+              adapter: "antigravity",
+              color: "#D97757",
+              avatar: "preset:ragdoll",
+            },
+          ],
+          online: true,
+          joinedAt: "",
+        },
+        {
+          groupId: "rg_obs",
+          deviceId: "dev_yuki",
+          displayName: "Yuki's MBP",
+          cats: [{ id: "yanyan", name: "砚砚", adapter: "codex", color: "#0f7b6c" }],
+          online: true,
+          joinedAt: "",
+        },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const timelineAgents = buildGroupTimelineMentionAgents(group, "dev_me", localAgents);
+    const table = buildMentionAliasTable(timelineAgents, PRESETS, { includeUnavailable: true });
+
+    // Exact screenshot scenario: @Felix/Antigravity-PM resolves to remote cat with real avatar & displayName.
+    const text =
+      "@Felix/Antigravity-PM 有个PR#269还没有Review，@Yuki's MBP/砚砚 和 @砚砚 也看下，顺便忽略 @types/react 以及历史 @老猫";
+    const hits = findInlineTokensInText(text, table);
+    assert.deepEqual(
+      hits.map((h) => ({
+        raw: text.slice(h.start, h.end),
+        id: h.agent?.id,
+        displayName: h.agent?.displayName,
+      })),
+      [
+        {
+          raw: "@Felix/Antigravity-PM",
+          id: "group-cat:dev_felix:ag_pm",
+          displayName: "Felix · Antigravity PM",
+        },
+        {
+          raw: "@Yuki's MBP/砚砚",
+          id: "group-cat:dev_yuki:yanyan",
+          displayName: "Yuki's MBP · 砚砚",
+        },
+        {
+          // Uninvited local 砚砚 MUST NOT shadow active remote 砚砚!
+          raw: "@砚砚",
+          id: "group-cat:dev_yuki:yanyan",
+          displayName: "Yuki's MBP · 砚砚",
+        },
+        {
+          // Non-colliding historical local cat still renders cleanly.
+          raw: "@老猫",
+          id: "old_cat",
+          displayName: "老猫",
+        },
+      ],
     );
   });
 });

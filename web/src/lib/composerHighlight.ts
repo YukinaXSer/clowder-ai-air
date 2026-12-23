@@ -608,7 +608,7 @@ export function tokenizeComposerHighlights(
 export function findInlineTokensInText(
   text: string,
   aliasTable: readonly MentionAliasEntry[],
-  options: { maskCode?: boolean } = {},
+  options: { maskCode?: boolean; friendTargets?: readonly FriendChipTarget[] } = {},
 ): InlineTokenMatch[] {
   const lower = text.toLowerCase();
   const hasTopicLink = lower.includes("clowder://topic/");
@@ -671,7 +671,11 @@ export function findInlineTokensInText(
     }
   }
 
-  const tokenMatches = scanMaskedTokens(utf16Chars.join("").toLowerCase(), aliasTable);
+  const tokenMatches = scanMaskedTokens(
+    utf16Chars.join("").toLowerCase(),
+    aliasTable,
+    options.friendTargets,
+  );
   if (extraMatches.length === 0) return tokenMatches;
   return [...extraMatches, ...tokenMatches].sort((a, b) => a.start - b.start);
 }

@@ -149,17 +149,17 @@
   border-bottom-color: var(--blue-hover);
 }
 
-:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:not(.md-link-media):is([href^="http://" i], [href^="https://" i]) {
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent, .m-msg-group-human) .md-root a:not(.md-link-media):is([href^="http://" i], [href^="https://" i]) {
   color: var(--blue-hover);
   overflow-wrap: anywhere;
   border-bottom-color: color-mix(in srgb, currentColor 55%, transparent);
 }
 
-:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:not(.md-link-media):is([href^="http://" i], [href^="https://" i]):hover {
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent, .m-msg-group-human) .md-root a:not(.md-link-media):is([href^="http://" i], [href^="https://" i]):hover {
   border-bottom-color: currentColor;
 }
 
-:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root a:is([href^="http://" i], [href^="https://" i]):focus-visible {
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent, .m-msg-group-human) .md-root a:is([href^="http://" i], [href^="https://" i]):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -674,16 +674,20 @@ button.md-loop-ref:hover {
 }
 
 :root[data-theme="dark"] .md-mention-chip {
-  color: var(--ink-strong);
   background-color: color-mix(in srgb, var(--mention-color, var(--blue)) 20%, rgba(255, 255, 255, 0.06));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--mention-color, var(--blue)) 32%, transparent);
 }
-
-.md-mention-chip.is-group {
+.md-mention-chip.is-group,
+.md-mention-chip.is-friend {
   padding-left: 5.5px;
   color: var(--blue);
   background-color: var(--blue-tint);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 24%, transparent);
+}
+.md-mention-chip.is-friend { padding-left: 4.5px; }
+:root[data-theme="dark"] .md-mention-chip.is-friend {
+  background-color: color-mix(in srgb, var(--blue) 22%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 36%, transparent);
 }
 
 .md-mention-chip > .agent-avatar-wrap,
@@ -743,7 +747,7 @@ button.md-loop-ref:hover {
   border-radius: 6px;
 }
 
-:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent) .md-root .md-img:not([width]):not([height]) {
+:is(.msg-user, .msg-agent-row, .m-msg-user, .m-msg-agent, .m-msg-group-human) .md-root .md-img:not([width]):not([height]) {
   max-height: 440px;
 }
 

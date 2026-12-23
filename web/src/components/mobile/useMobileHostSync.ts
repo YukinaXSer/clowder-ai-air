@@ -7,6 +7,7 @@ import {
   type Agent,
   type Approval,
   type CatCafePreset,
+  type CatGroupSnapshot,
   type DetectedHarness,
   type InboxSnapshot,
   type Locale,
@@ -152,6 +153,7 @@ interface MobileHostGlobalEventsParams {
   setAgents: React.Dispatch<React.SetStateAction<Agent[]>>;
   setHarnesses: React.Dispatch<React.SetStateAction<DetectedHarness[]>>;
   setCatPresets: React.Dispatch<React.SetStateAction<CatCafePreset[]>>;
+  setGroupsSnapshot: React.Dispatch<React.SetStateAction<CatGroupSnapshot | null>>;
   applyHostStyleSnapshot: (styleSnap: UIStyleSnapshot, hostId: string) => void;
   refreshAllHostsInbox: () => Promise<void>;
 }
@@ -162,7 +164,7 @@ function buildMobileHostGlobalHandlers(
 ): Parameters<typeof subscribeGlobalEvents>[0] {
   const {
     subscribedHostId, setTopics, setProjects, setAgents, setHarnesses,
-    setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+    setCatPresets, setGroupsSnapshot, applyHostStyleSnapshot, refreshAllHostsInbox,
   } = params;
   let hostSyncToken = 0;
   let activeSync: ActiveHostGlobalSync | null = null;
@@ -172,7 +174,7 @@ function buildMobileHostGlobalHandlers(
     const token = ++hostSyncToken;
     activeSync = { token, updatedTopics: new Map(), deletedTopics: new Set() };
     void fetchActiveHostDataBundle()
-      .then(([styleSnap, agList, harnessRes, projList, tpList]) => {
+      .then(([styleSnap, agList, harnessRes, projList, tpList, _inboxSnap, groupsSnap]) => {
         if (!isCurrentHost() || hostSyncToken !== token) return;
         const captured = activeSync && activeSync.token === token ? activeSync : null;
         if (activeSync && activeSync.token === token) activeSync = null;
@@ -190,6 +192,7 @@ function buildMobileHostGlobalHandlers(
             ? reconcileHostTopicsSnapshot(tpList, captured.updatedTopics, captured.deletedTopics)
             : tpList,
         );
+        if (groupsSnap) setGroupsSnapshot(groupsSnap);
       })
       .catch(() => {
         if (activeSync && activeSync.token === token) activeSync = null;
@@ -267,13 +270,17 @@ function buildMobileHostGlobalHandlers(
       if (!isCurrentHost()) return;
       if (presets && presets.length > 0) setCatPresets(presets);
     },
+    onGroupsUpdated: (nextSnap) => {
+      if (!isCurrentHost()) return;
+      setGroupsSnapshot(nextSnap);
+    },
   };
 }
 
 function useMobileHostGlobalEvents(params: MobileHostGlobalEventsParams) {
   const {
     subscribedHostId, sessionReady, activeHostIdRef, setTopics, setProjects,
-    setAgents, setHarnesses, setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+    setAgents, setHarnesses, setCatPresets, setGroupsSnapshot, applyHostStyleSnapshot, refreshAllHostsInbox,
   } = params;
   useEffect(() => {
     if (!subscribedHostId || !sessionReady) return;
@@ -282,14 +289,14 @@ function useMobileHostGlobalEvents(params: MobileHostGlobalEventsParams) {
       buildMobileHostGlobalHandlers(
         {
           subscribedHostId, activeHostIdRef, setTopics, setProjects, setAgents,
-          setHarnesses, setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+          setHarnesses, setCatPresets, setGroupsSnapshot, applyHostStyleSnapshot, refreshAllHostsInbox,
         },
         isCurrentHost,
       ),
     );
   }, [
     subscribedHostId, sessionReady, activeHostIdRef, setTopics, setProjects,
-    setAgents, setHarnesses, setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+    setAgents, setHarnesses, setCatPresets, setGroupsSnapshot, applyHostStyleSnapshot, refreshAllHostsInbox,
   ]);
 }
 
@@ -308,6 +315,7 @@ interface UseActiveHostLoaderOptions {
   setHarnesses: React.Dispatch<React.SetStateAction<DetectedHarness[]>>;
   setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
   setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  setGroupsSnapshot: React.Dispatch<React.SetStateAction<CatGroupSnapshot | null>>;
   setHostLoadError: React.Dispatch<React.SetStateAction<string>>;
   setHandledApprovals: React.Dispatch<React.SetStateAction<Approval[]>>;
   setPendingByHost: React.Dispatch<React.SetStateAction<Record<string, MultiHostInboxEntry[]>>>;
@@ -321,6 +329,7 @@ async function fetchActiveHostDataBundle() {
     api.listProjects().catch(() => [] as Project[]),
     api.listTopics(),
     api.getInbox().catch(() => null),
+    api.getGroups().catch(() => null),
   ]);
 }
 
@@ -339,6 +348,7 @@ function useActiveHostLoader({
   setHarnesses,
   setProjects,
   setTopics,
+  setGroupsSnapshot,
   setHostLoadError,
   setHandledApprovals,
   setPendingByHost,
@@ -354,6 +364,7 @@ function useActiveHostLoader({
       setHarnesses([]);
       setProjects([]);
       setTopics([]);
+      setGroupsSnapshot(null);
       onResetEmptyHostRef.current();
       return;
     }
@@ -362,7 +373,7 @@ function useActiveHostLoader({
     try {
       await relayClient.ensureSession(reqHostId);
       if (isStale()) return;
-      const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap] =
+      const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap, groupsSnap] =
         await fetchActiveHostDataBundle();
       if (isStale()) return;
       if (styleSnap) applyHostStyleSnapshot(styleSnap, reqHostId);
@@ -373,6 +384,7 @@ function useActiveHostLoader({
       }
       setProjects(projList);
       setTopics(tpList);
+      setGroupsSnapshot(groupsSnap);
       if (inboxSnap) {
         setHandledApprovals(inboxSnap.handledApprovals ?? []);
         const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
@@ -394,7 +406,7 @@ function useActiveHostLoader({
     activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown,
     activeHostIdRef, hostLoadSeqRef, onSelectDefaultTopicRef, onResetEmptyHostRef,
     applyHostStyleSnapshot, setAgents, setHarnesses, setProjects, setTopics,
-    setHostLoadError, setHandledApprovals, setPendingByHost,
+    setGroupsSnapshot, setHostLoadError, setHandledApprovals, setPendingByHost,
   ]);
 
   useEffect(() => {
@@ -496,6 +508,7 @@ export function useMobileHostSync({
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [groupsSnapshot, setGroupsSnapshot] = useState<CatGroupSnapshot | null>(null);
   const [hostLoadError, setHostLoadError] = useState("");
   const [pendingByHost, setPendingByHost] = useState<Record<string, MultiHostInboxEntry[]>>({});
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
@@ -531,13 +544,13 @@ export function useMobileHostSync({
     activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown, activeHostSessionReady,
     activeHostIdRef, hostLoadSeqRef, onSelectDefaultTopicRef, onResetEmptyHostRef,
     applyHostStyleSnapshot: appearance.applyHostStyleSnapshot, setAgents, setHarnesses,
-    setProjects, setTopics, setHostLoadError, setHandledApprovals, setPendingByHost,
+    setProjects, setTopics, setGroupsSnapshot, setHostLoadError, setHandledApprovals, setPendingByHost,
   });
 
   useMobileHostGlobalEvents({
     subscribedHostId: activeHostId, sessionReady: activeHostSessionReady, activeHostIdRef,
     setTopics, setProjects, setAgents, setHarnesses, setCatPresets: appearance.setCatPresets,
-    applyHostStyleSnapshot: appearance.applyHostStyleSnapshot, refreshAllHostsInbox,
+    setGroupsSnapshot, applyHostStyleSnapshot: appearance.applyHostStyleSnapshot, refreshAllHostsInbox,
   });
 
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
@@ -552,7 +565,7 @@ export function useMobileHostSync({
     themeChoice: appearance.themeChoice, setThemeChoice: appearance.setThemeChoice,
     viewportStyle: appearance.viewportStyle, resolvedLocale: appearance.resolvedLocale,
     i18nCtxValue: appearance.i18nCtxValue, styleCtxVal: appearance.styleCtxVal,
-    agents, readyAgents, agentById, harnesses, projects, topics, setTopics,
+    agents, readyAgents, agentById, harnesses, projects, topics, setTopics, groupsSnapshot,
     hostLoadError, pendingByHost, handledApprovals, totalPendingCount,
     refreshAllHostsInbox, loadActiveHostData,
   };

@@ -311,6 +311,7 @@ function AgentMessageTail({
         workRefs={props.workRefs ?? []}
         topicId={env.topicId}
         agents={env.agents}
+        mentionAgents={env.mentionAgents}
         agentMap={env.agentMap}
         works={env.works}
         worksById={props.workRefs ? env.worksById : undefined}
@@ -379,7 +380,8 @@ function AgentMessageRow({
           m={m}
           timelineBlocks={view.timelineBlocks}
           topicId={env.topicId}
-          agents={env.agents}
+          agents={env.mentionAgents}
+          friendTargets={env.friendTargets}
           works={env.works}
           drawerModelLine={view.drawerModelLine}
           silentHint={silentHint}
@@ -433,7 +435,8 @@ function GroupSpeakerRow({
     <MarkdownContent
       content={m.content}
       topicId={env.topicId}
-      agents={env.agents}
+      agents={env.mentionAgents}
+      friendTargets={env.friendTargets}
       works={env.works}
       compact={!isCat}
       onOpenFile={actions.onOpenFile}
@@ -532,7 +535,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       <FriendGlassBoxRow
         m={m}
         topicId={env.topicId}
-        agents={env.agents}
+        agents={env.mentionAgents}
+        friendTargets={env.friendTargets}
         agentMap={env.agentMap}
         isHighlighted={props.isHighlighted}
         onOpenFile={actions.onOpenFile}
@@ -547,7 +551,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       <UserMessageRow
         m={m}
         topicId={env.topicId}
-        agents={env.agents}
+        agents={env.mentionAgents}
         works={env.works}
         isHighlighted={props.isHighlighted}
         isCopied={props.isCopied}
@@ -576,7 +580,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       <EventMessageRow
         m={m}
         topicId={env.topicId}
-        agents={env.agents}
+        agents={env.mentionAgents}
+        friendTargets={env.friendTargets}
         works={env.works}
         isHighlighted={props.isHighlighted}
         onOpenFile={actions.onOpenFile}
@@ -590,7 +595,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
       <ScheduleMessageRow
         m={m}
         topicId={env.topicId}
-        agents={env.agents}
+        agents={env.mentionAgents}
         works={env.works}
         isHighlighted={props.isHighlighted}
         onOpenFile={actions.onOpenFile}
@@ -606,6 +611,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
         workRefs={props.workRefs ?? []}
         topicId={env.topicId}
         agents={env.agents}
+        mentionAgents={env.mentionAgents}
         agentMap={env.agentMap}
         works={env.works}
         worksById={props.workRefs ? env.worksById : undefined}

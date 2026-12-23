@@ -1,6 +1,7 @@
 import "./ChatTimelineRow.css";
 import { useState } from "react";
 import { api, ApiError, type Agent, type Message, type Topic } from "../lib/api";
+import type { FriendChipTarget } from "../lib/composerHighlight";
 import {
   isFriendDMMessage,
   parseFriendDeviceIdFromPeerTopic,
@@ -81,6 +82,7 @@ export function FriendGlassBoxRow({
   m,
   topicId,
   agents,
+  friendTargets,
   agentMap,
   isHighlighted,
   onOpenFile,
@@ -90,6 +92,7 @@ export function FriendGlassBoxRow({
   m: Message;
   topicId: string;
   agents: Agent[];
+  friendTargets?: readonly FriendChipTarget[];
   agentMap: Map<string, Agent>;
   isHighlighted?: boolean;
   onOpenFile: (fileRef: string) => void;
@@ -134,6 +137,7 @@ export function FriendGlassBoxRow({
             content={m.content}
             topicId={topicId}
             agents={agents}
+            friendTargets={friendTargets}
             streaming={m.status === "streaming"}
             compact
             onOpenFile={onOpenFile}

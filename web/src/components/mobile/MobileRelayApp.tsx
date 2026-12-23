@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Topic, type TopicFilePreview } from "../../lib/api";
+import { api, groupIdFromTopic, type Topic, type TopicFilePreview } from "../../lib/api";
 import { openFriendTopicIfHostActive } from "../../lib/friendPrivacy";
+import { buildGroupComposerAgents, buildGroupTimelineMentionAgents } from "../../lib/groupMentions";
 import { I18nContext } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import { groupTimelineItems } from "../../lib/messagePresentation";
@@ -438,6 +439,26 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
   const { resolvedLightbox, leadAgent, agentRuntimeMetaById, timelineItems, status } =
     useMobileRelayDerived(host, session, lightboxImg);
+  const activeGroup = useMemo(() => {
+    const gid = groupIdFromTopic(session.activeTopic);
+    if (!gid) return null;
+    return host.groupsSnapshot?.groups.find((g) => g.id === gid) ?? null;
+  }, [session.activeTopic, host.groupsSnapshot]);
+  const mobileGroupDeviceId = host.groupsSnapshot?.myDeviceId ?? "";
+  const mobileTimelineMentionAgents = useMemo(
+    () =>
+      activeGroup
+        ? buildGroupTimelineMentionAgents(activeGroup, mobileGroupDeviceId, host.agents)
+        : host.agents,
+    [activeGroup, mobileGroupDeviceId, host.agents],
+  );
+  const mobileComposerAgents = useMemo(
+    () =>
+      activeGroup
+        ? buildGroupComposerAgents(activeGroup, mobileGroupDeviceId, host.agents)
+        : host.agents,
+    [activeGroup, mobileGroupDeviceId, host.agents],
+  );
 
   return (
     <I18nContext.Provider value={host.i18nCtxValue}>
@@ -457,7 +478,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
 
           <MobileTimelineView
             activeHost={host.activeHost} activeTopic={session.activeTopic} topics={host.topics}
-            agents={host.agents} harnesses={host.harnesses} agentById={host.agentById}
+            agents={host.agents} mentionAgents={mobileTimelineMentionAgents}
+            composerAgents={mobileComposerAgents} groupMembers={activeGroup?.members}
+            harnesses={host.harnesses} agentById={host.agentById}
             worksById={session.worksById} agentRuntimeMetaById={agentRuntimeMetaById}
             activeAgentStates={session.activeAgentStates} topicApprovals={session.topicApprovals}
             timelineItems={timelineItems} hasLoadedContent={status.hasLoadedContent}
