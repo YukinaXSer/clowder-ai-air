@@ -459,14 +459,16 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		Friend         string `json:"friend"`
-		Cat            string `json:"cat,omitempty"`
-		Text           string `json:"text"`
-		DisplayContent string `json:"displayContent,omitempty"`
-		ThreadID       string `json:"threadId,omitempty"`
-		TopicID        string `json:"topicId,omitempty"`
-		AgentID        string `json:"agentId,omitempty"`
-		DirectHuman    bool   `json:"directHuman,omitempty"`
+		Friend              string `json:"friend"`
+		Cat                 string `json:"cat,omitempty"`
+		Text                string `json:"text"`
+		DisplayContent      string `json:"displayContent,omitempty"`
+		ThreadID            string `json:"threadId,omitempty"`
+		BoundThreadID       string `json:"boundThreadId,omitempty"`
+		BoundFriendDeviceID string `json:"boundFriendDeviceId,omitempty"`
+		TopicID             string `json:"topicId,omitempty"`
+		AgentID             string `json:"agentId,omitempty"`
+		DirectHuman         bool   `json:"directHuman,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
@@ -510,11 +512,23 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, errors.New("目标好友与当前好友话题不匹配"))
 		return
 	}
+	resolvedThreadID := strings.TrimSpace(body.ThreadID)
+	if !body.DirectHuman && resolvedThreadID == "" {
+		boundThread := strings.TrimSpace(body.BoundThreadID)
+		boundFriend := strings.TrimSpace(body.BoundFriendDeviceID)
+		if boundThread != "" && boundFriend != "" && boundFriend == f.DeviceID && friends.IsSafeIdentifier(boundThread) {
+			resolvedThreadID = boundThread
+		} else if s.engine != nil && strings.TrimSpace(body.TopicID) != "" && strings.TrimSpace(body.AgentID) != "" {
+			if activeFriendID, activeThreadID := s.engine.ActiveFriendTurnBinding(strings.TrimSpace(body.TopicID), strings.TrimSpace(body.AgentID)); activeFriendID == f.DeviceID && activeThreadID != "" {
+				resolvedThreadID = activeThreadID
+			}
+		}
+	}
 	p := friendSendPayload{
 		FriendDeviceID: f.DeviceID,
 		TargetCat:      body.Cat,
 		Text:           strings.TrimSpace(body.Text),
-		ThreadID:       body.ThreadID,
+		ThreadID:       resolvedThreadID,
 	}
 	if !body.DirectHuman && friends.EffectiveReplyPolicy(f) == friends.ReplyPolicyAskBeforeSend {
 		s.requestFriendApproval(w, r, f, p, strings.TrimSpace(body.TopicID), body.AgentID)

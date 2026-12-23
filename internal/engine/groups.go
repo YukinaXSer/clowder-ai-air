@@ -290,7 +290,7 @@ func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName stri
 		if !ok {
 			continue
 		}
-		e.steerOrEnqueueFriendMessage(topicID, ag.ID, trigger, 0, promptText)
+		e.steerOrEnqueueFriendMessage(topicID, ag.ID, false, trigger, 0, promptText)
 	}
 }
 

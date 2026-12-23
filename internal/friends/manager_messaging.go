@@ -25,21 +25,9 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 	if text == "" {
 		return SendResult{}, errors.New("消息内容不能为空")
 	}
-	var f Friend
-	if req.FriendDeviceID != "" {
-		var ok bool
-		f, ok = m.store.getFriend(req.FriendDeviceID)
-		if !ok {
-			return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendDeviceID)
-		}
-	} else {
-		f, err = m.store.findFriendErr(req.FriendQuery)
-		if err != nil {
-			if errors.Is(err, ErrFriendNotFound) {
-				return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
-			}
-			return SendResult{}, err
-		}
+	f, err := m.resolveSendFriend(req)
+	if err != nil {
+		return SendResult{}, err
 	}
 	myCats, _ := m.ExposedCatsForFriend(ctx, f.DeviceID)
 	if len(f.ExposedCatIDs) > 0 && len(myCats) == 0 {
@@ -109,7 +97,7 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 	hop = req.Hop
 	origin = !req.IsFriendTopic
 	if threadID != "" {
-		if existing, found := m.store.findThread(threadID); found {
+		if existing, found := m.store.findThread(threadID); found && existing.FriendDeviceID == friendDeviceID {
 			if hop <= 0 {
 				hop = existing.LastHop + 1
 			}

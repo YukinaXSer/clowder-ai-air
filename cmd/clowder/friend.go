@@ -136,21 +136,28 @@ func runFriendListCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 type friendSendArgs struct {
-	apiFlag   string
-	targetCat string
-	threadID  string
-	topicID   string
-	agentID   string
-	asJSON    bool
-	showHelp  bool
-	pos       []string
+	apiFlag             string
+	targetCat           string
+	threadID            string
+	boundThreadID       string
+	boundFriendDeviceID string
+	topicID             string
+	agentID             string
+	asJSON              bool
+	showHelp            bool
+	pos                 []string
 }
 
 func parseFriendSendArgs(args []string) friendSendArgs {
+	envTopicID := strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID"))
+	envAgentID := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
 	out := friendSendArgs{
-		topicID: strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")),
-		agentID: strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID")),
+		topicID: envTopicID,
+		agentID: envAgentID,
 	}
+	explicitThread := false
+	explicitTopic := false
+	explicitAgent := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -166,19 +173,25 @@ func parseFriendSendArgs(args []string) friendSendArgs {
 			out.targetCat = strings.TrimPrefix(a, "--cat=")
 		case a == "--thread" && i+1 < len(args):
 			i++
-			out.threadID = args[i]
+			out.threadID = strings.TrimSpace(args[i])
+			explicitThread = out.threadID != ""
 		case strings.HasPrefix(a, "--thread="):
-			out.threadID = strings.TrimPrefix(a, "--thread=")
+			out.threadID = strings.TrimSpace(strings.TrimPrefix(a, "--thread="))
+			explicitThread = out.threadID != ""
 		case a == "--topic" && i+1 < len(args):
 			i++
-			out.topicID = args[i]
+			out.topicID = strings.TrimSpace(args[i])
+			explicitTopic = true
 		case strings.HasPrefix(a, "--topic="):
-			out.topicID = strings.TrimPrefix(a, "--topic=")
+			out.topicID = strings.TrimSpace(strings.TrimPrefix(a, "--topic="))
+			explicitTopic = true
 		case a == "--agent" && i+1 < len(args):
 			i++
-			out.agentID = args[i]
+			out.agentID = strings.TrimSpace(args[i])
+			explicitAgent = true
 		case strings.HasPrefix(a, "--agent="):
-			out.agentID = strings.TrimPrefix(a, "--agent=")
+			out.agentID = strings.TrimSpace(strings.TrimPrefix(a, "--agent="))
+			explicitAgent = true
 		case a == "--json":
 			out.asJSON = true
 		case a == "-h" || a == "--help":
@@ -186,6 +199,16 @@ func parseFriendSendArgs(args []string) friendSendArgs {
 			return out
 		default:
 			out.pos = append(out.pos, a)
+		}
+	}
+	topicSwitched := explicitTopic && out.topicID != envTopicID
+	agentSwitched := explicitAgent && out.agentID != envAgentID
+	if !explicitThread && !topicSwitched && !agentSwitched {
+		bt := strings.TrimSpace(os.Getenv("CLOWDER_FRIEND_THREAD_ID"))
+		bf := strings.TrimSpace(os.Getenv("CLOWDER_FRIEND_DEVICE_ID"))
+		if bt != "" && bf != "" {
+			out.boundThreadID = bt
+			out.boundFriendDeviceID = bf
 		}
 	}
 	return out
@@ -218,10 +241,19 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 	if apiURL == "" {
 		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
 	}
-	body, _ := json.Marshal(map[string]any{
-		"friend": strings.TrimSpace(parsed.pos[0]), "cat": parsed.targetCat,
-		"text": text, "threadId": parsed.threadID, "topicId": parsed.topicID, "agentId": parsed.agentID,
-	})
+	payload := map[string]any{
+		"friend":   strings.TrimSpace(parsed.pos[0]),
+		"cat":      parsed.targetCat,
+		"text":     text,
+		"threadId": parsed.threadID,
+		"topicId":  parsed.topicID,
+		"agentId":  parsed.agentID,
+	}
+	if parsed.boundThreadID != "" && parsed.boundFriendDeviceID != "" {
+		payload["boundThreadId"] = parsed.boundThreadID
+		payload["boundFriendDeviceId"] = parsed.boundFriendDeviceID
+	}
+	body, _ := json.Marshal(payload)
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Post(apiURL+"/api/v1/friends/send", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err

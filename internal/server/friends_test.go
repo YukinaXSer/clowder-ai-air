@@ -700,3 +700,206 @@ func TestFriendsHTTPReAddExistingFriendPreservesAliasAndSyncsTopicTitle(t *testi
 		t.Fatalf("expected topic title synced to 好友 · 王总, got %+v err=%v", tpAfterNew, err)
 	}
 }
+
+func TestFriendsConcurrentWorkTopicsOmittedThreadNoCrossTalk(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, rmA, fmA := setupFriendsTestServer(t, hubSrv.URL, "政东")
+	srvB, stB, rmB, fmB := setupFriendsTestServer(t, hubSrv.URL, "泽丰")
+	_, _, rmC, fmC := setupFriendsTestServer(t, hubSrv.URL, "阿澈")
+
+	for deadline := time.Now().Add(5 * time.Second); (!rmA.Status().Connected || !rmB.Status().Connected || !rmC.Status().Connected) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Pair A <-> B and B <-> C, setting replyPolicy=auto so replies send immediately.
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmA.AddByInput(ctx, cardB.FriendID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), ""); err != nil {
+		t.Fatal(err)
+	}
+	cardC, err := fmC.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.AddByInput(ctx, cardC.FriendID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fmC.AcceptRequest(ctx, rmB.Identity().DeviceID(), ""); err != nil {
+		t.Fatal(err)
+	}
+	autoPolicy := friends.ReplyPolicyAuto
+	if _, err := fmA.UpdateFriendFields(ctx, rmB.Identity().DeviceID(), nil, nil, &autoPolicy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.UpdateFriendFields(ctx, rmA.Identity().DeviceID(), nil, nil, &autoPolicy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.UpdateFriendFields(ctx, rmC.Identity().DeviceID(), nil, nil, &autoPolicy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	postSend := func(srv *Server, payload map[string]any) friends.SendResult {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/send", bytes.NewReader(raw)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/friends/send failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var res friends.SendResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || !res.Delivered {
+			t.Fatalf("bad send result: %+v err=%v", res, err)
+		}
+		return res
+	}
+
+	// 1) A creates two work topics and sends interleaved messages to B.
+	//    After sendB arrives on B, B's latest thread for A's friend topic is overwritten to resB.ThreadID.
+	workA, err := stA.CreateTopic(ctx, store.Topic{Title: "工作会话A"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workB, err := stA.CreateTopic(ctx, store.Topic{Title: "工作会话B"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resA := postSend(srvA, map[string]any{
+		"friend":  "泽丰",
+		"text":    "请回答会话A的问题",
+		"topicId": workA.ID,
+		"agentId": "banban",
+	})
+	resB := postSend(srvA, map[string]any{
+		"friend":  "泽丰",
+		"text":    "请回答会话B的问题",
+		"topicId": workB.ID,
+		"agentId": "banban",
+	})
+	if resA.ThreadID == "" || resB.ThreadID == "" || resA.ThreadID == resB.ThreadID {
+		t.Fatalf("expected distinct work threads, got A=%q B=%q", resA.ThreadID, resB.ThreadID)
+	}
+
+	friendTopicB, err := stB.GetTopicByExternalKey(ctx, store.FriendTopicExternalKey(rmA.Identity().DeviceID()))
+	if err != nil {
+		t.Fatalf("missing B friend topic for A: %v", err)
+	}
+
+	// 2) B's cat replies to A's first request WITHOUT explicit --thread, carrying only turn-bound env fields.
+	//    Even though B's latest thread is now resB.ThreadID, the reply must route back to workA via resA.ThreadID.
+	replyA := postSend(srvB, map[string]any{
+		"friend":              "政东",
+		"text":                "这是会话A的准确答案",
+		"topicId":             friendTopicB.ID,
+		"agentId":             "banban",
+		"boundThreadId":       resA.ThreadID,
+		"boundFriendDeviceId": rmA.Identity().DeviceID(),
+	})
+	if replyA.ThreadID != resA.ThreadID {
+		t.Fatalf("bound reply for A used thread %q, want %q", replyA.ThreadID, resA.ThreadID)
+	}
+
+	// 3) B's cat replies to B's request WITHOUT explicit --thread, carrying B's bound thread.
+	replyB := postSend(srvB, map[string]any{
+		"friend":              "政东",
+		"text":                "这是会话B的准确答案",
+		"topicId":             friendTopicB.ID,
+		"agentId":             "banban",
+		"boundThreadId":       resB.ThreadID,
+		"boundFriendDeviceId": rmA.Identity().DeviceID(),
+	})
+	if replyB.ThreadID != resB.ThreadID {
+		t.Fatalf("bound reply for B used thread %q, want %q", replyB.ThreadID, resB.ThreadID)
+	}
+
+	assertWorkTopicHasOnly := func(tpID, want, forbid string) {
+		t.Helper()
+		msgs, err := stA.ListMessages(ctx, tpID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundWant := false
+		for _, m := range msgs {
+			if m.PeerDirection != store.PeerDirIn {
+				continue
+			}
+			if strings.Contains(m.Content, forbid) {
+				t.Fatalf("topic %s received cross-talk reply %q", tpID, m.Content)
+			}
+			if strings.Contains(m.Content, want) {
+				foundWant = true
+			}
+		}
+		if !foundWant {
+			t.Fatalf("topic %s did not receive expected reply %q (msgs=%+v)", tpID, want, msgs)
+		}
+	}
+	assertWorkTopicHasOnly(workA.ID, "这是会话A的准确答案", "这是会话B的准确答案")
+	assertWorkTopicHasOnly(workB.ID, "这是会话B的准确答案", "这是会话A的准确答案")
+
+	// 4) Cross-friend safety: sending to friend C while bound to friend A must NOT reuse A's threadId.
+	sendToC := postSend(srvB, map[string]any{
+		"friend":              "阿澈",
+		"text":                "顺手问下阿澈",
+		"topicId":             friendTopicB.ID,
+		"agentId":             "banban",
+		"boundThreadId":       resA.ThreadID,
+		"boundFriendDeviceId": rmA.Identity().DeviceID(),
+	})
+	if sendToC.ThreadID == "" || sendToC.ThreadID == resA.ThreadID {
+		t.Fatalf("cross-friend send must allocate a fresh thread, got %q (A's thread=%q)", sendToC.ThreadID, resA.ThreadID)
+	}
+
+	// 5) Explicit threadId overrides boundThreadId.
+	explicitReply := postSend(srvB, map[string]any{
+		"friend":              "政东",
+		"text":                "显式指定回会话B",
+		"threadId":            resB.ThreadID,
+		"topicId":             friendTopicB.ID,
+		"agentId":             "banban",
+		"boundThreadId":       resA.ThreadID,
+		"boundFriendDeviceId": rmA.Identity().DeviceID(),
+	})
+	if explicitReply.ThreadID != resB.ThreadID {
+		t.Fatalf("explicit threadId must override boundThreadId, got %q want %q", explicitReply.ThreadID, resB.ThreadID)
+	}
+
+	// 6) directHuman: true must ignore boundThreadId and start a fresh thread landing in A's dedicated friend topic.
+	directSend := postSend(srvB, map[string]any{
+		"friend":              rmA.Identity().DeviceID(),
+		"text":                "本人直传新消息",
+		"topicId":             friendTopicB.ID,
+		"directHuman":         true,
+		"boundThreadId":       resA.ThreadID,
+		"boundFriendDeviceId": rmA.Identity().DeviceID(),
+	})
+	if directSend.ThreadID == "" || directSend.ThreadID == resA.ThreadID || directSend.ThreadID == resB.ThreadID {
+		t.Fatalf("directHuman send must start a fresh thread, got %q (A=%q B=%q)", directSend.ThreadID, resA.ThreadID, resB.ThreadID)
+	}
+	friendTopicA, err := stA.GetTopicByExternalKey(ctx, store.FriendTopicExternalKey(rmB.Identity().DeviceID()))
+	if err != nil {
+		t.Fatalf("expected directHuman message to land in A's dedicated friend topic: %v", err)
+	}
+	msgsDirectA, err := stA.ListMessages(ctx, friendTopicA.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDirect := false
+	for _, m := range msgsDirectA {
+		if strings.Contains(m.Content, "本人直传新消息") {
+			foundDirect = true
+		}
+	}
+	if !foundDirect {
+		t.Fatalf("directHuman message missing from A's dedicated friend topic: %+v", msgsDirectA)
+	}
+}

@@ -319,6 +319,20 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 	task := tr.task
 
 	allMsgs, _ := e.store.ListMessages(ctx, task.topicID, 0)
+	if store.IsFriendTopicExternalKey(tr.tp.ExternalKey) {
+		if trigFriendID, trigThreadID := extractFriendTriggerContext(task.trigger); trigThreadID != "" {
+			filteredMsgs := make([]store.Message, 0, len(allMsgs))
+			for _, m := range allMsgs {
+				if m.Seq > task.trigger.Seq {
+					if mFriendID, mThreadID := extractFriendTriggerContext(m); mThreadID != "" && (mThreadID != trigThreadID || mFriendID != trigFriendID) {
+						continue
+					}
+				}
+				filteredMsgs = append(filteredMsgs, m)
+			}
+			allMsgs = filteredMsgs
+		}
+	}
 	var seenIDs map[string]bool
 	if cliSessID != "" {
 		seenIDs, _ = e.store.ListSeenMessageIDs(ctx, task.topicID, tr.agent.ID)
@@ -450,6 +464,13 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 			"CLOWDER_DATA_PATH":  dataPath,
 			"CLOWDER_LOCALE":     string(tr.turnLocale),
 		}
+	}
+	if friendDeviceID, friendThreadID := extractFriendTriggerContext(task.trigger); friendDeviceID != "" && friendThreadID != "" {
+		if tr.runEnv == nil {
+			tr.runEnv = map[string]string{}
+		}
+		tr.runEnv[FriendDeviceIDEnv] = friendDeviceID
+		tr.runEnv[FriendThreadIDEnv] = friendThreadID
 	}
 	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {
 		if mkErr := os.MkdirAll(visualDir, 0700); mkErr == nil {
@@ -591,6 +612,10 @@ func (tr *turnRunner) runAttempts() {
 		)
 		tr.publishLiveUsage(nil)
 
+		runStripEnv := tr.stripEnv
+		if tr.runEnv[FriendThreadIDEnv] == "" {
+			runStripEnv = append(append([]string(nil), tr.stripEnv...), FriendThreadIDEnv, FriendDeviceIDEnv)
+		}
 		handle, runErr := tr.runner.Run(tr.ctx, runtime.RunRequest{
 			AgentID:          tr.agent.ID,
 			Model:            tr.agent.Model,
@@ -603,7 +628,7 @@ func (tr *turnRunner) runAttempts() {
 			Prompt:           tr.currentPrompt,
 			Attachments:      tr.currentAttachments,
 			Env:              tr.runEnv,
-			StripEnv:         tr.stripEnv,
+			StripEnv:         runStripEnv,
 		})
 		if runErr != nil {
 			if tr.handleStartError(runReqSessID, runErr) {

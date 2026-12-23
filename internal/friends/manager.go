@@ -2,6 +2,7 @@ package friends
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -679,4 +680,37 @@ func (m *Manager) BindFriendTopic(deviceID, topicID string) error {
 		m.notifyUpdated()
 	}
 	return err
+}
+
+func (m *Manager) resolveSendFriend(req SendRequest) (Friend, error) {
+	if req.FriendDeviceID != "" {
+		f, ok := m.store.getFriend(req.FriendDeviceID)
+		if !ok {
+			return Friend{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendDeviceID)
+		}
+		return f, nil
+	}
+	f, err := m.store.findFriendErr(req.FriendQuery)
+	if err != nil {
+		if errors.Is(err, ErrFriendNotFound) {
+			return Friend{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
+		}
+		return Friend{}, err
+	}
+	return f, nil
+}
+
+// ResolveOutgoingThread resolves and validates the threadId that would be used for req
+// without mutating thread storage or dispatching network traffic. Callers such as
+// ask_before_send approval creation use this to freeze thread routing at submission time.
+func (m *Manager) ResolveOutgoingThread(req SendRequest) (string, error) {
+	f, err := m.resolveSendFriend(req)
+	if err != nil {
+		return "", err
+	}
+	threadID, _, _, err := m.resolveOutgoingThread(f.DeviceID, req)
+	if err != nil {
+		return "", err
+	}
+	return threadID, nil
 }
