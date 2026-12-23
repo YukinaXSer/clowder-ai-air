@@ -162,12 +162,8 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 	if store.IsGroupTopicExternalKey(tr.tp.ExternalKey) && tr.channel != store.ChannelDM {
-		topicID := tr.task.topicID
-		ag := tr.agent
-		e.notifyGroupTurnState(topicID, ag, true)
-		tr.addCleanup(func() {
-			e.notifyGroupTurnState(topicID, ag, false)
-		})
+		stopGroupWorking := e.startGroupTurnWorking(tr.task.topicID, tr.agent)
+		tr.addCleanup(stopGroupWorking)
 	}
 
 	msg, ok := tr.createMessageAndPrepareEnv()

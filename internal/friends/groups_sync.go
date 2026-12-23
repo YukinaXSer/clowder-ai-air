@@ -317,6 +317,7 @@ func (m *GroupManager) reconcileRoster(ctx context.Context, groupID string, memb
 		})
 	}
 	_ = m.store.ReplaceCatGroupMembers(ctx, groupID, roster)
+	m.clearWorkingRemovedMembers(groupID, members)
 }
 
 func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGroup, rec relay.RoomMessageRecord) error {
@@ -359,6 +360,17 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 	if wire.Kind == "profile" {
 		m.notifyUpdated(ctx)
 		return nil
+	}
+	if wire.Kind == "chat" && wire.SenderKind == "cat" && strings.TrimSpace(rec.SenderDeviceID) != "" {
+		isRecent := true
+		if ts := strings.TrimSpace(rec.CreatedAt); ts != "" {
+			if createdAt, perr := time.Parse(time.RFC3339, ts); perr == nil && time.Since(createdAt) > m.workingTTLDuration() {
+				isRecent = false
+			}
+		}
+		if isRecent {
+			m.clearWorkingForCat(g.ID, rec.SenderDeviceID, wire.CatID, wire.CatName)
+		}
 	}
 	m.mu.RLock()
 	ensureTopic := m.ensureTopicFn
@@ -460,43 +472,6 @@ func (m *GroupManager) handleRelayRoomEvent(op string, payload json.RawMessage) 
 		wp.DeviceID = ev.SenderDeviceID
 		m.updateWorking(ev.RoomID, wp)
 	}
-}
-
-func (m *GroupManager) updateWorking(groupID string, wp WorkingPayload) {
-	key := wp.DeviceID + "|" + strings.ToLower(strings.TrimSpace(wp.CatName))
-	m.mu.Lock()
-	if m.workingByGroup[groupID] == nil {
-		m.workingByGroup[groupID] = make(map[string]workingEntry)
-	}
-	if wp.Working {
-		m.workingByGroup[groupID][key] = workingEntry{payload: wp, updatedAt: time.Now()}
-	} else {
-		delete(m.workingByGroup[groupID], key)
-	}
-	fn := m.onWorkingFn
-	m.mu.Unlock()
-	if fn != nil {
-		fn(groupID, m.activeWorking(groupID))
-	}
-}
-
-func (m *GroupManager) activeWorking(groupID string) []WorkingPayload {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	entries := m.workingByGroup[groupID]
-	if len(entries) == 0 {
-		return nil
-	}
-	now := time.Now()
-	out := make([]WorkingPayload, 0, len(entries))
-	for k, e := range entries {
-		if now.Sub(e.updatedAt) > workingTTL {
-			delete(entries, k)
-			continue
-		}
-		out = append(out, e.payload)
-	}
-	return out
 }
 
 // localFilePath returns the sandboxed local attachment file path for a downloaded group file.

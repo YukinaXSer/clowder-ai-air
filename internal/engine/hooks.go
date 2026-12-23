@@ -3,10 +3,14 @@ package engine
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+const defaultGroupWorkingHeartbeat = 45 * time.Second
 
 // promptHooks groups optional cross-module L0 prompt context resolvers registered by
 // the composition root (library fallback instructions, companion memory, cat friends).
@@ -21,19 +25,20 @@ type promptHooks struct {
 // turnHooks groups optional runtime, account-binding, and turn-lifecycle observers
 // registered by the composition root.
 type turnHooks struct {
-	beforeRun         func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
-	onQuotaExhausted  func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
-	defaultEffort     func(ctx context.Context, adapter, model string) string
-	effortLevels      func(agent store.Agent) []string
-	agentReadiness    func(ctx context.Context, agents []store.Agent) []store.Agent
-	onAuthFailure     func(agent store.Agent, reason string)
-	onQuotaFailure    func(agent store.Agent, reason string)
-	onTurnSuccess     func(agent store.Agent)
-	publicCompleted   func(string)
-	turnRecorder      func(TurnRecord)
-	groupTurnState    func(topicID string, agent store.Agent, working bool)
-	groupReply        func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message)
-	groupTopicRebound func(ctx context.Context, groupID, topicID string)
+	beforeRun             func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
+	onQuotaExhausted      func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
+	defaultEffort         func(ctx context.Context, adapter, model string) string
+	effortLevels          func(agent store.Agent) []string
+	agentReadiness        func(ctx context.Context, agents []store.Agent) []store.Agent
+	onAuthFailure         func(agent store.Agent, reason string)
+	onQuotaFailure        func(agent store.Agent, reason string)
+	onTurnSuccess         func(agent store.Agent)
+	publicCompleted       func(string)
+	turnRecorder          func(TurnRecord)
+	groupTurnState        func(ctx context.Context, topicID string, agent store.Agent, working bool)
+	groupWorkingHeartbeat time.Duration
+	groupReply            func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message)
+	groupTopicRebound     func(ctx context.Context, groupID, topicID string)
 }
 
 // SetBeforeRunHook registers an optional callback invoked right before launching an agent turn
@@ -111,7 +116,7 @@ func (e *Engine) SetGroupPromptResolver(fn func(topicID string, loc i18n.Locale)
 
 // SetGroupTurnHooks registers lifecycle callbacks for cat-group turns (transient working status & final text sync).
 func (e *Engine) SetGroupTurnHooks(
-	onState func(topicID string, agent store.Agent, working bool),
+	onState func(ctx context.Context, topicID string, agent store.Agent, working bool),
 	onReply func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message),
 ) {
 	e.hooks.mu.Lock()
@@ -120,12 +125,49 @@ func (e *Engine) SetGroupTurnHooks(
 	e.hooks.mu.Unlock()
 }
 
-func (e *Engine) notifyGroupTurnState(topicID string, agent store.Agent, working bool) {
+// startGroupTurnWorking broadcasts working=true immediately, periodically refreshes it while the
+// turn runs (so peers do not expire long turns), and sends working=false strictly in-order once
+// the returned stop function is called.
+func (e *Engine) startGroupTurnWorking(topicID string, agent store.Agent) func() {
 	e.hooks.mu.RLock()
 	fn := e.hooks.turns.groupTurnState
+	interval := e.hooks.turns.groupWorkingHeartbeat
 	e.hooks.mu.RUnlock()
-	if fn != nil {
-		go fn(topicID, agent, working)
+	if fn == nil {
+		return func() {}
+	}
+	if interval <= 0 {
+		interval = defaultGroupWorkingHeartbeat
+	}
+
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	var stopOnce sync.Once
+
+	go func() {
+		defer hbCancel()
+		fn(hbCtx, topicID, agent, true)
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopped:
+				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				fn(stopCtx, topicID, agent, false)
+				cancel()
+				return
+			case <-ticker.C:
+				fn(hbCtx, topicID, agent, true)
+			}
+		}
+	}()
+
+	return func() {
+		stopOnce.Do(func() {
+			hbCancel()
+			close(stopped)
+		})
 	}
 }
 

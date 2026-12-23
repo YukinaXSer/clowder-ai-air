@@ -127,42 +127,63 @@ export function GroupTopbarRight({
     const online = m.online || m.deviceId === myDeviceId;
     return m.cats.map((c) => ({ cat: c, deviceId: m.deviceId, owner, online }));
   });
+  const isCatWorking = (deviceId: string, catId: string, catName: string) =>
+    working.some(
+      (w) =>
+        w.deviceId === deviceId &&
+        ((Boolean(catId && w.catId) && w.catId?.toLowerCase() === catId.toLowerCase()) ||
+          (Boolean(catName && w.catName) &&
+            w.catName.trim().toLowerCase() === catName.trim().toLowerCase())),
+    );
+  const workingSummary = working
+    .slice(0, 2)
+    .map((w) => `${w.ownerName} · ${w.catName}`)
+    .join(" / ");
+  const workingOverflow = working.length > 2 ? ` +${working.length - 2}` : "";
+  const workingFullTitle = working.map((w) => `${w.ownerName} · ${w.catName}`).join(" / ");
 
   return (
     <>
-      {working.length > 0 ? (
-        <span className="grp-topbar-working">
+      {working.length > 0 && (
+        <span
+          className="grp-topbar-working"
+          title={L(`${workingFullTitle} 干活中`, `${workingFullTitle} working`)}
+        >
           <WorkingIndicator size={11} />
-          <span>
-            {working
-              .slice(0, 2)
-              .map((w) => `${w.ownerName} · ${w.catName}`)
-              .join(" / ")}{" "}
-            {L("干活中", "working")}
+          <span className="grp-topbar-working-text">
+            {workingSummary}
+            {workingOverflow} {L("干活中", "working")}
           </span>
         </span>
-      ) : (
-        allCats.length > 0 && (
-          <div
-            className="grp-topbar-stack"
-            title={L("悬停散开 · 点击任意猫头像直接 @", "Hover to expand · click any cat to @mention")}
-          >
-            {allCats.map(({ cat, deviceId, owner, online }) => (
+      )}
+      {allCats.length > 0 && (
+        <div
+          className="grp-topbar-stack"
+          title={L("悬停散开 · 点击任意猫头像直接 @", "Hover to expand · click any cat to @mention")}
+        >
+          {allCats.map(({ cat, deviceId, owner, online }) => {
+            const catWorking = isCatWorking(deviceId, cat.id, cat.name);
+            const statusText = catWorking
+              ? L("干活中", "working")
+              : online
+                ? L("在线", "online")
+                : L("离线", "offline");
+            return (
               <button
                 key={`${deviceId}-${cat.id || cat.name}`}
                 type="button"
-                className={`grp-topbar-cat-btn${online ? "" : " is-offline"}`}
+                className={`grp-topbar-cat-btn${online ? "" : " is-offline"}${catWorking ? " is-working" : ""}`}
                 title={L(
-                  `点击 @${owner}/${cat.name}（${online ? "在线" : "离线"}）`,
-                  `Click to @${owner}/${cat.name} (${online ? "online" : "offline"})`,
+                  `点击 @${owner}/${cat.name}（${statusText}）`,
+                  `Click to @${owner}/${cat.name} (${statusText})`,
                 )}
                 onClick={() => onMentionCat(`@${owner}/${cat.name} `)}
               >
                 <AgentAvatar agent={groupCatToAgent(cat)} size={AVATAR_SIZE.control} />
               </button>
-            ))}
-          </div>
-        )
+            );
+          })}
+        </div>
       )}
       <span className="topbar-divider" />
       <button

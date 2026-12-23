@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	workingTTL         = 2 * time.Minute
+	defaultWorkingTTL  = 2 * time.Minute
 	httpRequestTimeout = 15 * time.Second
 	maxGroupNameRunes  = 48
 	syncPageLimit      = 200
@@ -88,7 +88,10 @@ type GroupManager struct {
 	deleteTopicFn       TopicDeleter
 	onUpdatedFn         func(GroupSnapshotView)
 	onWorkingFn         func(groupID string, working []WorkingPayload)
-	workingByGroup      map[string]map[string]workingEntry // groupID -> "deviceId|catName" -> entry
+	workingTTL          time.Duration
+	workingByGroup      map[string]map[string]workingEntry // groupID -> "deviceId|catKey" -> entry
+	workingTimers       map[string]*time.Timer             // groupID -> next expiry sweep timer
+	workingTimerGen     map[string]uint64                  // groupID -> monotonic generation for timer callbacks
 	fileIndexMu         sync.Mutex
 	syncMu              sync.Mutex
 }
@@ -106,13 +109,16 @@ func NewGroupManager(st *store.Store, relayMgr *relay.Manager, attachmentsDir st
 		}
 	}
 	return &GroupManager{
-		store:          st,
-		relayMgr:       relayMgr,
-		attachmentsDir: attDir,
-		dataDir:        dataDir,
-		visualsDir:     visualsDir,
-		httpClient:     &http.Client{Timeout: httpRequestTimeout},
-		workingByGroup: make(map[string]map[string]workingEntry),
+		store:           st,
+		relayMgr:        relayMgr,
+		attachmentsDir:  attDir,
+		dataDir:         dataDir,
+		visualsDir:      visualsDir,
+		httpClient:      &http.Client{Timeout: httpRequestTimeout},
+		workingTTL:      defaultWorkingTTL,
+		workingByGroup:  make(map[string]map[string]workingEntry),
+		workingTimers:   make(map[string]*time.Timer),
+		workingTimerGen: make(map[string]uint64),
 	}
 }
 
@@ -205,6 +211,9 @@ func (m *GroupManager) Start() {
 
 // HandlePeerOnlineChange updates transient online flags when relay reports peer_status changes.
 func (m *GroupManager) HandlePeerOnlineChange(deviceID string, online bool) {
+	if !online {
+		m.clearWorkingForDevice(deviceID)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := m.store.UpdateCatGroupMemberOnline(ctx, deviceID, online); err == nil {
@@ -770,6 +779,7 @@ func (m *GroupManager) LeaveGroup(ctx context.Context, groupID string) (dissolve
 	_ = m.doHubJSON(ctx, g.HubURL, http.MethodDelete, "/relay/rooms/"+url.PathEscape(g.ID)+"/members/me", nil, &res)
 
 	topicID := g.TopicID
+	m.clearWorkingGroup(g.ID)
 	if err := m.store.DeleteCatGroup(ctx, g.ID); err != nil {
 		return res.Dissolved, err
 	}

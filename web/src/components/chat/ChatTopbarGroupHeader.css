@@ -44,15 +44,36 @@
   opacity: 0.42;
 }
 
+.grp-topbar-cat-btn.is-working {
+  z-index: 2;
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px var(--paper), 0 0 0 3px var(--blue);
+}
+
 .grp-topbar-working {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 26px;
+  max-width: 240px;
   padding: 0 9px 0 8px;
   border-radius: 999px;
   background: var(--blue-tint);
   color: var(--blue);
   font-size: 0.85714rem;
   font-weight: 500;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.grp-topbar-working-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container chat-topbar (max-width: 640px) {
+  .grp-topbar-working {
+    max-width: 150px;
+  }
 }

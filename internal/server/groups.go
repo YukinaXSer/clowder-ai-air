@@ -149,8 +149,11 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 			return engine.BuildGroupSystemPrompt(g.Name, members, loc)
 		})
 		s.engine.SetGroupTurnHooks(
-			func(topicID string, agent store.Agent, working bool) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			func(parentCtx context.Context, topicID string, agent store.Agent, working bool) {
+				if parentCtx == nil {
+					parentCtx = context.Background()
+				}
+				ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 				defer cancel()
 				g, err := s.store.GetCatGroupByTopicID(ctx, topicID)
 				if err != nil {

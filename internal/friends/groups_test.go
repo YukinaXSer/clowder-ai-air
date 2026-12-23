@@ -3,11 +3,13 @@ package friends
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -397,4 +399,155 @@ func TestGroupEmptyMyCatIDsClearsPeerCatsAndPreservesPartialUpsert(t *testing.T)
 	if len(memAOnB.Cats) != 0 {
 		t.Fatalf("expected B to see A's cats cleared after combined rename+clear, got %+v", memAOnB.Cats)
 	}
+}
+
+func TestGroupWorkingLifecycleRefreshClearAndExpiry(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-group-working")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatalf("enable rooms: %v", err)
+	}
+	defer hub.Close()
+	srv := httptest.NewServer(hub.Handler())
+	defer srv.Close()
+
+	ctx := context.Background()
+	gm, st, rm, _, _ := setupTestGroupPeer(t, srv.URL, "政东", []store.CatGroupCat{{ID: "banban", Name: "斑斑"}})
+	gm.mu.Lock()
+	gm.workingTTL = 80 * time.Millisecond
+	gm.mu.Unlock()
+
+	view, err := gm.CreateGroup(ctx, "工作状态测试群", []string{"banban"}, nil, srv.URL)
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	g, err := st.GetCatGroup(ctx, view.ID)
+	if err != nil {
+		t.Fatalf("get group: %v", err)
+	}
+
+	type workingEvt struct {
+		groupID string
+		working []WorkingPayload
+	}
+	evCh := make(chan workingEvt, 32)
+	gm.SetObservers(nil, func(groupID string, working []WorkingPayload) {
+		copied := append([]WorkingPayload(nil), working...)
+		evCh <- workingEvt{groupID: groupID, working: copied}
+	})
+
+	waitWorkingCount := func(want int, label string) []WorkingPayload {
+		t.Helper()
+		deadline := time.After(time.Second)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.groupID == g.ID && len(ev.working) == want {
+					return ev.working
+				}
+			case <-deadline:
+				t.Fatalf("%s: timed out waiting for working count=%d (current=%+v)", label, want, gm.activeWorking(g.ID))
+			}
+		}
+	}
+
+	peerDev := "peer-felix-1234"
+	catWP := WorkingPayload{
+		DeviceID:  peerDev,
+		OwnerName: "Felix",
+		CatID:     "agy-pm",
+		CatName:   "Antigravity PM",
+		Working:   true,
+	}
+
+	// 1. Working starts and heartbeat refreshes before TTL keep it alive past one TTL window.
+	gm.updateWorking(g.ID, catWP)
+	got := waitWorkingCount(1, "initial working=true")
+	if got[0].CatName != "Antigravity PM" {
+		t.Fatalf("unexpected working payload: %+v", got[0])
+	}
+	time.Sleep(45 * time.Millisecond)
+	gm.updateWorking(g.ID, catWP)
+	waitWorkingCount(1, "heartbeat refresh")
+	time.Sleep(50 * time.Millisecond)
+	if cur := gm.activeWorking(g.ID); len(cur) != 1 {
+		t.Fatalf("expected heartbeat refresh to keep cat working past initial TTL, got %+v", cur)
+	}
+
+	// 2. Stale historical cat message (older than workingTTL) must NOT clear currently active working cat.
+	staleWire, _ := json.Marshal(WireMessage{
+		Version:    1,
+		Kind:       "chat",
+		SenderKind: "cat",
+		SenderName: "Felix",
+		CatID:      "agy-pm",
+		CatName:    "Antigravity PM",
+		Text:       "很早之前的历史回复",
+	})
+	staleCt, err := SealGroupPayload(g.RoomKeyB64, g.ID, g.Epoch, staleWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gm.processIncomingRecord(ctx, g, relay.RoomMessageRecord{
+		RoomID:         g.ID,
+		Seq:            1,
+		MsgID:          "gm_old",
+		SenderDeviceID: peerDev,
+		Epoch:          g.Epoch,
+		Ciphertext:     staleCt,
+		CreatedAt:      time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("process stale record: %v", err)
+	}
+	if cur := gm.activeWorking(g.ID); len(cur) != 1 {
+		t.Fatalf("stale historical reply should not clear active working state, got %+v", cur)
+	}
+
+	// 3. Recent cat reply clears working immediately even if working=false was lost.
+	recentWire, _ := json.Marshal(WireMessage{
+		Version:    1,
+		Kind:       "chat",
+		SenderKind: "cat",
+		SenderName: "Felix",
+		CatID:      "agy-pm",
+		CatName:    "Antigravity PM",
+		Text:       "PR #269 审完了",
+	})
+	recentCt, err := SealGroupPayload(g.RoomKeyB64, g.ID, g.Epoch, recentWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gm.processIncomingRecord(ctx, g, relay.RoomMessageRecord{
+		RoomID:         g.ID,
+		Seq:            2,
+		MsgID:          "gm_recent",
+		SenderDeviceID: peerDev,
+		Epoch:          g.Epoch,
+		Ciphertext:     recentCt,
+		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("process recent record: %v", err)
+	}
+	waitWorkingCount(0, "recent cat reply clears working")
+
+	// 4. Peer going offline immediately clears its working cats.
+	gm.updateWorking(g.ID, catWP)
+	waitWorkingCount(1, "re-arm working before offline")
+	gm.HandlePeerOnlineChange(peerDev, false)
+	waitWorkingCount(0, "peer offline clears working")
+
+	// 5. Removing a member from roster clears its working cats.
+	gm.updateWorking(g.ID, catWP)
+	waitWorkingCount(1, "re-arm working before roster removal")
+	gm.reconcileRoster(ctx, g.ID, []relay.RoomMemberRecord{{
+		DeviceID: rm.Identity().DeviceID(),
+		JoinedAt: time.Now().UTC().Format(time.RFC3339),
+	}})
+	waitWorkingCount(0, "roster removal clears working")
+
+	// 6. Silent remote crash/loss actively pushes cleared state after workingTTL expires.
+	gm.updateWorking(g.ID, catWP)
+	waitWorkingCount(1, "re-arm working before TTL expiry")
+	waitWorkingCount(0, "TTL expiry actively pushes empty working state")
 }
