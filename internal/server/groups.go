@@ -92,13 +92,20 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 			return err
 		},
 		func(ctx context.Context, topicID string) error {
-			if err := s.store.DeleteTopic(ctx, topicID); err != nil {
+			tp, err := s.store.GetTopic(ctx, topicID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					if s.engine != nil {
+						s.engine.Cancel(topicID, "")
+						s.engine.CancelEndlessTimer(topicID)
+						s.engine.CleanupTopicDirs(topicID)
+					}
+					s.forgetTopic(topicID)
+					return nil
+				}
 				return err
 			}
-			if s.engine != nil {
-				s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"id": topicID}})
-			}
-			return nil
+			return s.deleteTopicAndCleanup(ctx, tp)
 		},
 		func(ctx context.Context, ev friends.IncomingMessageEvent) error {
 			return s.handleIncomingGroupMessage(ctx, mgr, ev)

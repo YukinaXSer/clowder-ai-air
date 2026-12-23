@@ -11,16 +11,27 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func setupGroupServerNode(t *testing.T, relayURL, catID, catName string) (*Server, *store.Store, *relay.Manager, *friends.GroupManager) {
 	t.Helper()
 	dir := t.TempDir()
-	srv, st := newTestSecurityServer(t)
+	dbPath := filepath.Join(dir, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("", "", dbPath)
+	srv := New(st, eng, reg)
 	if _, err := st.CreateAgent(context.Background(), store.Agent{
 		ID:        catID,
 		Name:      catName,
@@ -45,7 +56,7 @@ func setupGroupServerNode(t *testing.T, relayURL, catID, catName string) (*Serve
 	})
 	srv.SetRelayManager(rm)
 
-	gm := friends.NewGroupManager(st, rm, filepath.Join(dir, "attachments"))
+	gm := friends.NewGroupManager(st, rm, dbPath+".attachments")
 	srv.SetGroupsManager(gm)
 	return srv, st, rm, gm
 }
@@ -239,4 +250,147 @@ func TestServerCatGroupCatCafeAliasWakeAndPreview(t *testing.T) {
 	if !postRes.Routing.Explicit || len(postRes.Routing.TargetAgentIDs) != 1 || postRes.Routing.TargetAgentIDs[0] != "antigravity" {
 		t.Fatalf("expected post routing to wake antigravity, got %+v", postRes.Routing)
 	}
+}
+
+func TestLeaveGroupCleansTopicDirsAndPublishesTopicDeletedContract(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, _, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+
+	// 1. A creates group and invites B.
+	rec := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"退群清理测试群"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if err := gmA.InviteMember(context.Background(), created.ID, friends.InviteTarget{
+		DeviceID:    rmB.Identity().DeviceID(),
+		SignPub:     relay.B64U(rmB.Identity().PublicBytes()),
+		DisplayName: "老王",
+		Cats:        []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. A sends a message with an encrypted file; B syncs and downloads it to disk.
+	tmpFile := filepath.Join(t.TempDir(), "secret.txt")
+	wantBytes := []byte("top secret group plaintext")
+	if err := os.WriteFile(tmpFile, wantBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sendBody, _ := json.Marshal(map[string]any{
+		"text":      "带附件消息",
+		"filePaths": []string{tmpFile},
+	})
+	recSend := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recSend, httptest.NewRequest(http.MethodPost, "/api/v1/groups/"+created.ID+"/messages", bytes.NewReader(sendBody)))
+	if recSend.Code != http.StatusCreated {
+		t.Fatalf("send group msg status=%d body=%s", recSend.Code, recSend.Body.String())
+	}
+
+	recSync := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSync, httptest.NewRequest(http.MethodPost, "/api/v1/groups/sync", strings.NewReader("{}")))
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("sync B status=%d body=%s", recSync.Code, recSync.Body.String())
+	}
+	snapB := gmB.Snapshot(context.Background())
+	if len(snapB.Groups) != 1 || snapB.Groups[0].TopicID == "" {
+		t.Fatalf("expected B to have joined group, got %+v", snapB.Groups)
+	}
+	topicIDB := snapB.Groups[0].TopicID
+	msgsB, err := stB.ListMessages(context.Background(), topicIDB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fileURL string
+	for _, m := range msgsB {
+		if len(m.Attachments) > 0 {
+			fileURL = m.Attachments[0].URL
+		}
+	}
+	if fileURL == "" {
+		t.Fatalf("expected lazy file attachment on B, msgs=%+v", msgsB)
+	}
+	recFile := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recFile, httptest.NewRequest(http.MethodGet, fileURL, nil))
+	if recFile.Code != http.StatusOK || !bytes.Equal(recFile.Body.Bytes(), wantBytes) {
+		t.Fatalf("GET group file status=%d got=%q", recFile.Code, recFile.Body.String())
+	}
+
+	// Verify decrypted plaintext file and .group_files.json exist on disk before leaving.
+	topicAttDir, err := srvB.engine.TopicAttachmentsDir(topicIDB)
+	if err != nil {
+		t.Fatalf("TopicAttachmentsDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(topicAttDir, ".group_files.json")); err != nil {
+		t.Fatalf("expected .group_files.json to exist before leave: %v", err)
+	}
+	entriesBefore, err := os.ReadDir(topicAttDir)
+	if err != nil || len(entriesBefore) < 2 {
+		t.Fatalf("expected decrypted file and key index before leave, got entries=%v err=%v", entriesBefore, err)
+	}
+
+	// 3. Subscribe to both topic channel and GlobalTopicKey SSE before leaving.
+	globalCh, unsubGlobal := srvB.engine.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsubGlobal()
+	topicCh, unsubTopic := srvB.engine.Broker().Subscribe(topicIDB)
+	defer unsubTopic()
+
+	// 4. B leaves the group.
+	recLeave := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recLeave, httptest.NewRequest(http.MethodPost, "/api/v1/groups/"+created.ID+"/leave", strings.NewReader("{}")))
+	if recLeave.Code != http.StatusOK {
+		t.Fatalf("leave group status=%d body=%s", recLeave.Code, recLeave.Body.String())
+	}
+
+	// Topic row is deleted.
+	if _, err := stB.GetTopic(context.Background(), topicIDB); err != store.ErrNotFound {
+		t.Fatalf("expected group topic deleted after leave, got %v", err)
+	}
+
+	// Attachment dir (decrypted files + .group_files.json) is completely removed.
+	if _, err := os.Stat(topicAttDir); !os.IsNotExist(err) {
+		t.Fatalf("expected topic attachment dir %s to be deleted after leave, stat err=%v", topicAttDir, err)
+	}
+
+	// Both GlobalTopicKey and topic channel received topic_deleted with {"topicId": topicIDB} (no legacy "id" field).
+	assertTopicDeleted := func(label string, ch <-chan engine.SSEEvent) {
+		t.Helper()
+		for i := 0; i < 8; i++ {
+			select {
+			case ev := <-ch:
+				if ev.Type != "topic_deleted" {
+					continue
+				}
+				payload, ok := ev.Data.(map[string]string)
+				if !ok {
+					t.Fatalf("%s topic_deleted unexpected data type %T: %#v", label, ev.Data, ev.Data)
+				}
+				if payload["topicId"] != topicIDB {
+					t.Fatalf("%s topic_deleted topicId=%q, want %q (full=%#v)", label, payload["topicId"], topicIDB, payload)
+				}
+				if _, hasLegacyID := payload["id"]; hasLegacyID {
+					t.Fatalf("%s topic_deleted must not use legacy 'id' key: %#v", label, payload)
+				}
+				return
+			default:
+			}
+		}
+		t.Fatalf("%s did not receive topic_deleted event", label)
+	}
+	assertTopicDeleted("global", globalCh)
+	assertTopicDeleted("topic", topicCh)
 }
