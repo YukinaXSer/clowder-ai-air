@@ -470,3 +470,125 @@ func TestLookupIDFirstAndAmbiguityRejection(t *testing.T) {
 		t.Fatalf("spoofed outgoing request must not be touched when cancelling incoming by exact deviceId: %+v", snapAfterCancel.OutgoingRequests)
 	}
 }
+
+func TestCancelRequestSyncAndAcceptRejectsCancelledNoOneWayFriend(t *testing.T) {
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "小A", false, nil)
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "小B", false, nil)
+	rmC, _ := setupTestHost(t, hubSrv.URL, "陌生C", false, nil)
+	ctx := context.Background()
+
+	waitConnected(t, rmA)
+	waitConnected(t, rmB)
+	waitConnected(t, rmC)
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+	cardA, err := fmA.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Online cancel: A requests B -> B receives incoming -> A cancels -> B's incoming clears automatically.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "在线撤回测试"); err != nil || res.Status != "pending" {
+		t.Fatalf("A add B: res=%+v err=%v", res, err)
+	}
+	if len(fmB.Snapshot(ctx).IncomingRequests) != 1 {
+		t.Fatalf("expected 1 incoming request on B, got %+v", fmB.Snapshot(ctx).IncomingRequests)
+	}
+
+	// Anti-spoof: stranger C sending KindFriendCancel must be rejected and not touch A's incoming request on B.
+	spoofCancelBody, _ := json.Marshal(friendCancelPayload{ReqID: "fc_spoof"})
+	spoofCancelPkt, err := SealPacket(rmC.Identity(), devB, rmB.Identity().PublicBytes(), KindFriendCancel, spoofCancelBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.handleIncomingPacket(ctx, spoofCancelPkt, ViaRelay); !errors.Is(err, ErrUnauthorizedPeer) {
+		t.Fatalf("expected spoofed KindFriendCancel to fail with ErrUnauthorizedPeer, got %v", err)
+	}
+	if len(fmB.Snapshot(ctx).IncomingRequests) != 1 {
+		t.Fatalf("spoofed cancel must not remove valid incoming request")
+	}
+
+	if _, err := fmA.CancelRequest(ctx, devB); err != nil {
+		t.Fatalf("A cancel request: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(fmB.Snapshot(ctx).IncomingRequests) > 0 {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(fmB.Snapshot(ctx).IncomingRequests) != 0 {
+		t.Fatalf("expected B incoming request removed after A online cancel, got %+v", fmB.Snapshot(ctx).IncomingRequests)
+	}
+	if _, _, err := fmB.AcceptRequest(ctx, devA, ""); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("expected ErrRequestNotFound after synced cancel, got %v", err)
+	}
+	if len(fmA.Snapshot(ctx).Friends) != 0 || len(fmB.Snapshot(ctx).Friends) != 0 {
+		t.Fatalf("expected zero friends on both sides after cancel")
+	}
+
+	// 2) Missed/offline cancel fallback: A sends request to B, then A drops its local outgoing request
+	// without notifying B (simulating offline cancel or legacy client). When B tries to accept while A
+	// is online, A rejects KindFriendAccept -> B MUST NOT create a one-way friend and must remove the stale request.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "撤回丢失测试"); err != nil || res.Status != "pending" {
+		t.Fatalf("A second add B: res=%+v err=%v", res, err)
+	}
+	if _, _, err := fmA.store.removeOutgoingRequest(devB); err != nil {
+		t.Fatalf("simulate missed cancel on A: %v", err)
+	}
+	if len(fmB.Snapshot(ctx).IncomingRequests) != 1 {
+		t.Fatalf("expected stale incoming request still on B")
+	}
+
+	if _, _, err := fmB.AcceptRequest(ctx, devA, ""); !errors.Is(err, ErrRequestCancelled) {
+		t.Fatalf("expected ErrRequestCancelled when accepting a peer-withdrawn request, got %v", err)
+	}
+	snapB := fmB.Snapshot(ctx)
+	if len(snapB.Friends) != 0 || len(snapB.IncomingRequests) != 0 {
+		t.Fatalf("expected B to have 0 friends and 0 stale incoming requests, got friends=%+v in=%+v", snapB.Friends, snapB.IncomingRequests)
+	}
+	snapA := fmA.Snapshot(ctx)
+	if len(snapA.Friends) != 0 || len(snapA.OutgoingRequests) != 0 {
+		t.Fatalf("expected A to remain clean with 0 friends and 0 outgoing requests, got %+v", snapA)
+	}
+
+	// 3) Stale incoming request during mutual-add shortcut: if B has a stale incoming request from A
+	// (A already withdrew offline) and B proactively adds A by FriendID, B cleans the stale incoming
+	// and falls through to send a fresh request instead of failing or creating a one-way friend.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "互加回退测试"); err != nil || res.Status != "pending" {
+		t.Fatalf("A third add B: res=%+v err=%v", res, err)
+	}
+	if _, _, err := fmA.store.removeOutgoingRequest(devB); err != nil {
+		t.Fatal(err)
+	}
+	resBAddA, err := fmB.AddByInput(ctx, cardA.FriendID, "", "反加一次")
+	if err != nil || resBAddA.Status != "pending" {
+		t.Fatalf("expected B AddByInput to fall through to fresh pending request after stale incoming cleared, got res=%+v err=%v", resBAddA, err)
+	}
+	if len(fmB.Snapshot(ctx).Friends) != 0 || len(fmA.Snapshot(ctx).IncomingRequests) != 1 {
+		t.Fatalf("expected fresh pending request on A and no one-way friend on B: snapB=%+v snapA=%+v", fmB.Snapshot(ctx), fmA.Snapshot(ctx))
+	}
+
+	// 4) KindFriendCancel from an already-accepted friend must never delete the friend.
+	if _, _, err := fmA.AcceptRequest(ctx, devB, ""); err != nil {
+		t.Fatalf("A accept B: %v", err)
+	}
+	cancelFromFriendBody, _ := json.Marshal(friendCancelPayload{ReqID: "fc_friend"})
+	cancelFromFriendPkt, err := SealPacket(rmA.Identity(), devB, rmB.Identity().PublicBytes(), KindFriendCancel, cancelFromFriendBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.handleIncomingPacket(ctx, cancelFromFriendPkt, ViaRelay); !errors.Is(err, ErrUnauthorizedPeer) {
+		t.Fatalf("expected KindFriendCancel without pending incoming request to return ErrUnauthorizedPeer, got %v", err)
+	}
+	if len(fmB.Snapshot(ctx).Friends) != 1 {
+		t.Fatalf("KindFriendCancel must never remove an existing friend")
+	}
+}

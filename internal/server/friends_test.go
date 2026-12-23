@@ -505,3 +505,101 @@ func TestFriendsHTTPLookupIDFirstAndAmbiguousReturns400(t *testing.T) {
 		t.Fatalf("expected 400 for ambiguous send, got %d %s", recSend.Code, recSend.Body.String())
 	}
 }
+
+func TestFriendsHTTPCancelSyncAndAcceptConflictOnCancelled(t *testing.T) {
+	t.Parallel()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, _, rmA, _ := setupFriendsTestServer(t, hubSrv.URL, "小A")
+	srvB, _, rmB, _ := setupFriendsTestServer(t, hubSrv.URL, "小B")
+
+	recCard := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recCard, httptest.NewRequest(http.MethodGet, "/api/v1/friends/card", nil))
+	var card friends.FriendCard
+	if err := json.Unmarshal(recCard.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (!rmA.Status().Connected || !rmB.Status().Connected) {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+
+	// 1) A adds B, then cancels via HTTP DELETE -> B's incomingRequests clears automatically.
+	addBody, _ := json.Marshal(map[string]string{"code": card.FriendID})
+	recAdd := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recAdd, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAdd.Code != http.StatusOK {
+		t.Fatalf("A add B failed: %d %s", recAdd.Code, recAdd.Body.String())
+	}
+	recCancel := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recCancel, httptest.NewRequest(http.MethodDelete, "/api/v1/friends/requests/"+devB, nil))
+	if recCancel.Code != http.StatusOK {
+		t.Fatalf("A cancel failed: %d %s", recCancel.Code, recCancel.Body.String())
+	}
+
+	clearDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(clearDeadline) {
+		recSnap := httptest.NewRecorder()
+		srvB.Handler().ServeHTTP(recSnap, httptest.NewRequest(http.MethodGet, "/api/v1/friends", nil))
+		var snap friends.SnapshotView
+		_ = json.Unmarshal(recSnap.Body.Bytes(), &snap)
+		if len(snap.IncomingRequests) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	recSnapB := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSnapB, httptest.NewRequest(http.MethodGet, "/api/v1/friends", nil))
+	var snapB friends.SnapshotView
+	_ = json.Unmarshal(recSnapB.Body.Bytes(), &snapB)
+	if len(snapB.IncomingRequests) != 0 {
+		t.Fatalf("expected B incomingRequests cleared over HTTP, got %+v", snapB.IncomingRequests)
+	}
+
+	// 2) A adds B again; pause B's relay while A cancels so cancel notification does not reach B,
+	// then reconnect B and verify POST /accept returns 409 Conflict without creating a one-way friend.
+	recAdd2 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recAdd2, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAdd2.Code != http.StatusOK {
+		t.Fatalf("A second add B failed: %d %s", recAdd2.Code, recAdd2.Body.String())
+	}
+	// Disconnect B from relay temporarily while A cancels.
+	rmB.Close()
+	offDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(offDeadline) && hub.OnlineDeviceCount() > 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	recCancel2 := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recCancel2, httptest.NewRequest(http.MethodDelete, "/api/v1/friends/requests/"+devB, nil))
+	if recCancel2.Code != http.StatusOK {
+		t.Fatalf("A offline cancel failed: %d %s", recCancel2.Code, recCancel2.Body.String())
+	}
+
+	// Reconnect B to relay.
+	rmB.Start()
+	reconnDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(reconnDeadline) && !rmB.Status().Connected {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !rmB.Status().Connected {
+		t.Fatalf("B did not reconnect to relay")
+	}
+
+	recAcc := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recAcc, httptest.NewRequest(http.MethodPost, "/api/v1/friends/requests/"+devA+"/accept", strings.NewReader("{}")))
+	if recAcc.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when accepting cancelled request, got %d %s", recAcc.Code, recAcc.Body.String())
+	}
+	recSnapAfter := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSnapAfter, httptest.NewRequest(http.MethodGet, "/api/v1/friends", nil))
+	var snapAfter friends.SnapshotView
+	_ = json.Unmarshal(recSnapAfter.Body.Bytes(), &snapAfter)
+	if len(snapAfter.Friends) != 0 || len(snapAfter.IncomingRequests) != 0 {
+		t.Fatalf("expected B clean after rejected accept, got friends=%+v in=%+v", snapAfter.Friends, snapAfter.IncomingRequests)
+	}
+}

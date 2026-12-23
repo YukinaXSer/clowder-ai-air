@@ -445,6 +445,8 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		return m.handleFriendAccept(id, peek.FromDeviceID, raw, via)
 	case KindFriendReject:
 		return m.handleFriendReject(id, peek.FromDeviceID, raw)
+	case KindFriendCancel:
+		return m.handleFriendCancel(id, peek.FromDeviceID, raw)
 	}
 
 	friend, ok := m.store.getFriend(peek.FromDeviceID)

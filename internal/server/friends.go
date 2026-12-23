@@ -281,6 +281,10 @@ func (s *Server) handleAcceptFriendRequest(w http.ResponseWriter, r *http.Reques
 			writeErr(w, http.StatusNotFound, err)
 			return
 		}
+		if errors.Is(err, friends.ErrRequestCancelled) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

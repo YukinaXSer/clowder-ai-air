@@ -21,6 +21,7 @@ var (
 	ErrInvalidReply        = errors.New("unauthenticated or invalid peer reply")
 	ErrRequestNotFound     = errors.New("friend request not found")
 	ErrAmbiguousRequest    = errors.New("ambiguous friend request query")
+	ErrRequestCancelled    = errors.New("对方已撤回该好友申请")
 	ErrRequestsDisabled    = errors.New("对方暂未开启接收好友申请")
 	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
 	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
@@ -214,6 +215,10 @@ type friendAcceptAckPayload struct {
 }
 
 type friendRejectPayload struct {
+	ReqID string `json:"reqId"`
+}
+
+type friendCancelPayload struct {
 	ReqID string `json:"reqId"`
 }
 
