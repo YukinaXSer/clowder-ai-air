@@ -38,12 +38,15 @@
   justify-content: flex-end;
   gap: 11px;
   min-width: 0;
-  max-width: 100%;
+  /* Cap width on the row-level wrapper (bubble + 11px gap + 36px avatar) rather than
+     putting a percentage max-width on .msg-user inside this shrink-to-fit flex box,
+     which would shrink even short messages by ~24% and force premature line wraps. */
+  max-width: min(calc(76% + 47px), 667px);
 }
 
 .msg-user-main > .msg-user {
   align-self: auto;
-  max-width: min(76%, 620px);
+  max-width: none;
 }
 
 .msg-user-avatar {
@@ -168,10 +171,7 @@
 
   .msg-user-main {
     gap: 8px;
-  }
-
-  .msg-user-main > .msg-user {
-    max-width: calc(100% - 44px);
+    max-width: 100%;
   }
 
   .msg-user-actions {
