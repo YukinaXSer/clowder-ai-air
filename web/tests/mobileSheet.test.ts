@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   buildSafeDownloadHref,
@@ -221,16 +220,6 @@ test("isUncertainSendError flags all relay/transport disconnects and timeouts", 
   }
 });
 
-test("MobileComposer remounts textarea by epoch on send and never silently stuffs failed text back", () => {
-  const src = readFileSync(new URL("../src/components/mobile/MobileComposer.tsx", import.meta.url), "utf8");
-  assert.match(src, /key=\{`\$\{draftKey\}:\$\{inputEpoch\}`\}/);
-  assert.match(src, /inputEpochRef\.current\s*=\s*nextEpoch/);
-  // Ensure catch block uses recovery banner instead of silently calling onDraftChange({ text: raw ... })
-  const catchSlice = src.slice(src.indexOf("} catch (err) {"), src.indexOf("} finally {"));
-  assert.ok(catchSlice.includes("setFailedRecoverDraft("));
-  assert.equal(catchSlice.includes("onDraftChange("), false);
-});
-
 test("parseFileRefRange extracts clean paths and optional line ranges", () => {
   assert.deepEqual(parseFileRefRange("web/src/App.tsx:42-68"), {
     path: "web/src/App.tsx",
@@ -254,42 +243,6 @@ test("parseFileRefRange extracts clean paths and optional line ranges", () => {
   assert.deepEqual(parseFileRefRange("web/src/main.tsx"), {
     path: "web/src/main.tsx",
   });
-});
-
-test("MobileTopicSettingsSheet initializes drafts only on open or topic switch, surviving SSE topic updates", () => {
-  const src = readFileSync(
-    new URL("../src/components/mobile/MobileTopicSettingsSheet.tsx", import.meta.url),
-    "utf8",
-  );
-  // MobileNewTopicSheet must guard initialization with open false->true transition, not activeTopic.projects identity.
-  assert.match(src, /const wasOpenRef = useRef\(false\)/);
-  assert.match(src, /if \(open && !wasOpenRef\.current\)/);
-  assert.doesNotMatch(src, /\[open,\s*activeTopic\?\.projects\]/);
-
-  // MobileTopicSettingsSheet must key draft reset to topic ID changes rather than raw activeTopic object identity.
-  assert.match(src, /const initializedTopicIdRef = useRef\(""\)/);
-  assert.match(src, /initializedTopicIdRef\.current !== activeTopic\.id/);
-});
-
-test("useMobileTopicSession guards loadOlderMessages with session epoch and active host/topic key", () => {
-  const src = readFileSync(
-    new URL("../src/components/mobile/useMobileTopicSession.ts", import.meta.url),
-    "utf8",
-  );
-  assert.match(src, /const sessionEpochRef = useRef\(0\)/);
-  assert.match(src, /const activeSessionKeyRef = useRef\(""\)/);
-  assert.match(src, /const loadingOlderEpochRef = useRef<number \| null>\(null\)/);
-  // Switching topics must immediately invalidate in-flight pagination before effect cleanup runs.
-  const selectSlice = src.slice(src.indexOf("const selectTopic = useCallback"), src.indexOf("const handleSendMessage"));
-  assert.match(selectSlice, /sessionEpochRef\.current \+= 1/);
-  assert.match(selectSlice, /activeSessionKeyRef\.current =/);
-  // handleLoadOlderMessages must discard stale responses before touching messages, cache, pagination, or scroll anchor.
-  const olderSlice = src.slice(src.indexOf("const handleLoadOlderMessages"), src.indexOf("const selectTopic = useCallback"));
-  const awaitIdx = olderSlice.indexOf("await api.listMessages(");
-  const firstStaleIdx = olderSlice.indexOf("if (isStale()) return;", awaitIdx);
-  const captureAnchorIdx = olderSlice.indexOf("onCapturePrependAnchor()", awaitIdx);
-  assert.ok(awaitIdx > 0 && firstStaleIdx > awaitIdx && firstStaleIdx < captureAnchorIdx);
-  assert.match(olderSlice, /finally\s*\{[\s\S]*if \(!isStale\(\)\)/);
 });
 
 test("mobile group files stay out of the relay image viewer", () => {

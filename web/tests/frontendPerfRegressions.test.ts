@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { captureTimelineSnapshot } from "../src/components/chat/chatTimelineScrollHelpers.ts";
 import {
@@ -395,38 +394,6 @@ test("resolveStreamingMarkdownThrottleMs keeps short replies at 0ms and scales s
   assert.ok(resolveStreamingMarkdownThrottleMs(22800) >= resolveStreamingMarkdownThrottleMs(8000));
 });
 
-test("MarkdownContent isolates ReactMarkdown behind React.memo and avoids duplicate short-text state updates", () => {
-  const src = readFileSync(
-    new URL("../src/components/markdown/MarkdownContent.tsx", import.meta.url),
-    "utf8",
-  );
-  // ReactMarkdown must only be rendered inside a memoized segment wrapper so throttled
-  // long-text rerenders never re-parse unchanged seg.text.
-  const reactMdMatches = src.match(/<ReactMarkdown\b/g) ?? [];
-  assert.equal(reactMdMatches.length, 1);
-  const memoSegStart = src.indexOf("const MemoizedMarkdownSegment = memo(");
-  const innerStart = src.indexOf("function MarkdownContentInner(");
-  const reactMdPos = src.indexOf("<ReactMarkdown");
-  assert.ok(memoSegStart > 0 && innerStart > memoSegStart);
-  assert.ok(
-    reactMdPos > memoSegStart && reactMdPos < innerStart,
-    "ReactMarkdown must live inside MemoizedMarkdownSegment",
-  );
-  assert.match(src, /<MemoizedMarkdownSegment\b/);
-  // Dynamic external metadata (topic titles, works, basePath, streaming state, mentions) must
-  // invalidate MemoizedMarkdownSegment even when markdown text is unchanged.
-  assert.match(src, /renderContextToken=\{renderContextToken\}/);
-  for (const dep of ["topicId", "basePath", "streaming", "mentionAliasTable", "worksBySlug", "topicLinkCtx.topicTitles"]) {
-    assert.ok(
-      src.includes(dep),
-      `MarkdownContent renderContextToken must track dynamic dependency ${dep}`,
-    );
-  }
-  // Pass-through mode keeps throttled state as null so short streaming replies never trigger a second render.
-  assert.match(src, /useState<string \| null>\(null\)/);
-  assert.match(src, /setThrottledContent\(\(prev\) => \(prev === null \? null : null\)\)/);
-});
-
 // ---------------------------------------------------------------------------
 // P2-3: WorkCard off-screen HTML iframe unmounting
 // ---------------------------------------------------------------------------
@@ -743,27 +710,6 @@ test("sortTimelineMessages returns input reference directly when already ordered
 // ---------------------------------------------------------------------------
 // P3-3: MessageInfo reads all layout before writing styles
 // ---------------------------------------------------------------------------
-
-test("ChatTimelineRow MessageInfo performs all layout reads before style mutations", () => {
-  const src = readFileSync(new URL("../src/components/ChatTimelineRow.tsx", import.meta.url), "utf8");
-  const start = src.indexOf("function MessageInfo(");
-  assert.notEqual(start, -1);
-  const body = src.slice(start, src.indexOf("function AgentMessageFooter(", start));
-  const lastRead = Math.max(
-    body.lastIndexOf("getBoundingClientRect"),
-    body.lastIndexOf("offsetWidth"),
-    body.lastIndexOf("offsetHeight"),
-  );
-  const firstWrite = Math.min(
-    body.indexOf("pop.style."),
-    body.indexOf("pop.classList."),
-  );
-  assert.ok(lastRead > 0 && firstWrite > 0, "expected both reads and writes in MessageInfo");
-  assert.ok(
-    lastRead < firstWrite,
-    `MessageInfo must complete all layout reads before mutating styles (lastRead=${lastRead}, firstWrite=${firstWrite})`,
-  );
-});
 
 test("desktop message pagination merges prepended pages without duplicates and preserves loaded history across reconnect snapshots", () => {
   const older = [

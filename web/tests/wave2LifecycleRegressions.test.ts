@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { Work } from "../src/lib/api/types.ts";
 import { buildWorkSyncKey, resolveWorkLiveSyncState } from "../src/lib/workPreviewSync.ts";
@@ -73,36 +72,4 @@ test("resolveWorkLiveSyncState preserves dirty title draft and user-selected his
     }),
     { nextTitleDraft: "third", nextSelectedVersion: 3 },
   );
-});
-
-test("AddAccountModal cancels late startAddAccount responses and isolates OAuth polling/success from parent rerenders", () => {
-  const src = readFileSync(
-    new URL("../src/components/accounts/AddAccountModal.tsx", import.meta.url),
-    "utf8",
-  );
-  // Late startAddAccount responses after unmount or switch must cancel the backend login flow immediately.
-  assert.match(src, /const flowSessionRef = useRef\(0\)/);
-  assert.match(src, /const mountedRef = useRef\(true\)/);
-  assert.match(
-    src,
-    /if \(!mountedRef\.current \|\| flowSessionRef\.current !== session\)\s*\{\s*void api\.cancelHarnessLogin\(flow\.flowId\)/,
-  );
-  // Polling interval effect must depend only on [flowId, isFlowActive], not volatile parent callbacks.
-  assert.match(src, /window\.setInterval\([\s\S]*?\}, 650\);\s*return \(\) => window\.clearInterval\(timer\);\s*\}, \[flowId, isFlowActive\]\);/);
-  // Terminal completion must execute at most once per flowId and verify session after async reload.
-  assert.match(src, /if \(handledTerminalFlowIdRef\.current === flowId\) return;/);
-  assert.match(src, /if \(!mountedRef\.current \|\| flowSessionRef\.current !== session\) return;/);
-});
-
-test("PluginAddPopover runs auto-focus only on open transition and decouples close listeners from onClose identity", () => {
-  const src = readFileSync(
-    new URL("../src/components/plugins/PluginAddPopover.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(src, /const onCloseRef = useRef\(onClose\)/);
-  assert.match(
-    src,
-    /useEffect\(\(\) => \{\s*if \(!open\) return;\s*const raf = requestAnimationFrame\(\(\) => sourceInputRef\.current\?\.focus\(\)\);\s*return \(\) => cancelAnimationFrame\(raf\);\s*\}, \[open\]\);/,
-  );
-  assert.match(src, /\}, \[open, addBtnRef\]\);/);
 });

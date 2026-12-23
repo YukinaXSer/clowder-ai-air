@@ -26,36 +26,6 @@ function stripCssComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
-test("SettingsHeader stylesheet preserves 56px min-height, vertical padding, and wrapping", () => {
-  const css = stripCssComments(
-    fs.readFileSync(path.join(SRC_DIR, "ui/SettingsHeader.css"), "utf8"),
-  );
-  const headMatch = css.match(/\.settings-head\s*\{([\s\S]*?)\}/);
-  assert.ok(headMatch, "SettingsHeader.css must define .settings-head");
-  assert.match(headMatch[1], /\bmin-height\s*:\s*56px\b/);
-  assert.doesNotMatch(headMatch[1], /(?:^|[;\s])height\s*:/);
-  assert.match(headMatch[1], /\bpadding\s*:\s*[1-9]\d*px\s+24px\b/);
-  assert.match(headMatch[1], /\bflex-wrap\s*:\s*wrap\b/);
-});
-
-test("SettingsHeader breadcrumb parent, separator, and current crumb share a unified font-size", () => {
-  const css = stripCssComments(
-    fs.readFileSync(path.join(SRC_DIR, "ui/SettingsHeader.css"), "utf8"),
-  );
-  const extractFontSize = (selector: string): string => {
-    const m = css.match(new RegExp(`\\.${selector}\\s*\\{([\\s\\S]*?)\\}`));
-    assert.ok(m, `SettingsHeader.css must define .${selector}`);
-    const fsMatch = m[1].match(/\bfont-size\s*:\s*([^;]+);/);
-    assert.ok(fsMatch, `.${selector} must explicitly declare font-size`);
-    return fsMatch[1].trim();
-  };
-  const backSize = extractFontSize("settings-head-back");
-  const sepSize = extractFontSize("settings-head-sep");
-  const crumbSize = extractFontSize("settings-head-crumb");
-  assert.equal(sepSize, backSize, "breadcrumb separator must match parent back font-size");
-  assert.equal(crumbSize, backSize, "breadcrumb current title must match parent back font-size");
-});
-
 test("guard: only SettingsHeader.tsx may render .settings-head markup", () => {
   const violations: string[] = [];
   for (const file of walkFiles(SRC_DIR, [".ts", ".tsx"])) {
@@ -117,34 +87,5 @@ test("guard: every standalone *SettingsTab.tsx and SettingsModal.tsx uses <Setti
     missing,
     [],
     `Settings tabs must render the shared <SettingsHeader />:\n${missing.join("\n")}`,
-  );
-});
-
-test("guard: settings tab scroll bodies fill the modal width without narrow left-pinned max-width caps", () => {
-  const settingsCssFiles = [
-    "components/SettingsModal.css",
-    "components/GeneralSettingsTab.css",
-    "components/AccountsSettingsTab.css",
-    "components/CLIToolsSettingsTab.css",
-    "components/PluginsSettingsTab.css",
-    "components/IngressSettingsTab.css",
-    "components/DevicesSettingsTab.css",
-    "components/StorageSettingsTab.css",
-    "components/FeedbackView.css",
-  ];
-  const BODY_CHILD_CAP_RE =
-    /(?:\.settings-body(?:[a-z0-9_.-]*)|\.ingress-scroll|\.storage-body|\.cli-body|\.plg-body|\.devices-scroll|\.member-detail-scroll)\s*>\s*(?:\*|:not\([^)]*\))\s*\{[^{}]*\bmax-width\s*:\s*\d+(?:\.\d+)?px/g;
-
-  const violations: string[] = [];
-  for (const rel of settingsCssFiles) {
-    const css = stripCssComments(fs.readFileSync(path.join(SRC_DIR, rel), "utf8"));
-    for (const m of css.matchAll(BODY_CHILD_CAP_RE)) {
-      violations.push(`${rel}: ${m[0].replace(/\s+/g, " ").trim()}`);
-    }
-  }
-  assert.deepEqual(
-    violations,
-    [],
-    `Settings scroll bodies must adapt fluidly to .settings-content width instead of hardcoding narrow max-width on children:\n${violations.join("\n")}`,
   );
 });

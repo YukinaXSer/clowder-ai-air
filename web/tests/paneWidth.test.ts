@@ -98,31 +98,9 @@ test("centered reading edges follow the pointer and respect available space", ()
 });
 
 import { showReadingHandles } from "../src/lib/paneWidth.ts";
-import { readFileSync } from "node:fs";
 
 test("reading handles hide behind overlays and with little drag room", () => {
   assert.equal(showReadingHandles(960, true), false);
   assert.equal(showReadingHandles(504, false), false);
   assert.equal(showReadingHandles(960, false), true);
-});
-
-test("both draft containers share the reading preference", () => {
-  const css = readFileSync(new URL("../src/components/NewTopicDraft.css", import.meta.url), "utf8");
-  for (const selector of [".draft-stage-inner", ".draft-dock-inner"]) {
-    const rule = css.split(selector)[1].split("}")[0];
-    assert.match(rule, /max-width: var\(--reading-pref, 720px\)/);
-  }
-});
-
-test("reading handles stay anchored beside the composer with neutral hover and drag-only accent", () => {
-  const chatPane = readFileSync(new URL("../src/components/chat/ChatPane.tsx", import.meta.url), "utf8");
-  assert.match(chatPane, /<div className="composer-stage">\s*<ReadingHandles/);
-  assert.doesNotMatch(chatPane, /<div className="timeline-stage">\s*<ReadingHandles/);
-
-  const css = readFileSync(new URL("../src/components/ReadingHandles.css", import.meta.url), "utf8");
-  const hoverRule = css.split(".is-reading:hover::after")[1].split("}")[0];
-  assert.doesNotMatch(hoverRule, /var\(--blue\)/);
-  const dragRule = css.split(".is-reading.is-dragging::after")[1].split("}")[0];
-  assert.match(dragRule, /var\(--blue\)/);
-  assert.doesNotMatch(css, /\.timeline-stage::(?:before|after)/);
 });

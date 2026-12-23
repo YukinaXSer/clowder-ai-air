@@ -18,7 +18,7 @@
 - **Windows 跨端兼容**：后台子进程一律用 `procutil.Command`/`CommandContext` 或 `procutil.HideWindow`；URL / `io/fs` 只用 `path` 不用 `filepath`；路径比较与真实路径解析用 `procutil.SamePath`/`HasPathPrefix`/`PathKey`/`EvalPath`（禁直调 `filepath.EvalSymlinks`）；`os.Symlink` 失败须回退复制；PowerShell 强制 UTF-8；前端禁硬编码裸 `⌘`。由 `TestWindowsCompat*`、`web/tests/windowsCompat.test.ts` 与 `make test` 硬拦；改动涉及 `procutil`、路径/FS/附件/作品、`scheduler`、`plugins`、`updater` 或跨平台测试断言时，合 `main` 前必跑 `make test-windows-changed`。
 - **同类横扫与守卫沉淀**：修复边界校验、安全隔离、跨平台或生命周期缺陷时，合入前须 `grep` 全仓同类调用点并顺手同治（或写明核查结论），优先沉淀为 AST/契约守卫防同类复发。
 - **成员展示一律用头像**：前端展示、单选或多选团队成员统一复用 `<AgentAvatar />`，以透明度/角标/tooltip 区分状态，禁止纯文字胶囊或仅色点。
-- **前端分层与静态门禁**：`web/src/*` 零模块循环依赖、基础层（`web/src/lib` 禁反引上层，`web/src/ui` 仅可依赖 `web/src/lib`）单向依赖与跨文件重复代码棘轮由 `health-check` 硬拦；JS/TS/React 正确性（含 `rules-of-hooks`）与未使用代码由 `pnpm lint`（`oxlint`）+ 严格 `tsc` 硬拦；样式/跨端/国际化/插件宿主红线由 `web/tests/*Guard*.test.ts` 与 `cssStructure.test.ts` 守卫。
+- **前端分层与静态门禁**：`web/src/*` 零模块循环依赖、基础层（`web/src/lib` 禁反引上层，`web/src/ui` 仅可依赖 `web/src/lib`）单向依赖与跨文件重复代码棘轮由 `health-check` 硬拦；JS/TS/React 正确性（含 `rules-of-hooks`）与未使用代码由 `pnpm lint`（`oxlint`）+ 严格 `tsc` 硬拦；样式/跨端/国际化/插件宿主红线由 `web/tests/*Guard*.test.ts` 与 `cssStructure.test.ts` 守卫（仅守全仓级不变量，禁为单次 UI 像素或具体组件 JSX/CSS 写法补源码正则测试）。
 - **流式与 SQLite 热路径预算**：SSE 仅在传输层短窗口合并 Flush（禁后端合并正文 delta 或改写 `streamRev`），Broker 满队须发 `resync` 拉齐快照；SQLite 流式进度刷盘禁触发 `messages_fts` 写入，流式热路径禁 $O(N^2)$ 全量字符串/rune 拷贝；新增高频读接口须保持 $O(1)$ 查询数与分页上限，新增前后端代码须过 `health-check` Go AST 性能红线、`perfGuard.test.ts` 与首屏体积预算（`bundle_budget.mjs`）。
 
 ## 底座架构决策（ADR 001–007）

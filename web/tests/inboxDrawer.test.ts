@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import type { Approval, Message, Topic } from "../src/lib/api.ts";
 import {
@@ -10,8 +8,6 @@ import {
   resolveTopicAttentionTargets,
   resolveTopicPrimaryAttentionMessageId,
 } from "../src/lib/inbox.ts";
-
-const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
 function makeTopic(overrides: Partial<Topic>): Topic {
   return {
@@ -99,34 +95,6 @@ test("computeInboxPopoverPosition anchors beside sidebar button and clamps to vi
   assert.equal(fallback.top, 56);
 });
 
-test("InboxDrawer renders as floating portal popover and App closes it on navigation", () => {
-  const drawerSrc = fs.readFileSync(path.join(SRC_DIR, "components/InboxDrawer.tsx"), "utf8");
-  const drawerCss = fs.readFileSync(path.join(SRC_DIR, "components/InboxDrawer.css"), "utf8");
-  const appSrc = fs.readFileSync(path.join(SRC_DIR, "App.tsx"), "utf8");
-
-  assert.doesNotMatch(drawerSrc, /ApprovalWorks|ApprovalPreview|onPreview/);
-  assert.match(drawerSrc, /onSelectEntry\(\{[^}]*topicId: entry.topicId/);
-  assert.match(drawerSrc, /onSelectEntry\(\{[^}]*topicId: a.topicId/);
-  assert.match(drawerSrc, /createPortal\(/, "InboxDrawer must portal to body so it overlays without shrinking chat");
-  assert.match(drawerSrc, /pointerdown/, "InboxDrawer must close on outside pointerdown");
-  assert.match(drawerSrc, /e\.key === "Escape"/, "InboxDrawer must close on Escape");
-  assert.match(drawerCss, /\.inbox-drawer\s*\{[\s\S]*position:\s*fixed;/, ".inbox-drawer must be fixed-positioned popover");
-
-  for (const fnName of [
-    "openTopicById",
-    "openWorkLibrary",
-    "openLibraryView",
-    "openUsageView",
-    "openDataView",
-    "openSchedulesView",
-    "returnToChatView",
-  ]) {
-    const match = appSrc.match(new RegExp(`const ${fnName} = useCallback\\([\\s\\S]*?\\}, \\[`));
-    assert.ok(match, `expected ${fnName} in App.tsx`);
-    assert.match(match[0], /setInboxOpen\(false\)/, `${fnName} must close inbox popover`);
-  }
-});
-
 test("inbox entries keep the attached version from the originating decision", () => {
   const payloadJson = JSON.stringify({ workRefs: [{ workId: "wk_1", version: 1 }] });
   const [entry] = buildInboxPendingEntries([makeApproval({ kind: "decision", payloadJson })], []);
@@ -205,23 +173,6 @@ test("resolveTopicAttentionTargets prioritizes newest pending approvals, attenti
   assert.deepEqual(resolveTopicAttentionTargets(makeTopic({ id: "t-1", status: "needs_reply", archived: true }), pending, msgs), []);
 });
 
-test("desktop topbar, notifications, and mobile inbox wire focusMessageId cleanly", () => {
-  const attentionTagSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/TopbarAttentionTag.tsx"), "utf8");
-  const globalEvSrc = fs.readFileSync(path.join(SRC_DIR, "hooks/useGlobalEventStream.ts"), "utf8");
-  const mobileInboxSrc = fs.readFileSync(path.join(SRC_DIR, "components/mobile/MobileInboxSheet.tsx"), "utf8");
-  const scrollSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/useChatTimelineScroll.ts"), "utf8");
-
-  assert.match(attentionTagSrc, /status-tag-jump/, "TopbarAttentionTag must allow clicking status pill body to jump to attention message");
-  assert.match(attentionTagSrc, /status-tag-dismiss-btn/, "TopbarAttentionTag must isolate dismiss action on the X button");
-  assert.match(globalEvSrc, /resolveTopicPrimaryAttentionMessageId/, "Notification click must resolve attention message ID");
-  assert.match(mobileInboxSrc, /onSelectTopic\(entry\.topicId, entry\.hostId, entry\.focusMessageId\)/, "Mobile inbox must pass focusMessageId");
-  assert.match(
-    scrollSrc,
-    /transitionAnchor\(\s*rt\.machine,\s*\{[\s\S]*?anchorId[\s\S]*?anchorOffset[\s\S]*?settleUntil/,
-    "executeDomJump must enter explicit anchored state with settleUntil to stabilize jumped target against post-render layout shifts",
-  );
-});
-
 test("cat-group ping/error stay out of Inbox while structured group approvals remain and sidebar/topbar handle group attention", () => {
   const groupPing = makeTopic({
     id: "t-grp-ping",
@@ -272,14 +223,4 @@ test("cat-group ping/error stay out of Inbox while structured group approvals re
     countUnreadBadgeTopics([], [groupPing, groupErr], { activeViewedTopicId: groupPing.id }),
     1,
   );
-
-  // Structural guards: sidebar cat-group attention badges, group topbar dismiss fallback, and read-sync on view.
-  const catGroupsSrc = fs.readFileSync(path.join(SRC_DIR, "components/sidebar/SidebarCatGroups.tsx"), "utf8");
-  const topbarSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatTopbar.tsx"), "utf8");
-  const streamSrc = fs.readFileSync(path.join(SRC_DIR, "hooks/useTopicStream.ts"), "utf8");
-
-  assert.match(catGroupsSrc, /sb-group-unread is-attention/);
-  assert.match(catGroupsSrc, /sb-group-unread is-error/);
-  assert.match(topbarSrc, /groupCtx \? \(\s*<>\s*<TopbarAttentionTag/);
-  assert.match(streamSrc, /isGroupTopic\(tp\)/);
 });

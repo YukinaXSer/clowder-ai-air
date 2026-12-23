@@ -35,38 +35,6 @@ test("shouldClearSearchOnEscape clears only non-empty non-composing Escape press
   assert.equal(shouldClearSearchOnEscape("Enter", "clowder", false), false);
 });
 
-test("SearchField stylesheet resets native input chrome and defines all surface variants and sizes", () => {
-  const css = stripCssComments(
-    fs.readFileSync(path.join(SRC_DIR, "ui/SearchField.css"), "utf8"),
-  );
-  const inputMatch = css.match(/\.srch-input\s*\{([\s\S]*?)\}/);
-  assert.ok(inputMatch, "SearchField.css must define .srch-input");
-  assert.match(inputMatch[1], /\bborder\s*:\s*(?:none|0)\b/);
-  assert.match(inputMatch[1], /\boutline\s*:\s*none\b/);
-
-  for (const [sel, expectedHeight] of [
-    [/\.srch-field\.is-sm\s*\{([\s\S]*?)\}/, "28px"],
-    [/\.srch-field\.is-md\s*\{([\s\S]*?)\}/, "32px"],
-    [/\.srch-field\.is-lg\s*\{([\s\S]*?)\}/, "36px"],
-  ] as const) {
-    const m = css.match(sel);
-    assert.ok(m, `SearchField.css must define ${sel}`);
-    assert.match(m[1], new RegExp(`\\bheight\\s*:\\s*${expectedHeight}\\b`));
-    assert.match(m[1], new RegExp(`\\bmin-height\\s*:\\s*${expectedHeight}\\b`));
-  }
-
-  const fullMatch = css.match(/\.srch-field\.is-full\s*\{([\s\S]*?)\}/);
-  assert.ok(fullMatch, "SearchField.css must define .srch-field.is-full");
-  assert.doesNotMatch(
-    fullMatch[1],
-    /\bflex(?:-grow|-basis)?\s*:/,
-    ".srch-field.is-full must not set flex/flex-grow/flex-basis (breaks height inside column flex containers)",
-  );
-
-  assert.match(css, /\.srch-field\.is-card\s*\{/);
-  assert.match(css, /\.srch-field\.is-subtle\s*\{/);
-});
-
 test("guard: no raw native <input type='search'> remains in web/src", () => {
   const violations: string[] = [];
   for (const file of walkFiles(SRC_DIR, [".ts", ".tsx"])) {

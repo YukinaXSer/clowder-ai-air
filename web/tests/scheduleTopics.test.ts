@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import { collectActiveScheduleTopicIds } from "../src/lib/scheduleTopics.ts";
 
@@ -29,26 +27,4 @@ test("collectActiveScheduleTopicIds keeps topic when at least one bound schedule
     { enabled: false, topicMode: "reuse", topicId: "topic-shared" },
   ]);
   assert.equal(allPaused.has("topic-shared"), false);
-});
-
-test("Sidebar does not use historical topic.scheduleId to render the schedule clock icon", () => {
-  const sidebarPath = path.resolve(import.meta.dirname, "../src/components/Sidebar.tsx");
-  const rowsPath = path.resolve(import.meta.dirname, "../src/components/sidebar/SidebarTopicRows.tsx");
-  const unitsPath = path.resolve(import.meta.dirname, "../src/components/sidebar/SidebarUnitsList.tsx");
-  const src =
-    fs.readFileSync(sidebarPath, "utf8") +
-    "\n" +
-    fs.readFileSync(rowsPath, "utf8") +
-    "\n" +
-    fs.readFileSync(unitsPath, "utf8");
-  assert.equal(
-    src.includes("t.scheduleId"),
-    false,
-    "Sidebar.tsx must derive the clock icon solely from currently enabled schedules, not historical t.scheduleId",
-  );
-  assert.equal(
-    src.includes("activeScheduleTopicIds"),
-    true,
-    "Sidebar.tsx should consume activeScheduleTopicIds",
-  );
 });

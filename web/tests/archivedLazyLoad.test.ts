@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { Topic } from "../src/lib/api.ts";
 import {
@@ -81,28 +80,4 @@ test("archived cache transitions keep counts accurate both before and after lazy
   loaded = applyArchivedTopicDeleted(loaded, existingArchived, existingArchived.id);
   assert.deepEqual(loaded.archivedTopics, []);
   assert.equal(loaded.archivedCount, 0);
-});
-
-test("useWorkspaceData refreshTopics does not eagerly fetch archived=only and Sidebar lazy-loads on demand", () => {
-  const workspaceSrc = readFileSync(
-    new URL("../src/hooks/useWorkspaceData.ts", import.meta.url),
-    "utf8",
-  );
-  // refreshTopics fetches active topics + archivedCount via listTopicsWithMeta, never eagerly requesting archived=only.
-  const refreshMatch = workspaceSrc.match(/const refreshTopics = useCallback\([\s\S]*?\n  \}, \[[^\]]*\]\);/);
-  assert.ok(refreshMatch, "refreshTopics block should exist");
-  assert.match(refreshMatch[0], /api\.listTopicsWithMeta\(\)/);
-  assert.doesNotMatch(refreshMatch[0], /archived:\s*"only"/);
-  assert.match(refreshMatch[0], /if \(archivedTopicsLoadedRef\.current\)\s*\{\s*void refreshArchivedTopics\(\);/);
-
-  // ensureArchivedTopicsLoaded fetches archived=only lazily and deduplicates concurrent loads.
-  assert.match(workspaceSrc, /api\.listTopics\(\{\s*archived:\s*"only"\s*\}\)/);
-  assert.match(workspaceSrc, /if \(archivedTopicsLoadedRef\.current\) return Promise\.resolve\(\);/);
-
-  // Sidebar triggers onEnsureArchivedTopics when switching to archivedOnly filter.
-  const sidebarSrc = readFileSync(
-    new URL("../src/components/Sidebar.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(sidebarSrc, /if \(state\.archivedOnly\)\s*\{\s*onEnsureArchivedTopics\?\.\(\);/);
 });

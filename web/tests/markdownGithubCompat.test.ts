@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   decodeAnchorTargetId,
   githubHeadingSlug,
@@ -13,8 +10,6 @@ import {
 } from "../src/components/markdown/githubCompat.ts";
 import { preprocessMarkdown } from "../src/components/markdown/preprocess.ts";
 import { rehypeNormalizeLocalFileHrefs } from "../src/lib/fileRef.ts";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test("githubHeadingSlug matches GitHub slug rules for CJK, punctuation, and ASCII", () => {
   assert.equal(githubHeadingSlug("核心功能"), "核心功能");
@@ -155,29 +150,6 @@ test("decodeAnchorTargetId decodes percent-encoded CJK anchors safely", () => {
   assert.equal(decodeAnchorTargetId("https://example.com/#foo"), "");
 });
 
-test("MarkdownContent and markdown.css preserve GitHub HTML layout primitives", () => {
-  const mdxPath = path.resolve(__dirname, "../src/components/markdown/MarkdownContent.tsx");
-  const cssPath = path.resolve(__dirname, "../src/styles/markdown.css");
-  const mdx = fs.readFileSync(mdxPath, "utf8");
-  const css = fs.readFileSync(cssPath, "utf8");
-
-  assert.match(mdx, /clobberPrefix:\s*""/, "sanitizeSchema should disable double clobberPrefix");
-  assert.match(mdx, /p\(\{\s*node:\s*_node,\s*children,\s*\.\.\.rest\s*\}\)/, "p component must forward HTML attributes like align");
-  assert.match(mdx, /width,\s*height,\s*className,\s*\.\.\.rest/, "img component must forward width/height attributes");
-  assert.match(mdx, /rehypeGithubHeadingSlugs/, "rehype pipeline must attach GitHub heading slugs");
-  assert.match(css, /\.md-img\s*\{[^}]*display:\s*inline-block;/s, ".md-img must default to inline-block for badge rows and centered paragraphs");
-  assert.match(css, /\.md-root\s+\[align="center"\]/, "markdown.css must support HTML align=center");
-  assert.match(css, /\.md-root\s+\.sr-only\s*\{/, "markdown.css must define .sr-only for GFM footnotes heading");
-  assert.doesNotMatch(
-    css,
-    /\.md-root\s+li\.task-list-item\s*\{[^}]*display:\s*flex/s,
-    "nested task lists must not use row flex layout on li.task-list-item",
-  );
-  assert.match(css, /\.md-root\s+th\s*\{/, "markdown.css must style table headers even without <thead>");
-  assert.match(css, /\.md-root\s+th:has\(img,\s*picture\)/, "media table cells must relax max-width cap");
-  assert.match(css, /\.md-root\s+dl\s*\{/, "markdown.css must style <dl>/<dt>/<dd>");
-});
-
 test("preprocessMarkdown extracts valid leading YAML frontmatter without swallowing horizontal rules", () => {
   const skillDoc = [
     "---",
@@ -271,17 +243,4 @@ test("rehypeNormalizeLocalFileHrefs normalizes Windows paths on <video src/poste
   rehypeNormalizeLocalFileHrefs()(tree);
   assert.equal(tree.children?.[0].properties?.src, "file:///C:/demo/clip.mp4");
   assert.equal(tree.children?.[0].properties?.poster, "file:///C:/demo/cover.png");
-});
-
-test("document readers disable chat @mention decoration and CodeBlock registers extra dev languages", () => {
-  const rootDir = path.resolve(__dirname, "../src/components");
-  const centerViewer = fs.readFileSync(path.join(rootDir, "CenterTabViewer.tsx"), "utf8");
-  const workPreview = fs.readFileSync(path.join(rootDir, "WorkPreviewSurface.tsx"), "utf8");
-  const codeBlock = fs.readFileSync(path.join(rootDir, "markdown/CodeBlock.tsx"), "utf8");
-
-  assert.match(centerViewer, /<MarkdownContent[\s\S]*?disableMentions/);
-  assert.match(workPreview, /<MarkdownContent[\s\S]*?disableMentions/);
-  for (const lang of ["dockerfile", "protobuf", "powershell", "nginx", "nix", "latex"]) {
-    assert.match(codeBlock, new RegExp(`registerLanguage\\("${lang}"`), `CodeBlock must register ${lang}`);
-  }
 });

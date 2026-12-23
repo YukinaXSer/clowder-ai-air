@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   DEFAULT_REPLY_FOLD_MODE,
@@ -54,41 +52,6 @@ test("interrupted and failed long replies fold while active replies stay visible
   assert.equal(messageFold(800, isSettled("interrupted"), false), "collapsed");
   assert.equal(messageFold(800, isSettled("error"), false), "collapsed");
   assert.equal(messageFold(800, isSettled("streaming"), false), "plain");
-});
-
-test("timeline owns footer actions and the reply toggle exposes its controlled region and state", () => {
-  const rowSrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/ChatTimelineRow.tsx"),
-    "utf8",
-  );
-  const bodySrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/CollapsibleMessageBody.tsx"),
-    "utf8",
-  );
-  const paneCss = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/chat/ChatPane.css"),
-    "utf8",
-  );
-
-  assert.doesNotMatch(rowSrc, /msg-agent-head-right/);
-  assert.match(rowSrc, /className="msg-footer-actions"/);
-  assert.match(rowSrc, /className="msg-footer"/);
-
-  const copyIdx = rowSrc.indexOf('onClick={() => onCopyContent(m.id, m.content)}');
-  const branchIdx = rowSrc.indexOf('onClick={() => onSpawnFromMessage(m)}', copyIdx);
-  const infoIdx = rowSrc.indexOf('className="msg-info-wrap"', copyIdx);
-  assert.ok(copyIdx > 0 && branchIdx > copyIdx && infoIdx > branchIdx);
-
-  assert.doesNotMatch(bodySrc, /msg-footer/);
-  const toggle = bodySrc.match(/<button\b[^>]*\baria-expanded=[^>]*>/)?.[0];
-  assert.ok(toggle && /\baria-controls=/.test(toggle));
-  // Default-collapsed replies must measure before paint via useLayoutEffect so switching
-  // into a topic in "first-only" mode never flashes one expanded frame before collapsing.
-  assert.match(bodySrc, /useLayoutEffect\(\(\) => \{\s*if \(!settled \|\| !syncMeasureBeforePaint\) return;/);
-
-  const infoPopMatch = paneCss.match(/\.msg-info-pop\s*\{[^}]+\}/);
-  assert.ok(infoPopMatch && /left:\s*0;/.test(infoPopMatch[0]));
-  assert.ok(!/right:\s*0;/.test(infoPopMatch[0]));
 });
 
 test("reply fold mode preference defaults to first-only and resists invalid or failing storage", () => {
@@ -224,40 +187,4 @@ test("isFirstUnreadView opens only unread current-turn replies without interacti
     }),
     false,
   );
-});
-
-test("ChatPane shares session fold overrides across topics and GeneralSettingsTab exposes both fold options", () => {
-  const chatPaneSrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/chat/ChatPane.tsx"),
-    "utf8",
-  );
-  const settingsSrc = [
-    "../src/components/GeneralSettingsTab.tsx",
-    "../src/components/general/ChatArchiveSection.tsx",
-  ]
-    .map((rel) => fs.readFileSync(path.resolve(import.meta.dirname, rel), "utf8"))
-    .join("\n");
-
-  assert.doesNotMatch(chatPaneSrc, /new Map<string,\s*boolean>\(\),\s*\[topic\.id\]/);
-  assert.match(settingsSrc, /默认展开/);
-  assert.match(settingsSrc, /仅首次展开/);
-});
-
-test("AgentTimelineBlocks applies a single message-level CollapsibleMessageBody instead of per-text-block folding", () => {
-  const partsSrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/ChatTimelineAgentParts.tsx"),
-    "utf8",
-  );
-  const itemFn = partsSrc.slice(
-    partsSrc.indexOf("function AgentTimelineBlockItem"),
-    partsSrc.indexOf("export function AgentTimelineBlocks"),
-  );
-  const blocksFn = partsSrc.slice(
-    partsSrc.indexOf("export function AgentTimelineBlocks"),
-    partsSrc.indexOf("function AgentErrorBanner"),
-  );
-
-  assert.doesNotMatch(itemFn, /CollapsibleMessageBody/);
-  assert.match(blocksFn, /splitLeadingProcessBlocks\(timelineBlocks\)/);
-  assert.match(blocksFn, /<CollapsibleMessageBody[\s\S]*?blockKey=\{m\.id\}/);
 });

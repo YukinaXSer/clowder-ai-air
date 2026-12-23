@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   getDesktopPlatform,
@@ -39,13 +37,4 @@ test("parseDesktopBridgeHash preserves customTitlebar flag across platforms", ()
   setDesktopBridgeForTest(null);
   assert.equal(hasCustomDesktopTitlebar(), false);
   assert.equal(getDesktopPlatform(), "");
-});
-
-test("DesktopTitlebar.css keeps drag region on shell rail and no-drag on interactive controls", () => {
-  const cssPath = path.resolve(import.meta.dirname, "..", "src", "components", "DesktopTitlebar.css");
-  const css = fs.readFileSync(cssPath, "utf8");
-  assert.match(css, /\.desktop-titlebar\s*\{[\s\S]*app-region:\s*drag/);
-  assert.match(css, /\.dt-search-pill\s*\{[\s\S]*app-region:\s*no-drag/);
-  assert.match(css, /\.dt-tool-btn\s*\{[\s\S]*app-region:\s*no-drag/);
-  assert.match(css, /\.dt-win-controls\s*\{[\s\S]*app-region:\s*no-drag/);
 });

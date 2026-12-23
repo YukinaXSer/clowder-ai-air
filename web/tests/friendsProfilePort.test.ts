@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   detectFriendInput,
   parseLanPortDraft,
   resolveLanPortRollback,
 } from "../src/components/friends/friendsUtils.ts";
-
-const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
 test("parseLanPortDraft accepts 0..65535 integer strings and rejects invalid inputs", () => {
   assert.equal(parseLanPortDraft("0"), 0);
@@ -30,15 +26,6 @@ test("resolveLanPortRollback restores server port when rejected draft is unchang
   assert.equal(resolveLanPortRollback("3131", 3131, 0), "0");
   // Preserves newer input if the user already started typing another port while request was in flight.
   assert.equal(resolveLanPortRollback("18992", 3131, 18991), "18992");
-});
-
-test("FriendsView and MyProfilePane roll back lanPortDraft when PATCH /api/v1/friends/profile fails", () => {
-  const friendsView = fs.readFileSync(path.join(SRC_DIR, "components/FriendsView.tsx"), "utf8");
-  const myProfilePane = fs.readFileSync(path.join(SRC_DIR, "components/friends/MyProfilePane.tsx"), "utf8");
-
-  assert.match(friendsView, /return true;[\s\S]*catch \(err\)[\s\S]*flashNotice\([\s\S]*return false;/);
-  assert.match(myProfilePane, /const ok = await onSaveProfile\(\{ lanPort: parsed \}/);
-  assert.match(myProfilePane, /if \(!ok\)\s*\{[\s\S]*resolveLanPortRollback/);
 });
 
 test("detectFriendInput recognizes permanent Friend IDs and offline cards", () => {

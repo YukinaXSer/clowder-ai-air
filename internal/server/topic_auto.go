@@ -30,6 +30,7 @@ type autoGroups struct {
 	running string
 	cancel  context.CancelFunc
 	active  map[string]bool
+	delay   time.Duration
 }
 
 func (s *Server) handleAutoGroups(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +133,11 @@ func (s *Server) publicCompleted(id string) {
 		delete(s.suggestState.auto.pending, id)
 		return
 	}
-	e.due = time.Now().Add(10 * time.Second)
+	delay := s.suggestState.auto.delay
+	if delay <= 0 {
+		delay = 10 * time.Second
+	}
+	e.due = time.Now().Add(delay)
 	if s.suggestState.auto.timer == nil && s.suggestState.auto.running == "" {
 		s.scheduleAutoLocked()
 	}

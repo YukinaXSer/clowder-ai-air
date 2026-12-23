@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   canTakeoverSkillVariant,
@@ -65,15 +63,6 @@ test("filterDiscoveredSkillGroups filters by query and agent while excluding lib
   assert.deepEqual(filterDiscoveredSkillGroups(groups, "", "codex").map((g) => g.name), ["visual-design", "db-tools"]);
 });
 
-test("DiscoveredSkillsSection uses preview.hasSkillMd matching API contract", () => {
-  const src = fs.readFileSync(
-    path.join(import.meta.dirname, "../src/components/library/DiscoveredSkillsSection.tsx"),
-    "utf8",
-  );
-  assert.equal(src.includes("preview.hasSkillMD"), false);
-  assert.equal(src.includes("preview.hasSkillMd"), true);
-});
-
 test("resolveAuthorizedTakeoverRetryAgents only returns explicitly authorized failed agents", () => {
   const targets = [
     { id: "claude", name: "Claude Code", installed: true, canInstructions: true, canMcp: true, canSkills: true },
@@ -122,35 +111,4 @@ test("pruneAuthorizedTakeoverRetries narrows and revokes stale authorizations", 
     pruneAuthorizedTakeoverRetries(narrowed, [{ name: "demo-skill", agents: [], allAgents: false }], problems, targets),
     {},
   );
-});
-
-test("SkillsTab destructures onRetrySync and gates takeover retry with session authorization", () => {
-  const src = fs.readFileSync(
-    path.join(import.meta.dirname, "../src/components/library/SkillsTab.tsx"),
-    "utf8",
-  );
-  const fnMatch = src.match(/function SkillRow\(\{([\s\S]*?)\}: \{/);
-  assert.ok(fnMatch, "SkillRow function header should exist");
-  assert.equal(/\bonRetrySync\b/.test(fnMatch[1]), true, "SkillRow must destructure onRetrySync");
-  assert.equal(src.includes("resolveAuthorizedTakeoverRetryAgents("), true);
-  assert.equal(src.includes("pruneAuthorizedTakeoverRetries("), true);
-  assert.equal(src.includes("api.takeoverLibrarySkill(name, retryAgents)"), true);
-  assert.equal(src.includes("onTakeoverPartialFailure="), true);
-  assert.equal(src.includes("api.syncLibrary()"), true);
-
-  const discSrc = fs.readFileSync(
-    path.join(import.meta.dirname, "../src/components/library/DiscoveredSkillsSection.tsx"),
-    "utf8",
-  );
-  assert.equal(discSrc.includes("onTakeoverPartialFailure?.("), true);
-});
-
-test("DiscoveredSkillsSection keeps banner retry synced with latest selection and cleans up on unmount", () => {
-  const src = fs.readFileSync(
-    path.join(import.meta.dirname, "../src/components/library/DiscoveredSkillsSection.tsx"),
-    "utf8",
-  );
-  assert.equal(src.includes("handleTakeoverRef.current()"), true);
-  assert.equal(src.includes("ownsRetryNoticeRef"), true);
-  assert.equal(src.includes("[canSubmit, failedMessage, selectionKey]"), true);
 });

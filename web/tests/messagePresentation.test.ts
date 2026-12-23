@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { CatGroupMember, Message } from "../src/lib/api.ts";
@@ -246,17 +245,5 @@ test("normalizeGroupMessage resolves live groupMembers avatars/names and falls b
     assert.equal(formatGroupCatByline(fallbackCat, "zh-CN"), "群友的猫");
     assert.equal(formatGroupCatByline({ ownerName: "Alice", replyTo: "Bob" }, "en"), "Alice's cat · re: Bob");
     assert.equal(formatGroupCatByline({ ownerName: "老王", replyTo: "政东" }, "zh-CN"), "老王的猫 · 回复 政东");
-  }
-});
-
-test("external group previews do not receive composer or send callbacks", () => {
-  for (const [file, row] of [
-    ["ChatTimelineRow", "GroupSpeakerRow"],
-    ["mobile/MobileMessageItem", "MobileGroupMessage"],
-  ]) {
-    const src = readFileSync(new URL(`../src/components/${file}.tsx`, import.meta.url), "utf8");
-    const preview = src.slice(src.indexOf(`function ${row}(`)).match(/<MarkdownContent\b[^]*?\/>/)?.[0];
-    assert.ok(preview, row);
-    assert.doesNotMatch(preview, /onFillComposer|onSendPrompt/);
   }
 });

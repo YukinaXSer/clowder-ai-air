@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   compareTopicVerticalOrder,
@@ -30,21 +28,4 @@ test("resolveTopicSwitchExitClass applies directional class only during exiting 
   assert.equal(resolveTopicSwitchExitClass("entering", "up"), "");
   assert.equal(resolveTopicSwitchExitClass("exiting", "down"), "is-switch-exit-down");
   assert.equal(resolveTopicSwitchExitClass("exiting", "up"), "is-switch-exit-up");
-});
-
-test("ChatTimelineTransition.css provides reduced-motion and Windows static fallbacks", () => {
-  const css = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/chat/ChatTimelineTransition.css"),
-    "utf8",
-  );
-  const staticCss = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/styles/staticStatus.css"),
-    "utf8",
-  );
-  assert.match(css, /\.timeline-switch-beam\.is-visible/);
-  assert.match(css, /\.timeline\.is-switch-exit-down/);
-  assert.match(css, /\.timeline-inner\.is-switch-enter-down-a/);
-  assert.match(staticCss, /\.timeline-switch-beam::after/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
-  assert.doesNotMatch(css, /transition:\s*all\b/);
 });

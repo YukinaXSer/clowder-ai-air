@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   hasInteractiveMenuCue,
@@ -136,30 +134,4 @@ test("loginAutoOpenKey deduplicates active OAuth URLs and skips native-launched 
     ),
     null,
   );
-});
-
-test("OAuth login modals open authUrl via openExternalLink buttons instead of bare target=_blank anchors or raw URL walls", () => {
-  const srcRoot = path.resolve(import.meta.dirname, "../src");
-  for (const rel of ["components/accounts/OAuthLoginFlowPanel.tsx", "ui/HarnessLoginModal.tsx"]) {
-    const src = fs.readFileSync(path.join(srcRoot, rel), "utf8");
-    assert.match(src, /\bopenExternalLink\b/, `${rel} must use openExternalLink for OAuth sign-in URLs`);
-    assert.match(src, /\bloginAutoOpenKey\b/, `${rel} must auto-open OAuth URLs once via loginAutoOpenKey`);
-    assert.doesNotMatch(
-      src,
-      /<a\b[^>]*href=\{(?:addFlow|flow)\.authUrl\}/s,
-      `${rel} must not render bare <a href={...authUrl}> (intercepted by desktop Quick Browser / dropped in WKWebView)`,
-    );
-    assert.doesNotMatch(
-      src,
-      /className="(?:acct-auth-url|login-url-preview)"/,
-      `${rel} must not render raw OAuth URL preview boxes`,
-    );
-  }
-  for (const rel of ["components/AccountsSettingsTab.tsx", "components/accounts/AddAccountModal.tsx"]) {
-    const src = fs.readFileSync(path.join(srcRoot, rel), "utf8");
-    assert.doesNotMatch(src, /<a\b[^>]*href=\{(?:addFlow|flow)\.authUrl\}/s);
-    assert.doesNotMatch(src, /className="(?:acct-auth-url|login-url-preview)"/);
-  }
-  const primitives = fs.readFileSync(path.join(srcRoot, "styles/primitives.css"), "utf8");
-  assert.match(primitives, /\.btn\s*\{[^}]*text-decoration:\s*none;/s, ".btn must suppress browser anchor underlines");
 });

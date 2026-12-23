@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import { computeQuotaPace, inferWindowSpanMs, quotaNotStarted } from "../src/lib/quotaPace.ts";
 
@@ -116,23 +114,6 @@ test("computeQuotaPace returns null for display-only, expired, unknown-span, or 
   assert.ok(skewed);
   assert.equal(skewed.elapsedPct, 0);
   assert.equal(skewed.status, "even");
-});
-
-test("QuotaBar wraps track in a non-shrinking horizontal flex row so height never collapses in column containers", () => {
-  const css = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/ui/QuotaBar.css"),
-    "utf8",
-  );
-  const rowMatch = css.match(/\.quota-bar-row\s*\{([\s\S]*?)\}/);
-  assert.ok(rowMatch, "QuotaBar.css must define .quota-bar-row");
-  assert.match(rowMatch[1], /display:\s*flex\b/);
-  assert.match(rowMatch[1], /flex:\s*none\b/);
-  assert.match(rowMatch[1], /width:\s*100%/);
-
-  const trackMatch = css.match(/\.quota-bar-track\s*\{([\s\S]*?)\}/);
-  assert.ok(trackMatch, "QuotaBar.css must define .quota-bar-track");
-  assert.match(trackMatch[1], /height:\s*6px\b/);
-  assert.match(trackMatch[1], /min-width:\s*0\b/);
 });
 
 test("zero usage is idle only near the start of a quota window", () => {

@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   ANCHOR_SETTLE_MS,
@@ -292,58 +290,6 @@ test("releasing bottom pin (e.g. reply fold toggle) and smooth upward jumps do n
   assert.equal(downStep.ignored, false);
   assert.deepEqual(downStep.machine.state, { mode: "pinned-bottom" });
   assert.equal(downStep.clearUnreadBelow, true);
-});
-
-test("useChatTimelineScroll eliminates heuristic ignoreScrollUntilRef time windows", () => {
-  const srcDir = path.resolve(import.meta.dirname, "../src/components/chat");
-  const scrollSrc = readFileSync(path.join(srcDir, "useChatTimelineScroll.ts"), "utf8");
-  const helpersSrc = readFileSync(path.join(srcDir, "chatTimelineScrollHelpers.ts"), "utf8");
-  assert.doesNotMatch(scrollSrc, /ignoreScrollUntilRef|smoothToBottomUntilRef|pendingAnchorRef|isPinnedBottomRef/);
-  assert.doesNotMatch(helpersSrc, /ignoreScrollUntilRef|smoothToBottomUntilRef|pendingAnchorRef|isPinnedBottomRef/);
-});
-
-test("ChatTimelineContext isolates ref-backed stable actions from memoized env so streaming never breaks row React.memo", () => {
-  const componentsDir = path.resolve(import.meta.dirname, "../src/components");
-  const ctxSrc = readFileSync(path.join(componentsDir, "ChatTimelineContext.tsx"), "utf8");
-  const rowSrc = readFileSync(path.join(componentsDir, "ChatTimelineRow.tsx"), "utf8");
-  const dmSrc = readFileSync(path.join(componentsDir, "ChatTimelineDmGroup.tsx"), "utf8");
-  const viewSrc = readFileSync(path.join(componentsDir, "chat/ChatTimelineView.tsx"), "utf8");
-
-  // Actions context value must be created once with empty deps via ref proxy.
-  assert.match(ctxSrc, /const stableActions = useMemo\(\(\) => createStableTimelineActions\(actionsRef\),\s*\[\]\);/);
-  assert.match(ctxSrc, /<TimelineActionsContext\.Provider value=\{stableActions\}>/);
-  assert.match(ctxSrc, /<TimelineEnvContext\.Provider value=\{env\}>/);
-
-  // ChatTimelineView must memoize timelineEnv from displayView (not streaming messages).
-  assert.match(viewSrc, /const timelineEnv = useMemo<TimelineEnv>\(/);
-  const envBlock = viewSrc.slice(
-    viewSrc.indexOf("const timelineEnv = useMemo<TimelineEnv>("),
-    viewSrc.indexOf("return (", viewSrc.indexOf("const timelineEnv = useMemo<TimelineEnv>(")),
-  );
-  assert.doesNotMatch(envBlock, /visibleItems|orderedMessages|activeAgentStates|highlightedMsgId|copiedMsgId/);
-
-  // TimelineMessageRowProps and TimelineDmGroupRowProps stay slim (per-row props only).
-  const rowPropsMatch = rowSrc.match(/export interface TimelineMessageRowProps \{([\s\S]*?)\}/);
-  assert.ok(rowPropsMatch, "expected TimelineMessageRowProps interface");
-  const rowPropFields = rowPropsMatch[1]
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("//") && !line.startsWith("/*"));
-  assert.ok(rowPropFields.length <= 16, `expected <=16 TimelineMessageRowProps fields, got ${rowPropFields.length}`);
-
-  const dmPropsMatch = dmSrc.match(/export interface TimelineDmGroupRowProps \{([\s\S]*?)\}/);
-  assert.ok(dmPropsMatch, "expected TimelineDmGroupRowProps interface");
-  const dmPropFields = dmPropsMatch[1]
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("//") && !line.startsWith("/*"));
-  assert.equal(dmPropFields.length, 3, `expected 3 TimelineDmGroupRowProps fields, got ${dmPropFields.length}`);
-
-  // agentRuntimeState must only be passed to streaming rows so SSE timestamps never re-render historical rows.
-  assert.match(
-    viewSrc,
-    /agentRuntimeState=\{\s*m\.status === "streaming" && m\.agentId \? viewProps\.activeAgentStates\?\.\[m\.agentId\] : undefined\s*\}/,
-  );
 });
 
 test("anchor measurement & restoration compensate active CSS translateY on timeline inner during topic-switch glide", () => {

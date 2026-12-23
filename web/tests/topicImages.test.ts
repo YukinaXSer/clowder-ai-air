@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import type { Message } from "../src/lib/api.ts";
 import {
@@ -160,28 +158,6 @@ test("resolveLightboxGallery matches topic pool, respects explicit items, and fa
   assert.equal(m4.items.length, 1);
   assert.equal(m4.initialIndex, 0);
   assert.equal(m4.items[0].src, "https://example.com/orphan.png");
-});
-
-test("ImageLightbox component and stylesheet preserve frameless frosted design & modal Esc guard", () => {
-  const root = path.resolve(import.meta.dirname, "..");
-  const tsx = fs.readFileSync(path.join(root, "src/components/markdown/FilePreviewModal.tsx"), "utf8");
-  const css = fs.readFileSync(path.join(root, "src/components/markdown/ImageLightbox.css"), "utf8");
-
-  // Does not wrap images in legacy white LightboxShell / ZoomableLightbox panel
-  assert.doesNotMatch(tsx, /ZoomableLightbox/);
-  assert.doesNotMatch(tsx, /LightboxShell/);
-  // Preserves .md-lightbox-backdrop so ChatPane Esc handler detects open lightbox
-  assert.match(tsx, /md-lightbox-backdrop\s+img-lb-backdrop/);
-  // Has left/right keyboard navigation and bottom filmstrip
-  assert.match(tsx, /ArrowLeft/);
-  assert.match(tsx, /ArrowRight/);
-  assert.match(tsx, /img-lb-strip/);
-  // Starts cleanly beneath desktop titlebar so macOS traffic lights / Windows buttons stay unobstructed
-  assert.match(tsx, /\.desktop-titlebar/);
-  // Frosted surface overrides .md-lightbox-backdrop specificity, supports dark theme, and never introduces left accent bars
-  assert.match(css, /\.md-lightbox-backdrop\.img-lb-backdrop\s*\{/);
-  assert.match(css, /\[data-theme="dark"\]\s+\.md-lightbox-backdrop\.img-lb-backdrop/);
-  assert.doesNotMatch(css, /border-left/);
 });
 
 test("tool snapshots use their readable filename and ordinary images retain theirs", () => {

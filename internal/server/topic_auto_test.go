@@ -36,6 +36,9 @@ func TestAutoGroupLifecycle(t *testing.T) {
 	reg.Register("mock", mock)
 	s := New(st, engine.New(st, reg), reg)
 	defer s.Close()
+	s.suggestState.mu.Lock()
+	s.suggestState.auto.delay = 20 * time.Millisecond
+	s.suggestState.mu.Unlock()
 	request := func(method, path, body string) string {
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body)))

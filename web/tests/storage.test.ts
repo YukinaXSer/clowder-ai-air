@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { worktreeLabel, activeCleanableStorageCount, applyStorageScanEvent, isEntryCached, isGroupCached, isStorageErrorVisible, shellCleanupCounts, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
@@ -26,22 +24,6 @@ test("storage combines group, localized name, path and safe cleanup filters with
   assert.equal(storageSize(0), "0 B");
 });
 
-test("storage filter bar uses shared SearchField and height-matches the category filter", () => {
-  const tsx = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.tsx"),
-    "utf8",
-  );
-  assert.match(tsx, /<SearchField\b[\s\S]*className="storage-search"/);
-
-  const css = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.css"),
-    "utf8",
-  );
-  const selectMatch = css.match(/\.storage-filter-select\.sf-trigger\.is-filter\s*\{([\s\S]*?)\}/);
-  assert.ok(selectMatch, "StorageSettingsTab.css must define .storage-filter-select.sf-trigger.is-filter");
-  assert.match(selectMatch[1], /\bheight\s*:\s*32px\b/);
-});
-
 test("same-project repositories stay separate and incomplete roots can be prioritized", () => {
   const rows = ["partial", "complete", "unmeasured"].map((sizeState, i) => ({
     projectId: "parent", repoPath: i === 1 ? "/b" : "/a", sizeState,
@@ -49,13 +31,6 @@ test("same-project repositories stay separate and incomplete roots can be priori
   const repos = storageRepos(rows);
   assert.deepEqual(repos.get("/a"), [rows[0], rows[2]]);
   assert.deepEqual(rows.filter(canPrioritize), repos.get("/a"));
-});
-
-test("storage actions share a grid with aligned sizes", () => {
-  const component = (file: string) => fs.readFileSync(path.resolve(import.meta.dirname, "../src/components", file), "utf8");
-  const css = component("StorageSettingsTab.css");
-  assert.match(css, /\.storage-main\s*\{[^}]*grid-template-columns:/);
-  assert.match(css, /\.storage-row > b\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
 });
 
 test("switching siblings uses repository paths and respects file access", () => {
@@ -203,12 +178,6 @@ test("cached snapshot preserves entries and summary during refresh, blocks revea
   assert.equal(refreshing?.bytes, 2048);
   assert.equal(refreshing?.entries, cached.entries);
   assert.equal(refreshing?.scan?.files, 10);
-});
-
-test("storage css prevents flex shrinking of summary card and avoids infinite animations", () => {
-  const css = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.css"), "utf8");
-  assert.match(css, /\.storage-body\s*>\s*\*\s*\{[^}]*flex-shrink\s*:\s*0/);
-  assert.doesNotMatch(css, /@keyframes|animation\s*:/);
 });
 
 test("lightweight scan progress never advances revision ahead of an in-flight cached response", () => {
