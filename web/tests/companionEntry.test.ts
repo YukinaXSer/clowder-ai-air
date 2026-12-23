@@ -228,7 +228,7 @@ test("companion daily conversation blocks web subtopic spawning across chat, lin
   assert.match(chatPaneSrc, /isCompanionDailyTopic\(topic,\s*companionSnapshot\?\.config\.topicId\)/);
   assert.match(
     chatPaneSrc,
-    /onSpawnFromMessage=\{\s*!derived\.isCompanionTopic && props\.onSpawnSubtopic\s*\?\s*derived\.handleSpawnFromMessage\s*:\s*undefined\s*\}/,
+    /onSpawnFromMessage:\s*!derived\.isCompanionTopic && props\.onSpawnSubtopic\s*\?\s*derived\.handleSpawnFromMessage\s*:\s*undefined/,
   );
   assert.match(
     chatPaneSrc,

@@ -214,5 +214,9 @@ test("desktop topbar, notifications, and mobile inbox wire focusMessageId cleanl
   assert.match(topbarSrc, /status-tag-dismiss-btn/, "ChatTopbar must isolate dismiss action on the X button");
   assert.match(globalEvSrc, /resolveTopicPrimaryAttentionMessageId/, "Notification click must resolve attention message ID");
   assert.match(mobileInboxSrc, /onSelectTopic\(entry\.topicId, entry\.hostId, entry\.focusMessageId\)/, "Mobile inbox must pass focusMessageId");
-  assert.match(scrollSrc, /pendingAnchorRef\.current\s*=\s*\{/, "executeDomJump must stabilize jumped target anchor against post-render layout shifts");
+  assert.match(
+    scrollSrc,
+    /transitionAnchor\(\s*rt\.machine,\s*\{[\s\S]*?anchorId[\s\S]*?anchorOffset[\s\S]*?settleUntil/,
+    "executeDomJump must enter explicit anchored state with settleUntil to stabilize jumped target against post-render layout shifts",
+  );
 });
