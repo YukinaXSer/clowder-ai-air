@@ -436,6 +436,7 @@ func (m *GroupManager) CreateGroup(ctx context.Context, name string, myCatIDs []
 		Avatar:        myAvatar,
 		ReplaceAvatar: true,
 		Cats:          m.filterMyCats(ctx, myCatIDs),
+		ReplaceCats:   true,
 		Online:        true,
 	})
 
@@ -572,6 +573,7 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 		Avatar:        myAvatar,
 		ReplaceAvatar: true,
 		Cats:          myCats,
+		ReplaceCats:   true,
 		Online:        true,
 	})
 	if renamed {
@@ -590,7 +592,8 @@ func (m *GroupManager) UpdateGroupSettings(ctx context.Context, groupID string, 
 			SenderCats:   myCats,
 			Text:         fmt.Sprintf("%s 将群名修改为「%s」", myName, updated.Name),
 		})
-	} else if catsChanged {
+	}
+	if catsChanged {
 		_, _ = m.sendWireMessage(ctx, updated, WireMessage{
 			Version:      1,
 			Kind:         "profile",

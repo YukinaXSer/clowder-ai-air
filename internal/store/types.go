@@ -310,6 +310,7 @@ type CatGroupMember struct {
 	Avatar        string        `json:"avatar,omitempty"`
 	ReplaceAvatar bool          `json:"-"`
 	Cats          []CatGroupCat `json:"cats"`
+	ReplaceCats   bool          `json:"-"`
 	Online        bool          `json:"online"`
 	JoinedAt      time.Time     `json:"joinedAt"`
 }

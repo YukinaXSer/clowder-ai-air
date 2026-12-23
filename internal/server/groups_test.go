@@ -563,3 +563,86 @@ func TestEnsureGroupTopicSelfHealsDanglingBindingAndRestoresCatReplyUpload(t *te
 		t.Fatalf("expected B to receive local cat reply after topic self-heal, B msgs=%+v", msgsB)
 	}
 }
+
+func TestPatchGroupEmptyMyCatIDsClearsPeerCatsOverHTTP(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, rmA, gmA := setupGroupServerNode(t, hubSrv.URL, "catA", "CatA")
+	srvB, _, rmB, _ := setupGroupServerNode(t, hubSrv.URL, "catB", "CatB")
+	ctx := context.Background()
+	if _, err := stA.CreateAgent(ctx, store.Agent{ID: "catA2", Name: "CatA2", Adapter: "mock", Available: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. A creates group with [catA, catA2] and invites B.
+	recCreate := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recCreate, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"HTTP清空猫测试","myCatIds":["catA","catA2"]}`)))
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(recCreate.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if err := gmA.InviteMember(ctx, created.ID, friends.InviteTarget{
+		DeviceID:    rmB.Identity().DeviceID(),
+		SignPub:     relay.B64U(rmB.Identity().PublicBytes()),
+		DisplayName: "Bob",
+		Cats:        []store.CatGroupCat{{ID: "catB", Name: "CatB"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. B syncs and sees [CatA, CatA2].
+	recSync1 := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSync1, httptest.NewRequest(http.MethodPost, "/api/v1/groups/sync", strings.NewReader("{}")))
+	if recSync1.Code != http.StatusOK {
+		t.Fatalf("sync1 B status=%d body=%s", recSync1.Code, recSync1.Body.String())
+	}
+
+	// 3. A PATCHes myCatIds to [].
+	recPatch := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recPatch, httptest.NewRequest(http.MethodPatch, "/api/v1/groups/"+created.ID, strings.NewReader(`{"myCatIds":[]}`)))
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH myCatIds=[] status=%d body=%s", recPatch.Code, recPatch.Body.String())
+	}
+
+	// 4. B syncs and reads GET /api/v1/groups -> A's cats must be empty.
+	recSync2 := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSync2, httptest.NewRequest(http.MethodPost, "/api/v1/groups/sync", strings.NewReader("{}")))
+	if recSync2.Code != http.StatusOK {
+		t.Fatalf("sync2 B status=%d body=%s", recSync2.Code, recSync2.Body.String())
+	}
+	recGetB := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recGetB, httptest.NewRequest(http.MethodGet, "/api/v1/groups", nil))
+	if recGetB.Code != http.StatusOK {
+		t.Fatalf("GET groups B status=%d body=%s", recGetB.Code, recGetB.Body.String())
+	}
+	var snapB friends.GroupSnapshotView
+	if err := json.NewDecoder(recGetB.Body).Decode(&snapB); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapB.Groups) != 1 {
+		t.Fatalf("expected 1 group on B, got %+v", snapB.Groups)
+	}
+	foundA := false
+	for _, m := range snapB.Groups[0].Members {
+		if m.DeviceID == rmA.Identity().DeviceID() {
+			foundA = true
+			if len(m.Cats) != 0 {
+				t.Fatalf("expected A's cats cleared on B after PATCH myCatIds=[], got %+v", m.Cats)
+			}
+		}
+	}
+	if !foundA {
+		t.Fatalf("expected A in B's member list, got %+v", snapB.Groups[0].Members)
+	}
+}

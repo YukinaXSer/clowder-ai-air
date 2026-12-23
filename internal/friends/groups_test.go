@@ -252,3 +252,127 @@ func TestParseGroupMentionsPrefixAndBoundaries(t *testing.T) {
 		t.Fatalf("expected suffixed owner mention to hit peer device, got %+v", disambig)
 	}
 }
+
+func TestGroupEmptyMyCatIDsClearsPeerCatsAndPreservesPartialUpsert(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-groups-empty-cats")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatalf("enable rooms: %v", err)
+	}
+	defer hub.Close()
+	srv := httptest.NewServer(hub.Handler())
+	defer srv.Close()
+
+	ctx := context.Background()
+	catsA := []store.CatGroupCat{
+		{ID: "catA", Name: "CatA"},
+		{ID: "catA2", Name: "CatA2"},
+	}
+	gmA, stA, rmA, _, _ := setupTestGroupPeer(t, srv.URL, "Alice", catsA)
+	gmB, stB, rmB, _, _ := setupTestGroupPeer(t, srv.URL, "Bob", []store.CatGroupCat{{ID: "catB", Name: "CatB"}})
+
+	viewA, err := gmA.CreateGroup(ctx, "清空猫列表测试群", []string{"catA", "catA2"}, []InviteTarget{{
+		DeviceID:    rmB.Identity().DeviceID(),
+		SignPub:     relay.B64U(rmB.Identity().PublicBytes()),
+		DisplayName: "Bob",
+		Cats:        []store.CatGroupCat{{ID: "catB", Name: "CatB"}},
+	}}, srv.URL)
+	if err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("B initial sync: %v", err)
+	}
+
+	findMember := func(members []store.CatGroupMember, devID string) (store.CatGroupMember, bool) {
+		for _, m := range members {
+			if m.DeviceID == devID {
+				return m, true
+			}
+		}
+		return store.CatGroupMember{}, false
+	}
+
+	// Verify B initially sees A's two cats.
+	snapB := gmB.Snapshot(ctx)
+	memAOnB, ok := findMember(snapB.Groups[0].Members, rmA.Identity().DeviceID())
+	if !ok || len(memAOnB.Cats) != 2 {
+		t.Fatalf("expected B to initially see 2 cats for A, got ok=%v cats=%+v", ok, memAOnB.Cats)
+	}
+
+	// Partial upsert without ReplaceCats (e.g. roster/metadata update) must NOT wipe existing cats.
+	if err := stB.UpsertCatGroupMember(ctx, store.CatGroupMember{
+		GroupID:     viewA.ID,
+		DeviceID:    rmA.Identity().DeviceID(),
+		DisplayName: "Alice",
+		Online:      true,
+	}); err != nil {
+		t.Fatalf("partial upsert: %v", err)
+	}
+	if members, err := stB.ListCatGroupMembers(ctx, viewA.ID); err != nil {
+		t.Fatal(err)
+	} else if m, ok := findMember(members, rmA.Identity().DeviceID()); !ok || len(m.Cats) != 2 {
+		t.Fatalf("partial upsert without ReplaceCats must keep existing cats, got %+v", m.Cats)
+	}
+
+	// A clears myCatIds to empty slice -> broadcasts profile frame.
+	empty := []string{}
+	updatedA, err := gmA.UpdateGroupSettings(ctx, viewA.ID, nil, &empty, nil)
+	if err != nil {
+		t.Fatalf("A clear myCatIds: %v", err)
+	}
+	if len(updatedA.MyCatIDs) != 0 {
+		t.Fatalf("expected A myCatIds empty, got %+v", updatedA.MyCatIDs)
+	}
+	if membersA, err := stA.ListCatGroupMembers(ctx, viewA.ID); err == nil {
+		if m, ok := findMember(membersA, rmA.Identity().DeviceID()); !ok || len(m.Cats) != 0 {
+			t.Fatalf("expected A persisted member cats empty, got %+v", m.Cats)
+		}
+	}
+
+	// B syncs -> B must see A's cats cleared to [] while Bob's own cats stay intact.
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatalf("B sync after clear: %v", err)
+	}
+	snapB = gmB.Snapshot(ctx)
+	memAOnB, ok = findMember(snapB.Groups[0].Members, rmA.Identity().DeviceID())
+	if !ok || len(memAOnB.Cats) != 0 {
+		t.Fatalf("expected B to see A's cats cleared to [], got ok=%v cats=%+v", ok, memAOnB.Cats)
+	}
+	memBOnB, ok := findMember(snapB.Groups[0].Members, rmB.Identity().DeviceID())
+	if !ok || len(memBOnB.Cats) != 1 || memBOnB.Cats[0].ID != "catB" {
+		t.Fatalf("expected Bob's cats preserved, got ok=%v cats=%+v", ok, memBOnB.Cats)
+	}
+
+	// A brings CatA back while simultaneously renaming -> B must see both rename and CatA restored,
+	// then clearing again alongside another rename must still clear B's view.
+	newName := "改名且加猫"
+	oneCat := []string{"catA"}
+	if _, err := gmA.UpdateGroupSettings(ctx, viewA.ID, &newName, &oneCat, nil); err != nil {
+		t.Fatalf("A rename+add cat: %v", err)
+	}
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	memAOnB, _ = findMember(gmB.Snapshot(ctx).Groups[0].Members, rmA.Identity().DeviceID())
+	if len(memAOnB.Cats) != 1 || memAOnB.Cats[0].ID != "catA" {
+		t.Fatalf("expected B to see CatA restored, got %+v", memAOnB.Cats)
+	}
+
+	newName2 := "改名且清空猫"
+	if _, err := gmA.UpdateGroupSettings(ctx, viewA.ID, &newName2, &empty, nil); err != nil {
+		t.Fatalf("A rename+clear cats: %v", err)
+	}
+	if err := gmB.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapB = gmB.Snapshot(ctx)
+	if snapB.Groups[0].Name != newName2 {
+		t.Fatalf("expected B group renamed to %q, got %q", newName2, snapB.Groups[0].Name)
+	}
+	memAOnB, _ = findMember(snapB.Groups[0].Members, rmA.Identity().DeviceID())
+	if len(memAOnB.Cats) != 0 {
+		t.Fatalf("expected B to see A's cats cleared after combined rename+clear, got %+v", memAOnB.Cats)
+	}
+}

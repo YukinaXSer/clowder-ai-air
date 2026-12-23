@@ -56,6 +56,7 @@ func (m *GroupManager) BroadcastLocalProfile(ctx context.Context) {
 				Avatar:        myAvatar,
 				ReplaceAvatar: true,
 				Cats:          myCats,
+				ReplaceCats:   true,
 				Online:        true,
 			})
 		}
@@ -179,6 +180,7 @@ func (m *GroupManager) acceptSealedInvite(ctx context.Context, sealedB64 string)
 		Avatar:        myAvatar,
 		ReplaceAvatar: true,
 		Cats:          myCats,
+		ReplaceCats:   true,
 		Online:        true,
 	})
 	_ = m.doHubJSON(ctx, g.HubURL, http.MethodPost, "/relay/rooms/"+g.ID+"/invite/ack", map[string]any{}, nil)
@@ -261,6 +263,7 @@ func (m *GroupManager) processIncomingRecord(ctx context.Context, g store.CatGro
 			Avatar:        store.SanitizeUserAvatarLenient(wire.SenderAvatar),
 			ReplaceAvatar: wire.Kind == "profile",
 			Cats:          sanitizeGroupCats(wire.SenderCats),
+			ReplaceCats:   wire.Kind == "profile",
 			Online:        true,
 		})
 	}

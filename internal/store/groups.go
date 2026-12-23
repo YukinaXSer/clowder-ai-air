@@ -198,6 +198,10 @@ func (s *Store) UpsertCatGroupMember(ctx context.Context, m CatGroupMember) erro
 	if m.ReplaceAvatar {
 		replaceAvatarInt = 1
 	}
+	replaceCatsInt := 0
+	if m.ReplaceCats {
+		replaceCatsInt = 1
+	}
 	cleanAvatar := SanitizeUserAvatarLenient(m.Avatar)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO cat_group_members (group_id, device_id, sign_pub, display_name, avatar, cats_json, online, joined_at)
@@ -206,10 +210,10 @@ func (s *Store) UpsertCatGroupMember(ctx context.Context, m CatGroupMember) erro
 			sign_pub = CASE WHEN excluded.sign_pub != '' THEN excluded.sign_pub ELSE cat_group_members.sign_pub END,
 			display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE cat_group_members.display_name END,
 			avatar = CASE WHEN ? = 1 OR excluded.avatar != '' THEN excluded.avatar ELSE cat_group_members.avatar END,
-			cats_json = CASE WHEN excluded.cats_json != '[]' THEN excluded.cats_json ELSE cat_group_members.cats_json END,
+			cats_json = CASE WHEN ? = 1 OR excluded.cats_json != '[]' THEN excluded.cats_json ELSE cat_group_members.cats_json END,
 			online = excluded.online
 	`, m.GroupID, m.DeviceID, strings.TrimSpace(m.SignPub), strings.TrimSpace(m.DisplayName),
-		cleanAvatar, marshalJSON(m.Cats, "[]"), onlineInt, formatSortableTimestamp(m.JoinedAt), replaceAvatarInt)
+		cleanAvatar, marshalJSON(m.Cats, "[]"), onlineInt, formatSortableTimestamp(m.JoinedAt), replaceAvatarInt, replaceCatsInt)
 	return err
 }
 
@@ -247,7 +251,7 @@ func (s *Store) ReplaceCatGroupMembers(ctx context.Context, groupID string, rost
 			avatar = prev.Avatar
 		}
 		cats := item.Cats
-		if len(cats) == 0 && len(prev.Cats) > 0 {
+		if !item.ReplaceCats && len(cats) == 0 && len(prev.Cats) > 0 {
 			cats = prev.Cats
 		}
 		if cats == nil {
