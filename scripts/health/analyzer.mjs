@@ -9,6 +9,84 @@ import { analyzeTsSource } from "./ts_scan.mjs";
  */
 
 export const BOOT_DOCS = new Set(["AGENTS.md", "DESIGN.md", "CONTRIBUTING.md"]);
+export const ADR_RULE_DOCS = new Set(["AGENTS.md", "docs/ADR.md"]);
+
+const NON_SOURCE_EXT_RE = /\.(?:md|mdx|txt|json|jsonc|jsonl|lock|yaml|yml|toml|ini|cfg|env|svg|png|jpe?g|gif|webp|ico|icns|bmp|woff2?|ttf|eot|otf|wasm|map|pdf|zip|tar|gz|tgz|dmg|exe|bin|db|sqlite|sqlite3|patch|diff)$/i;
+const TEST_PATH_RE = /(?:_test\.go$|(?:^|\/)(?:tests?|__tests__|testdata|fixtures)\/|\.(?:test|spec)\.[^/]+$)/i;
+const GENERATED_PATH_RE = /(?:^|\/)(?:dist|webdist|node_modules|vendor|build|out|\.git)\//;
+const HTTP_ROUTE_RE = /"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\/[^"\r\n]*)"/g;
+const INNER_FIX_LINE_RE = /^\s*\*\s*(?:fix|hotfix|bugfix)(?:\(|:|\s)/i;
+
+export function isAdrOrRulesDoc(filePath) {
+  return ADR_RULE_DOCS.has(filePath);
+}
+
+/**
+ * Language-agnostic non-test source check (conserved mass).
+ * Captures Go, TS/TSX, JS, CSS, ObjC (.m/.h), C/C++, shell/ps1, etc. so switching
+ * languages or splitting files cannot hide real code growth.
+ */
+export function isNonTestSource(filePath) {
+  if (!filePath || GENERATED_PATH_RE.test(filePath) || TEST_PATH_RE.test(filePath)) return false;
+  if (NON_SOURCE_EXT_RE.test(filePath)) return false;
+  if (
+    filePath.startsWith("internal/") ||
+    filePath.startsWith("cmd/") ||
+    filePath.startsWith("web/src/") ||
+    filePath.startsWith("scripts/")
+  ) {
+    return true;
+  }
+  return !filePath.includes("/") && filePath.endsWith(".go");
+}
+
+/**
+ * Coarse subsystem bucket for tracking conserved growth per domain/module.
+ */
+export function subsystemOf(filePath) {
+  const parts = filePath.split("/");
+  if (parts[0] === "web" && parts[1] === "src") {
+    if (parts[2] === "components" && parts.length > 4) return `web/src/components/${parts[3]}`;
+    return parts.length > 3 ? `web/src/${parts[2]}` : "web/src";
+  }
+  if ((parts[0] === "internal" || parts[0] === "cmd" || parts[0] === "scripts") && parts.length >= 2) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  return parts[0] || "root";
+}
+
+/**
+ * Extract unique Go 1.22 HTTP route patterns ("METHOD /path") from a server source file,
+ * ignoring single-line comments. Works for both direct HandleFunc calls and route maps.
+ */
+export function extractHttpRoutes(text) {
+  if (!text) return [];
+  const routes = new Set();
+  for (const rawLine of text.split("\n")) {
+    const trimmed = rawLine.trimStart();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
+    const code = rawLine.replace(/\/\/.*$/, "");
+    HTTP_ROUTE_RE.lastIndex = 0;
+    let m;
+    while ((m = HTTP_ROUTE_RE.exec(code)) !== null) {
+      routes.add(`${m[1]} ${m[2]}`);
+    }
+  }
+  return [...routes].sort();
+}
+
+/**
+ * Count squash-preserved `* fix(...)` bullet lines in a commit body (transparent hint,
+ * secondary to physical code churn).
+ */
+export function countInnerFixCommits(body) {
+  if (!body) return 0;
+  let n = 0;
+  for (const line of String(body).split("\n")) {
+    if (INNER_FIX_LINE_RE.test(line)) n++;
+  }
+  return n;
+}
 
 export const LONG_FUNC_MIN_LOC = 200;
 
@@ -724,6 +802,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       goFuncDetails: [],
       webFuncDetails: [],
       goPerfIssues: [],
+      httpRoutes: [],
       dup: null,
     };
   }
@@ -738,6 +817,9 @@ export function analyzeSourceBuffer(filePath, buf, go) {
   const goFuncDetails = [];
   const webFuncDetails = [];
   const goPerfIssues = [];
+  const httpRoutes = (filePath.startsWith("internal/server/") && filePath.endsWith(".go") && !filePath.endsWith("_test.go"))
+    ? extractHttpRoutes(text)
+    : [];
   let states = 0;
   let effects = 0;
   const codeDebtCount = isDebtTracked(filePath) ? countCodeDebtMarkers(text) : 0;
@@ -807,6 +889,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
     goFuncDetails,
     webFuncDetails,
     goPerfIssues,
+    httpRoutes,
     dup,
   };
 }

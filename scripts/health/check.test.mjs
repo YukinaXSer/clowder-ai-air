@@ -11,8 +11,12 @@ import {
   analyzeCouplingGraph,
   countCodeDebtMarkers,
   countDebtMarkers,
+  countInnerFixCommits,
   countTestSkips,
   extractDupShingles,
+  extractHttpRoutes,
+  isNonTestSource,
+  subsystemOf,
   analyzeGoSources,
 } from "./analyzer.mjs";
 import {
@@ -1421,4 +1425,101 @@ test("scanCompatSunsets enforces calendar retirement dates and warns within 14 d
   const cleanRes = evaluateRatchet(cleanScan, {});
   assert.equal(cleanRes.passed, true);
   assert.equal(cleanRes.warnings.filter((w) => w.rule === "compat-sunset-soon").length, 1);
+});
+
+test("conserved metrics primitives cover all languages, routes, and squash inner fixes", () => {
+  assert.equal(isNonTestSource("cmd/clowder-desktop/embedded_browser_darwin.m"), true);
+  assert.equal(isNonTestSource("cmd/clowder-desktop/embedded_wk_darwin.h"), true);
+  assert.equal(isNonTestSource("cmd/clowder-desktop/embedded_wk.js"), true);
+  assert.equal(isNonTestSource("internal/library/mcp_parse.go"), true);
+  assert.equal(isNonTestSource("internal/library/mcp_parse_test.go"), false);
+  assert.equal(isNonTestSource("web/tests/foo.test.ts"), false);
+  assert.equal(isNonTestSource("internal/server/webdist/app.js"), false);
+  assert.equal(isNonTestSource("docs/ADR.md"), false);
+  assert.equal(isNonTestSource("web/package.json"), false);
+
+  assert.equal(subsystemOf("internal/library/mcp_parse.go"), "internal/library");
+  assert.equal(subsystemOf("cmd/clowder-desktop/embedded_wk.js"), "cmd/clowder-desktop");
+  assert.equal(subsystemOf("web/src/components/library/McpTab.tsx"), "web/src/components/library");
+  assert.equal(subsystemOf("web/src/hooks/useTopicWorkbench.ts"), "web/src/hooks");
+
+  const routeSample = [
+    `// "GET /api/v1/commented"`,
+    `s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)`,
+    `routes := map[string]handler{`,
+    `  "POST /api/v1/memory/items/{id}/translate": s.memTranslate,`,
+    `  "GET /api/v1/health": s.dup,`,
+    `}`,
+  ].join("\n");
+  assert.deepEqual(extractHttpRoutes(routeSample), [
+    "GET /api/v1/health",
+    "POST /api/v1/memory/items/{id}/translate",
+  ]);
+
+  const squashBody = [
+    "* feat(desktop): initial impl",
+    "* fix(desktop): patch race",
+    "* hotfix: guard nil pointer",
+    "* chore: formatting",
+  ].join("\n");
+  assert.equal(countInnerFixCommits(squashBody), 2);
+});
+
+test("collect.mjs tracks conserved mass, public surface, ADR edits, and title-free churn", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# rules\n",
+    "internal/server/routes.go": [
+      "package server",
+      "func reg() {",
+      '  _ = "GET /api/v1/health"',
+      "}",
+      "",
+    ].join("\n"),
+    "cmd/clowder-desktop/bridge.m": Array.from({ length: 30 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n",
+  });
+  t.after(repo.cleanup);
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgSign=false", ...args,
+  ], { cwd: repo.dir });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "feat(init): initial files");
+
+  // Commit 2: disguised as `feat:` (like squash merge), adds a route, edits ADR, and overwrites half of bridge.m
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/server/routes.go"),
+    'package server\nfunc reg() {\n  _ = "GET /api/v1/health"\n  _ = "POST /api/v1/items/translate"\n}\n',
+  );
+  fs.mkdirSync(path.join(repo.dir, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(repo.dir, "docs/ADR.md"), "# ADR\n", { flag: "w" });
+  fs.writeFileSync(
+    path.join(repo.dir, "cmd/clowder-desktop/bridge.m"),
+    Array.from({ length: 35 }, (_, i) => (i < 15 ? `int f${i}() { return ${i}; }` : `int g${i}() { return ${i * 2}; }`)).join("\n") + "\n",
+  );
+  git("add", ".");
+  git("commit", "-qm", "feat(desktop): big squash feature\n\n* feat(desktop): core\n* fix(desktop): first patch\n* fix(desktop): second patch");
+
+  const scripts = path.join(repo.dir, "scripts/health");
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "health.css", "health.js", "scan.go"]) {
+    fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
+  }
+  execFileSync(process.execPath, ["scripts/health/collect.mjs", "--skip-ci"], {
+    cwd: repo.dir, stdio: "pipe",
+  });
+  const data = JSON.parse(fs.readFileSync(path.join(repo.dir, "dist/health/metrics.json"), "utf8"));
+  assert.equal(data.commits.length, 2);
+  const [c1, c2] = data.commits;
+  assert.equal(c1.routes, 1);
+  assert.equal(c1.adrChanged, true);
+  assert.equal(c1.modDelta["cmd/clowder-desktop"], 30);
+  assert.equal(c2.routes, 2);
+  assert.equal(c2.surface, 2);
+  assert.equal(c2.adrChanged, true);
+  assert.equal(c2.adrChanges20, 2);
+  assert.equal(c2.innerFixes, 2);
+  assert.equal(c2.reworkRate, 0, "title-based reworkRate stays 0 because commit is titled feat:");
+  assert.ok(c2.churnRate > 20, `title-free physical churnRate must detect overwrite (got ${c2.churnRate})`);
+  assert.equal(data.subsystemLocs["cmd/clowder-desktop"], 35);
 });

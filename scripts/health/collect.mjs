@@ -32,10 +32,14 @@ import {
   classifyFile,
   computeComplexityIndex,
   countCodeDebtMarkers,
+  countInnerFixCommits,
   countTestSkips,
+  isAdrOrRulesDoc,
   isComplexityTracked,
   isDebtTracked,
+  isNonTestSource,
   isTestFile,
+  subsystemOf,
   topModule,
 } from "./analyzer.mjs";
 
@@ -503,7 +507,7 @@ async function main() {
 
   const rawLog = execText("git", [
     "log", "--first-parent", "--reverse",
-    "--format=@@@%H%x00%h%x00%at%x00%an%x00%ae%x00%s",
+    "--format=@@@%H%x00%h%x00%at%x00%an%x00%ae%x00%s%x00%b",
     "--numstat", "-z",
   ]);
 
@@ -516,7 +520,8 @@ async function main() {
     if (field.startsWith("@@@")) {
       commitsRaw.push({
         hash: field.slice(3), short: fields[++i], ts: Number(fields[++i]),
-        authorRaw: fields[++i], emailRaw: fields[++i], subject: fields[++i], files: [],
+        authorRaw: fields[++i], emailRaw: fields[++i], subject: fields[++i],
+        body: fields[++i] || "", files: [],
       });
       continue;
     }
@@ -570,6 +575,12 @@ async function main() {
   const reworkWindow = [];
   const recentBizFilesWindow = [];
   const wsBytesWindow = [];
+  const bizNetWindow = [];
+  const churnWindow = []; // [{ bizAdd, shortDel }] over trailing 20 commits
+  const adrWindow = []; // [0|1] over trailing 20 commits
+  const lastTouchIdx = new Map(); // non-test source filePath -> last commit idx
+  const subsystemLines = new Map(); // subsystem -> live non-test source LOC
+  const serverRoutesByFile = new Map(); // internal/server/*.go -> string[]
   const records = [];
   const churnByFile = new Map(); // path -> { fixCount, totalCount }
   const last100Start = Math.max(0, n - 100);
@@ -578,19 +589,44 @@ async function main() {
     const c = commitsRaw[idx];
     let addedCode = 0;
     let deletedCode = 0;
+    let bizAdd = 0;
+    let bizDel = 0;
+    let shortDel = 0;
+    let adrChanged = false;
     let commitWorksetBytes = 0;
     const modules = new Set();
+    const commitSubDelta = new Map();
     let touchedGoMod = false;
     let touchedPkg = false;
     let touchedStore = false;
     const touchedBizFiles = new Set();
+    const touchedNonTestFiles = new Set();
 
     for (const [a, d, oldP, newP] of c.files) {
+      if (isAdrOrRulesDoc(newP) || (oldP && isAdrOrRulesDoc(oldP))) {
+        adrChanged = true;
+      }
+      const prevLoc = oldP !== null && fileLines.has(oldP) ? fileLines.get(oldP) : (fileLines.get(newP) || 0);
       let nextVal;
       if (oldP !== null && fileLines.has(oldP)) {
-        nextVal = Math.max(0, fileLines.get(oldP) + a - d);
+        nextVal = Math.max(0, prevLoc + a - d);
+        if (isNonTestSource(oldP)) {
+          const oldSub = subsystemOf(oldP);
+          subsystemLines.set(oldSub, Math.max(0, (subsystemLines.get(oldSub) || 0) - prevLoc));
+          commitSubDelta.set(oldSub, (commitSubDelta.get(oldSub) || 0) - prevLoc);
+        }
+        if (isNonTestSource(newP)) {
+          const newSub = subsystemOf(newP);
+          subsystemLines.set(newSub, (subsystemLines.get(newSub) || 0) + nextVal);
+          commitSubDelta.set(newSub, (commitSubDelta.get(newSub) || 0) + nextVal);
+        }
+        if (lastTouchIdx.has(oldP)) {
+          lastTouchIdx.set(newP, lastTouchIdx.get(oldP));
+          lastTouchIdx.delete(oldP);
+        }
         fileLines.delete(oldP);
         fileAnalysis.delete(oldP);
+        serverRoutesByFile.delete(oldP);
         knownWebFiles.delete(oldP);
         webImportsByFile.delete(oldP);
         dupTracker.updateFile(oldP, null);
@@ -604,7 +640,15 @@ async function main() {
           churnByFile.delete(oldP);
         }
       } else {
-        nextVal = Math.max(0, (fileLines.get(newP) || 0) + a - d);
+        nextVal = Math.max(0, prevLoc + a - d);
+        if (isNonTestSource(newP)) {
+          const deltaLoc = nextVal - prevLoc;
+          const sub = subsystemOf(newP);
+          subsystemLines.set(sub, Math.max(0, (subsystemLines.get(sub) || 0) + deltaLoc));
+          if (deltaLoc !== 0) {
+            commitSubDelta.set(sub, (commitSubDelta.get(sub) || 0) + deltaLoc);
+          }
+        }
       }
       if (nextVal === 0) {
         fileLines.delete(newP);
@@ -612,17 +656,33 @@ async function main() {
         fileLines.set(newP, nextVal);
       }
 
+      if (isNonTestSource(newP)) {
+        bizAdd += a;
+        bizDel += d;
+        const prevTouch = lastTouchIdx.get(newP);
+        if (prevTouch !== undefined && idx - prevTouch <= 15 && d > 0) {
+          shortDel += d;
+        }
+        touchedNonTestFiles.add(newP);
+      }
+
       if (isComplexityTracked(newP)) {
         const key = `${c.hash}:${newP}`;
         const buf = blobs.get(key);
         if (!buf) {
           fileAnalysis.delete(newP);
+          serverRoutesByFile.delete(newP);
           knownWebFiles.delete(newP);
           webImportsByFile.delete(newP);
           dupTracker.updateFile(newP, null);
         } else {
           const info = analyzeSourceBuffer(newP, buf, go.get(key));
           fileAnalysis.set(newP, info);
+          if (info.httpRoutes && info.httpRoutes.length > 0) {
+            serverRoutesByFile.set(newP, info.httpRoutes);
+          } else {
+            serverRoutesByFile.delete(newP);
+          }
           if (!BOOT_DOCS.has(newP)) {
             commitWorksetBytes += info.bytes;
             dupTracker.updateFile(newP, info.dup);
@@ -651,6 +711,7 @@ async function main() {
         touchedStore = true;
       }
     }
+    for (const f of touchedNonTestFiles) lastTouchIdx.set(f, idx);
 
     if (idx === 0 || touchedGoMod) curGoDeps = countGoDeps(c.hash);
     if (idx === 0 || touchedPkg) curWebDeps = countWebDeps(c.hash);
@@ -778,6 +839,43 @@ async function main() {
     const fixRate = Number(((fixWindow.reduce((s, v) => s + v, 0) / fixWindow.length) * 100).toFixed(1));
     const reworkRate = Number(((reworkWindow.reduce((s, v) => s + v, 0) / reworkWindow.length) * 100).toFixed(1));
 
+    // Conserved quantities (format- & title-invariant):
+    // 1. Trailing 20-commit non-test source mass delta (all languages)
+    const bizNet = bizAdd - bizDel;
+    bizNetWindow.push(bizNet);
+    if (bizNetWindow.length > 20) bizNetWindow.shift();
+    const mass20 = bizNetWindow.reduce((s, v) => s + v, 0);
+
+    // 2. Public backend surface (unique HTTP routes + SQLite tables) & ADR/rules doc touches
+    const routeSet = new Set();
+    for (const list of serverRoutesByFile.values()) {
+      for (const r of list) routeSet.add(r);
+    }
+    const routes = routeSet.size;
+    const surface = routes + curTables;
+    adrWindow.push(adrChanged ? 1 : 0);
+    if (adrWindow.length > 20) adrWindow.shift();
+    const adrChanges20 = adrWindow.reduce((s, v) => s + v, 0);
+
+    // 3. Physical short-term overwrite rate (deletions on recently touched non-test files / added biz lines)
+    churnWindow.push({ bizAdd, shortDel });
+    if (churnWindow.length > 20) churnWindow.shift();
+    const winBizAdd = churnWindow.reduce((s, x) => s + x.bizAdd, 0);
+    const winShortDel = churnWindow.reduce((s, x) => s + x.shortDel, 0);
+    const churnRate = winBizAdd > 0
+      ? Number(Math.min(100, (winShortDel / winBizAdd) * 100).toFixed(1))
+      : 0;
+    const innerFixes = countInnerFixCommits(c.body);
+
+    // Sparse per-subsystem non-test LOC delta (only non-trivial deltas >= 20 lines)
+    let modDelta = null;
+    for (const [sub, dv] of commitSubDelta.entries()) {
+      if (Math.abs(dv) >= 20) {
+        if (!modDelta) modDelta = {};
+        modDelta[sub] = dv;
+      }
+    }
+
     const aid = normAuthor(c.authorRaw, c.emailRaw);
     if (!authors[aid]) {
       authors[aid] = {
@@ -845,6 +943,16 @@ async function main() {
       cogTokK,
       dupRate: dupSummary.dupRate,
       dupLines: dupSummary.dupLines,
+      // Conserved physical quantities (language-agnostic mass, public surface, title-free churn)
+      bizNet,
+      mass20,
+      routes,
+      surface,
+      adrChanged,
+      adrChanges20,
+      churnRate,
+      innerFixes,
+      ...(modDelta ? { modDelta } : {}),
       // Real CI timings
       testSec: ci ? ci.totalSec : null,
       goTestSec: ci ? ci.goSec : null,
@@ -936,6 +1044,10 @@ async function main() {
     benchHistory,
   });
 
+  const subsystemLocs = Object.fromEntries(
+    [...subsystemLines.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
+  );
+
   const ciMeasuredCount = records.filter((r) => r.testSec !== null || r.goTestSec !== null || r.webTestSec !== null).length;
   const payload = {
     repo: args.repoSlug,
@@ -946,6 +1058,7 @@ async function main() {
     benchHistory,
     complexityBaseline: COMPLEXITY_BASE,
     authors: Object.values(authors),
+    subsystemLocs,
     topBigFiles: topBigFiles.slice(0, 15),
     complexityHotspots,
     topDuplicates,
