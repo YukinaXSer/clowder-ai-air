@@ -196,8 +196,12 @@ func buildGroupMentionCandidates(members []store.CatGroupMember) []groupMentionC
 		})
 	}
 
+	ownerTags := store.ResolveCatGroupMemberOwnerTags(members)
 	for _, mem := range members {
-		owner := strings.TrimSpace(mem.DisplayName)
+		owner := ownerTags[strings.TrimSpace(mem.DeviceID)]
+		if owner == "" {
+			owner = strings.TrimSpace(mem.DisplayName)
+		}
 		for _, c := range mem.Cats {
 			cname := strings.TrimSpace(c.Name)
 			if cname == "" {

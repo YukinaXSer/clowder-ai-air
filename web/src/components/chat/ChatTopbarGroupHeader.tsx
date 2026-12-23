@@ -1,6 +1,7 @@
 import { PanelRight, Pin, UserPlus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { groupCatToAgent, type CatGroupView } from "../../lib/api";
+import { resolveGroupMemberOwnerTags } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
@@ -120,10 +121,11 @@ export function GroupTopbarRight({
 }: GroupTopbarRightProps) {
   const { L } = useI18n();
   const working = group.working ?? [];
+  const ownerTags = resolveGroupMemberOwnerTags(group.members);
   const allCats = group.members.flatMap((m) => {
-    const owner = m.displayName || m.deviceId.slice(0, 8);
+    const owner = ownerTags.get(m.deviceId.trim()) ?? (m.displayName || m.deviceId.slice(0, 8));
     const online = m.online || m.deviceId === myDeviceId;
-    return m.cats.map((c) => ({ cat: c, owner, online }));
+    return m.cats.map((c) => ({ cat: c, deviceId: m.deviceId, owner, online }));
   });
 
   return (
@@ -145,9 +147,9 @@ export function GroupTopbarRight({
             className="grp-topbar-stack"
             title={L("悬停散开 · 点击任意猫头像直接 @", "Hover to expand · click any cat to @mention")}
           >
-            {allCats.map(({ cat, owner, online }) => (
+            {allCats.map(({ cat, deviceId, owner, online }) => (
               <button
-                key={`${owner}-${cat.id || cat.name}`}
+                key={`${deviceId}-${cat.id || cat.name}`}
                 type="button"
                 className={`grp-topbar-cat-btn${online ? "" : " is-offline"}`}
                 title={L(

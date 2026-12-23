@@ -142,4 +142,111 @@ describe("buildGroupComposerAgents", () => {
     const prefixCheck = inspectDraftMentions("@斑斑·丰 来看看", scoped, PRESETS);
     assert.deepEqual(Array.from(prefixCheck.mentionedAgentIds), ["fb14f044"]);
   });
+
+  it("prevents bare @斑斑 and preset aliases from colliding when peer also has a cat named 斑斑", () => {
+    const localAgents: Agent[] = [
+      makeAgent({
+        id: "antigravity",
+        name: "斑斑",
+        displayName: "斑斑",
+        adapter: "antigravity",
+        customName: false,
+        aliases: ["bb"],
+      }),
+    ];
+    const group: CatGroupView = {
+      id: "rg_same_cat",
+      topicId: "tp_same_cat",
+      hubUrl: "https://example.com",
+      name: "双斑斑群",
+      epoch: 1,
+      lastSyncedSeq: 1,
+      myCatIds: ["antigravity"],
+      wakePolicy: "all",
+      members: [
+        {
+          groupId: "rg_same_cat",
+          deviceId: "121d69be",
+          displayName: "刘政东",
+          cats: [{ id: "antigravity", name: "斑斑", adapter: "antigravity" }],
+          online: true,
+        },
+        {
+          groupId: "rg_same_cat",
+          deviceId: "9a8b77cc",
+          displayName: "老王",
+          cats: [{ id: "antigravity", name: "斑斑", adapter: "antigravity" }],
+          online: true,
+        },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const scoped = buildGroupComposerAgents(group, "121d69be", localAgents);
+    assert.deepEqual(
+      scoped.map((a) => a.name),
+      ["刘政东/斑斑", "老王/斑斑"],
+    );
+
+    // Ambiguous bare @斑斑, preset @Antigravity, and local-only alias @bb must NOT highlight/match.
+    assert.equal(inspectDraftMentions("@斑斑 在吗", scoped, PRESETS).mentionedAgentIds.size, 0);
+    assert.equal(inspectDraftMentions("@Antigravity 在吗", scoped, PRESETS).mentionedAgentIds.size, 0);
+    assert.equal(inspectDraftMentions("@bb 在吗", scoped, PRESETS).mentionedAgentIds.size, 0);
+
+    // Qualified @owner/cat routes cleanly to the exact host's cat.
+    assert.deepEqual(
+      Array.from(inspectDraftMentions("@刘政东/斑斑 看下", scoped, PRESETS).mentionedAgentIds),
+      ["antigravity"],
+    );
+    assert.deepEqual(
+      Array.from(inspectDraftMentions("@老王/斑斑 看下", scoped, PRESETS).mentionedAgentIds),
+      ["group-cat:9a8b77cc:antigravity"],
+    );
+  });
+
+  it("appends deterministic device suffix when two hosts share the same display name", () => {
+    const localAgents: Agent[] = [
+      makeAgent({ id: "antigravity", name: "斑斑", displayName: "斑斑", adapter: "antigravity" }),
+    ];
+    const group: CatGroupView = {
+      id: "rg_same_owner",
+      topicId: "tp_same_owner",
+      hubUrl: "https://example.com",
+      name: "默认名撞车群",
+      epoch: 1,
+      lastSyncedSeq: 1,
+      myCatIds: ["antigravity"],
+      wakePolicy: "all",
+      members: [
+        {
+          groupId: "rg_same_owner",
+          deviceId: "121d69be26afd92f",
+          displayName: "我的猫咖",
+          cats: [{ id: "antigravity", name: "斑斑", adapter: "antigravity" }],
+          online: true,
+        },
+        {
+          groupId: "rg_same_owner",
+          deviceId: "9a8b77cc11223344",
+          displayName: "我的猫咖",
+          cats: [{ id: "antigravity", name: "斑斑", adapter: "antigravity" }],
+          online: true,
+        },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const scoped = buildGroupComposerAgents(group, "121d69be26afd92f", localAgents);
+    assert.deepEqual(
+      scoped.map((a) => a.name),
+      ["我的猫咖-121d/斑斑", "我的猫咖-9a8b/斑斑"],
+    );
+    assert.equal(inspectDraftMentions("@我的猫咖/斑斑 在吗", scoped, PRESETS).mentionedAgentIds.size, 0);
+    assert.deepEqual(
+      Array.from(inspectDraftMentions("@我的猫咖-9a8b/斑斑 在吗", scoped, PRESETS).mentionedAgentIds),
+      ["group-cat:9a8b77cc11223344:antigravity"],
+    );
+  });
 });

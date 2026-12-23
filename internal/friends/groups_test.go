@@ -227,4 +227,26 @@ func TestParseGroupMentionsPrefixAndBoundaries(t *testing.T) {
 	if len(masked) != 1 || masked[0].CatID != "claude" {
 		t.Fatalf("masked/hyphen mention mismatch: got %+v", masked)
 	}
+
+	// Duplicate owner display names (e.g. two default "我的猫咖" hosts both bringing "斑斑")
+	// must disambiguate with deterministic 4-char device suffix instead of colliding.
+	dupOwnerMembers := []store.CatGroupMember{
+		{
+			DeviceID:    "121d69be26afd92f",
+			DisplayName: "我的猫咖",
+			Cats:        []store.CatGroupCat{{ID: "antigravity", Name: "斑斑"}},
+		},
+		{
+			DeviceID:    "9a8b77cc11223344",
+			DisplayName: "我的猫咖",
+			Cats:        []store.CatGroupCat{{ID: "antigravity", Name: "斑斑"}},
+		},
+	}
+	if ambigOwner := ParseGroupMentions("@我的猫咖/斑斑 在吗", dupOwnerMembers); len(ambigOwner) != 0 {
+		t.Fatalf("expected duplicate owner @我的猫咖/斑斑 to require device suffix, got %+v", ambigOwner)
+	}
+	disambig := ParseGroupMentions("@我的猫咖-9a8b/斑斑 帮我看下", dupOwnerMembers)
+	if len(disambig) != 1 || disambig[0].DeviceID != "9a8b77cc11223344" || disambig[0].CatID != "antigravity" {
+		t.Fatalf("expected suffixed owner mention to hit peer device, got %+v", disambig)
+	}
 }

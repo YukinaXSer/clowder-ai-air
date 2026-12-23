@@ -7,6 +7,7 @@ import {
   toggleFriendTargetInDraft,
   type FriendDirectTarget,
 } from "../../lib/friendDirect";
+import { isGroupRemoteCatAgent } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import {
   clearMentionsInDraft,
@@ -146,6 +147,7 @@ function MentionTriggerContent({
 
 function MentionPickerMemberRow({
   agent,
+  isCatGroup,
   harnesses,
   effortOverride,
   selected,
@@ -154,6 +156,7 @@ function MentionPickerMemberRow({
   onToggle,
 }: {
   agent: Agent;
+  isCatGroup: boolean;
   harnesses: DetectedHarness[];
   effortOverride?: string;
   selected: boolean;
@@ -162,18 +165,19 @@ function MentionPickerMemberRow({
   onToggle: () => void;
 }) {
   const { L } = useI18n();
+  const isRemoteGroupCat = isCatGroup && isGroupRemoteCatAgent(agent);
   const spec = resolveFormattedAgentRuntime(agent, harnesses, effortOverride);
   return (
     <button
       type="button"
       role="menuitemcheckbox"
       aria-checked={selected}
-      title={spec.fullText}
+      title={isRemoteGroupCat ? `@${agent.name}` : spec.fullText}
       className={`member-pop-row is-member${selected ? " is-selected" : ""}`}
       onClick={onToggle}
     >
       <span className="member-pop-left">
-        <AgentAvatar agent={agent} size={AVATAR_SIZE.control} showHarnessCorner />
+        <AgentAvatar agent={agent} size={AVATAR_SIZE.control} showHarnessCorner={!isRemoteGroupCat} />
         <span className="member-pop-stack">
           <span className="member-pop-top">
             <span className="member-pop-name">{agent.displayName}</span>
@@ -184,18 +188,28 @@ function MentionPickerMemberRow({
             )}
           </span>
           <span className="member-pop-sub">
-            <span className="member-pop-harness">{spec.harnessLabel}</span>
-            <span className="member-pop-x" aria-hidden="true">
-              {spec.modelShortLabel ? "×" : "·"}
-            </span>
-            <span className="member-pop-model">
-              {spec.modelShortLabel || L("默认模型", "Default model")}
-            </span>
+            {isRemoteGroupCat ? (
+              <span className="member-pop-model">
+                {L(`@${agent.name} · 群友的猫`, `@${agent.name} · Peer's cat`)}
+              </span>
+            ) : (
+              <>
+                <span className="member-pop-harness">
+                  {isCatGroup ? L("我的猫", "My cat") : spec.harnessLabel}
+                </span>
+                <span className="member-pop-x" aria-hidden="true">
+                  {spec.modelShortLabel ? "·" : "·"}
+                </span>
+                <span className="member-pop-model">
+                  {spec.modelShortLabel || L("默认模型", "Default model")}
+                </span>
+              </>
+            )}
           </span>
         </span>
       </span>
       <span className="member-pop-right">
-        {spec.effortPart && (
+        {!isRemoteGroupCat && spec.effortPart && (
           <span
             className={`runtime-effort-kbd${spec.effortSource === "topic" ? " is-overridden" : ""}`}
             data-effort-tier={spec.effortTier ?? undefined}
@@ -359,6 +373,7 @@ function MentionPickerMenu({
           <MentionPickerMemberRow
             key={a.id}
             agent={a}
+            isCatGroup={isCatGroup}
             harnesses={harnesses}
             effortOverride={agentEfforts?.[a.id]}
             selected={mentionedAgentIds.has(a.id)}

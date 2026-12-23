@@ -25,6 +25,7 @@ import {
 } from "../../lib/composerCompletion";
 import type { TopicDraft } from "../../lib/draftStore";
 import type { FriendDirectTarget } from "../../lib/friendDirect";
+import { isGroupRemoteCatAgent } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { findCatCafePreset, useUIStyle } from "../../lib/uiStyle";
 import { formatWorkToken, pickRecentWorks } from "../../lib/works";
@@ -147,6 +148,21 @@ function buildMentionCandidates({
       ];
   const localItems: MentionCandidate[] = [
     ...availAgents.map((a) => {
+      if (isCatGroup && isGroupRemoteCatAgent(a)) {
+        const remoteSub = L("群友的猫 · 跨机唤醒", "Peer's cat · cross-host");
+        return {
+          id: a.id,
+          handle: a.name,
+          label: a.displayName,
+          aliases: [...(a.aliases ?? [])],
+          sub: remoteSub,
+          subModel: remoteSub,
+          subEffort: "",
+          subEffortTier: null,
+          subEffortOverridden: false,
+          agent: a,
+        };
+      }
       const extraAliases: string[] = [];
       if (!a.customName) {
         const preset = findCatCafePreset(presets, a.adapter);
@@ -161,13 +177,14 @@ function buildMentionCandidates({
         }
       }
       const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
+      const localModel = isCatGroup ? `${L("我的猫", "My cat")} · ${spec.shortModelPart}` : spec.shortModelPart;
       return {
         id: a.id,
         handle: a.name,
         label: a.displayName,
         aliases: [...(a.aliases ?? []), ...extraAliases],
-        sub: spec.fullText,
-        subModel: spec.shortModelPart,
+        sub: isCatGroup ? `${L("我的猫", "My cat")} · ${spec.fullText}` : spec.fullText,
+        subModel: localModel,
         subEffort: spec.effortPart,
         subEffortTier: spec.effortTier,
         subEffortOverridden: spec.effortSource === "topic",

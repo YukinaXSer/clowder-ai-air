@@ -9,6 +9,7 @@ import {
   type CatGroupWakePolicy,
   type FriendView,
 } from "../../lib/api";
+import { resolveGroupMemberOwnerTags } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { GroupCreateModal } from "./GroupCreateModal";
@@ -38,6 +39,7 @@ function GroupMembersSection({
   onMentionCat: (mentionText: string) => void;
 }) {
   const { L } = useI18n();
+  const ownerTags = resolveGroupMemberOwnerTags(group.members);
   return (
     <div className="grp-scene-sec">
       <div className="grp-scene-sec-head">
@@ -51,6 +53,7 @@ function GroupMembersSection({
         {group.members.map((m) => {
           const isMe = m.deviceId === myDeviceId;
           const displayName = m.displayName || m.deviceId.slice(0, 8);
+          const ownerTag = ownerTags.get(m.deviceId.trim()) ?? displayName;
           return (
             <div key={m.deviceId} className="grp-member-row">
               <div className="grp-member-top">
@@ -59,7 +62,7 @@ function GroupMembersSection({
                   <span className={`grp-h-dot${m.online || isMe ? " is-online" : ""}`} />
                 </span>
                 <span className="grp-member-name">
-                  {displayName}
+                  {ownerTag}
                   {isMe ? L("（我）", " (You)") : ""}
                 </span>
                 <span className="grp-member-status">
@@ -70,11 +73,11 @@ function GroupMembersSection({
                 {m.cats.length > 0 ? (
                   m.cats.map((c) => (
                     <button
-                      key={c.id || c.name}
+                      key={`${m.deviceId}-${c.id || c.name}`}
                       type="button"
                       className="grp-cat-chip is-selected"
-                      onClick={() => onMentionCat(`@${displayName}/${c.name} `)}
-                      title={L(`点击 @${displayName}/${c.name}`, `Click to @${displayName}/${c.name}`)}
+                      onClick={() => onMentionCat(`@${ownerTag}/${c.name} `)}
+                      title={L(`点击 @${ownerTag}/${c.name}`, `Click to @${ownerTag}/${c.name}`)}
                     >
                       <AgentAvatar agent={groupCatToAgent(c)} size={AVATAR_SIZE.compact} />
                       <span>{c.name}</span>

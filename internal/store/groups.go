@@ -309,6 +309,46 @@ func (s *Store) HasGroupSeqMessage(ctx context.Context, topicID string, seq int6
 	return err == nil, err
 }
 
+// ResolveCatGroupMemberOwnerTags returns a collision-free @-mention owner tag for each member DeviceID.
+// Unambiguous display names stay clean (e.g. "刘政东"), while duplicate display names across distinct
+// devices (e.g. two hosts still using "我的猫咖") get a short 4-char device suffix ("我的猫咖-121d").
+func ResolveCatGroupMemberOwnerTags(members []CatGroupMember) map[string]string {
+	baseByDevice := make(map[string]string, len(members))
+	freq := make(map[string]int, len(members))
+	for _, m := range members {
+		dev := strings.TrimSpace(m.DeviceID)
+		if dev == "" {
+			continue
+		}
+		if _, seen := baseByDevice[dev]; seen {
+			continue
+		}
+		base := strings.TrimSpace(m.DisplayName)
+		if base == "" {
+			if len(dev) > 8 {
+				base = dev[:8]
+			} else {
+				base = dev
+			}
+		}
+		baseByDevice[dev] = base
+		freq[strings.ToLower(base)]++
+	}
+	out := make(map[string]string, len(baseByDevice))
+	for dev, base := range baseByDevice {
+		if freq[strings.ToLower(base)] > 1 {
+			suffix := dev
+			if len(suffix) > 4 {
+				suffix = suffix[:4]
+			}
+			out[dev] = base + "-" + suffix
+		} else {
+			out[dev] = base
+		}
+	}
+	return out
+}
+
 // UpdateMessageAttachments replaces the attachments JSON on an existing message (used after lazy decrypting a group file).
 func (s *Store) UpdateMessageAttachments(ctx context.Context, messageID string, attachments []Attachment) error {
 	if attachments == nil {

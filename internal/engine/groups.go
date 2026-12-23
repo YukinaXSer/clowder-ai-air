@@ -261,16 +261,21 @@ func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName stri
 
 // BuildGroupSystemPrompt builds the concise L0 system prompt injected into local cats running in a cat group.
 func BuildGroupSystemPrompt(groupName string, members []store.CatGroupMember, loc i18n.Locale) string {
+	ownerTags := store.ResolveCatGroupMemberOwnerTags(members)
 	var roster strings.Builder
 	for _, m := range members {
 		if len(m.Cats) == 0 {
 			continue
 		}
+		ownerTag := ownerTags[strings.TrimSpace(m.DeviceID)]
+		if ownerTag == "" {
+			ownerTag = strings.TrimSpace(m.DisplayName)
+		}
 		names := make([]string, 0, len(m.Cats))
 		for _, c := range m.Cats {
-			names = append(names, fmt.Sprintf("@%s/%s", m.DisplayName, c.Name))
+			names = append(names, fmt.Sprintf("@%s/%s", ownerTag, c.Name))
 		}
-		roster.WriteString(fmt.Sprintf("- %s：%s\n", m.DisplayName, strings.Join(names, "、")))
+		roster.WriteString(fmt.Sprintf("- %s：%s\n", ownerTag, strings.Join(names, "、")))
 	}
 	if i18n.IsEnglish(loc) {
 		return fmt.Sprintf(`# Cat Group ("%s")
