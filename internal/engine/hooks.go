@@ -27,6 +27,7 @@ type turnHooks struct {
 	effortLevels      func(agent store.Agent) []string
 	agentReadiness    func(ctx context.Context, agents []store.Agent) []store.Agent
 	onAuthFailure     func(agent store.Agent, reason string)
+	onQuotaFailure    func(agent store.Agent, reason string)
 	onTurnSuccess     func(agent store.Agent)
 	publicCompleted   func(string)
 	turnRecorder      func(TurnRecord)
@@ -179,6 +180,14 @@ func (e *Engine) SetAuthFailureObserver(fn func(agent store.Agent, reason string
 	e.hooks.mu.Unlock()
 }
 
+// SetQuotaExhaustedObserver registers an optional callback notified when a turn ends with
+// ErrorKindQuotaExhausted after any eligible auto-switch failover has been exhausted.
+func (e *Engine) SetQuotaExhaustedObserver(fn func(agent store.Agent, reason string)) {
+	e.hooks.mu.Lock()
+	e.hooks.turns.onQuotaFailure = fn
+	e.hooks.mu.Unlock()
+}
+
 // SetTurnSuccessObserver registers an optional callback notified when a turn completes cleanly.
 func (e *Engine) SetTurnSuccessObserver(fn func(agent store.Agent)) {
 	e.hooks.mu.Lock()
@@ -266,6 +275,15 @@ func (e *Engine) ReportTurnSuccess(agent store.Agent) {
 func (e *Engine) notifyAuthFailure(agent store.Agent, reason string) {
 	e.hooks.mu.RLock()
 	fn := e.hooks.turns.onAuthFailure
+	e.hooks.mu.RUnlock()
+	if fn != nil {
+		fn(agent, reason)
+	}
+}
+
+func (e *Engine) notifyQuotaExhausted(agent store.Agent, reason string) {
+	e.hooks.mu.RLock()
+	fn := e.hooks.turns.onQuotaFailure
 	e.hooks.mu.RUnlock()
 	if fn != nil {
 		fn(agent, reason)

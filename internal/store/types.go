@@ -234,6 +234,9 @@ type Agent struct {
 	Available                bool         `json:"available"`
 	RuntimeUnavailable       bool         `json:"runtimeUnavailable,omitempty"`
 	RuntimeUnavailableReason string       `json:"runtimeUnavailableReason,omitempty"`
+	QuotaExhausted           bool         `json:"quotaExhausted,omitempty"`
+	QuotaResetAt             *time.Time   `json:"quotaResetAt,omitempty"`
+	QuotaExhaustedReason     string       `json:"quotaExhaustedReason,omitempty"`
 	SortOrder                int          `json:"sortOrder"`
 	Truncated                bool         `json:"truncated,omitempty"`
 	CreatedAt                time.Time    `json:"createdAt"`

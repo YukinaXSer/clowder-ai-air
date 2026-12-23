@@ -529,6 +529,9 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	if len(targets) == 0 {
 		return QueueHandoffResult{}, errors.New("未找到可用的交接目标成员（不能交接给自己或离线成员）")
 	}
+	if exhausted := findExhaustedAgents(targets, agents); len(exhausted) > 0 {
+		return QueueHandoffResult{}, quotaExhaustedDelegationError(exhausted, e.resolvedLocale(ctx))
+	}
 
 	actionKind := "handoff"
 	if in.Parallel || len(targets) > 1 {

@@ -32,6 +32,7 @@ type turnRunner struct {
 	turnLocale      i18n.Locale
 	sysPrompt       string
 	concurrentPeers []ConcurrentPeerHint
+	exhaustedPeers  []ExhaustedPeerHint
 	snapshot        contextSnapshot
 	spec            runtime.AdapterSpec
 
@@ -222,6 +223,7 @@ func (tr *turnRunner) prepare() bool {
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
 	}
+	exhaustedPeers := CollectExhaustedPeerHints(agent.ID, allAgents, turnLocale)
 
 	spec, _ := runtime.FindSpec(agent.Adapter)
 
@@ -236,6 +238,7 @@ func (tr *turnRunner) prepare() bool {
 	tr.turnLocale = turnLocale
 	tr.sysPrompt = sysPrompt
 	tr.concurrentPeers = concurrentPeers
+	tr.exhaustedPeers = exhaustedPeers
 	tr.snapshot = BuildDynamicContextSnapshot(agent, tp, allAgents, compCtx, fallbackInstr)
 	tr.spec = spec
 	tr.requestedSessID = sess.CLISessionID
@@ -341,6 +344,13 @@ func (tr *turnRunner) preparePrompt(cliSessID string) (TurnPromptResult, int64) 
 	latestTP := tr.tp
 	if fresh, gErr := e.store.GetTopic(ctx, task.topicID); gErr == nil {
 		latestTP = fresh
+	}
+	if quotaNotice := FormatExhaustedPeersNotice(tr.exhaustedPeers, tr.turnLocale); quotaNotice != "" {
+		if strings.TrimSpace(res.Prompt) != "" {
+			res.Prompt = quotaNotice + "\n\n" + res.Prompt
+		} else {
+			res.Prompt = quotaNotice
+		}
 	}
 	if goalPrefix := formatEndlessGoalPrefixForLocale(latestTP, tr.agent, task.trigger, tr.turnLocale); goalPrefix != "" {
 		if strings.TrimSpace(res.Prompt) != "" {

@@ -76,6 +76,6 @@ export function buildRoutingRefreshKey(
     }
   }
   return `${topic.leadAgentId}|${(topic.preferredAgentIds ?? []).join(",")}|${activeAgents.join(",")}|${lastPublic}|${agents
-    .map((a) => `${a.id}:${isAgentReady(a) ? 1 : 0}:${a.name}`)
+    .map((a) => `${a.id}:${isAgentReady(a) ? 1 : 0}:${a.quotaExhausted ? 1 : 0}:${a.name}`)
     .join(",")}`;
 }
