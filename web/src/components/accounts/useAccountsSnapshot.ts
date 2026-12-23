@@ -386,6 +386,7 @@ export function useAccountsSnapshot({
   const snapshotRequest = useRef(0);
   const latestSnap = useRef(cachedSnap);
   const pendingProvider = useRef(initialProvider);
+  const [busyReorder, setBusyReorder] = useState(false);
 
   const applySnap = useCallback((incoming: AccountsSnapshot) => {
     const next = mergeAccountReadings(latestSnap.current, incoming);
@@ -431,9 +432,39 @@ export function useAccountsSnapshot({
     selection, setSelection, applySnap, showNotice, setErrMsg, onAccountsChanged,
   });
 
+  const commitReorder = useCallback(
+    async (save: () => Promise<{ snapshot: AccountsSnapshot }>) => {
+      if (busyReorder) return;
+      setBusyReorder(true);
+      try {
+        const res = await save();
+        ++snapshotRequest.current;
+        applySnap(res.snapshot);
+        onAccountsChanged?.();
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusyReorder(false);
+      }
+    },
+    [busyReorder, applySnap, onAccountsChanged],
+  );
+
+  const handleReorderAccounts = useCallback(
+    (adapter: string, ids: string[]) => commitReorder(() => api.reorderAccounts(adapter, ids)),
+    [commitReorder],
+  );
+
+  const handleReorderProviderKeys = useCallback(
+    (providerId: string, ids: string[]) =>
+      commitReorder(() => api.reorderAPIProviderKeys(providerId, ids)),
+    [commitReorder],
+  );
+
   return {
     snap, loading, selection, setSelection, adapters, accounts, providers, adapterMap,
     setErrMsg, applySnap, showNotice, loadAccounts,
+    busyReorder, handleReorderAccounts, handleReorderProviderKeys,
     ...switchAction,
     ...metaActions,
     ...refreshActions,
