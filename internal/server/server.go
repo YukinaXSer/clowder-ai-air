@@ -406,6 +406,7 @@ func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string,
 			s.SetFriendsManager(friendsMgr)
 		}
 		groupsMgr := friends.NewGroupManager(s.store, relayMgr, absData+".attachments")
+		groupsMgr.SetDataDir(filepath.Dir(absData))
 		s.SetGroupsManager(groupsMgr)
 	}
 }

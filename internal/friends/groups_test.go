@@ -85,6 +85,19 @@ func TestGroupsEndToEndOwnerlessSyncAndEncryptedFile(t *testing.T) {
 	gmB, _, rmB, recvB, muB := setupTestGroupPeer(t, srv.URL, "老王", []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}})
 	gmC, _, rmC, recvC, muC := setupTestGroupPeer(t, srv.URL, "林溪", []store.CatGroupCat{{ID: "tuanzi", Name: "团子"}})
 
+	trustedPubs := map[string]string{
+		rmA.Identity().DeviceID(): relay.B64U(rmA.Identity().PublicBytes()),
+		rmB.Identity().DeviceID(): relay.B64U(rmB.Identity().PublicBytes()),
+		rmC.Identity().DeviceID(): relay.B64U(rmC.Identity().PublicBytes()),
+	}
+	lookupPub := func(deviceID string) (string, bool) {
+		p, ok := trustedPubs[deviceID]
+		return p, ok
+	}
+	gmA.SetFriendSignPubProvider(lookupPub)
+	gmB.SetFriendSignPubProvider(lookupPub)
+	gmC.SetFriendSignPubProvider(lookupPub)
+
 	// 1. A creates group and invites offline B.
 	viewA, err := gmA.CreateGroup(ctx, "联调小群", []string{"banban"}, []InviteTarget{{
 		DeviceID:    rmB.Identity().DeviceID(),
@@ -119,6 +132,9 @@ func TestGroupsEndToEndOwnerlessSyncAndEncryptedFile(t *testing.T) {
 	snapB := gmB.Snapshot(ctx)
 	if len(snapB.Groups) != 1 || snapB.Groups[0].Name != "联调小群" {
 		t.Fatalf("B expected 1 group named 联调小群, got %+v", snapB.Groups)
+	}
+	if snapB.Groups[0].WakePolicy != store.GroupWakeFriends {
+		t.Fatalf("newly invited group default WakePolicy = %q, want %q", snapB.Groups[0].WakePolicy, store.GroupWakeFriends)
 	}
 	muB.Lock()
 	var gotFileID string
@@ -271,6 +287,12 @@ func TestGroupEmptyMyCatIDsClearsPeerCatsAndPreservesPartialUpsert(t *testing.T)
 	}
 	gmA, stA, rmA, _, _ := setupTestGroupPeer(t, srv.URL, "Alice", catsA)
 	gmB, stB, rmB, _, _ := setupTestGroupPeer(t, srv.URL, "Bob", []store.CatGroupCat{{ID: "catB", Name: "CatB"}})
+	gmB.SetFriendSignPubProvider(func(deviceID string) (string, bool) {
+		if deviceID == rmA.Identity().DeviceID() {
+			return relay.B64U(rmA.Identity().PublicBytes()), true
+		}
+		return "", false
+	})
 
 	viewA, err := gmA.CreateGroup(ctx, "清空猫列表测试群", []string{"catA", "catA2"}, []InviteTarget{{
 		DeviceID:    rmB.Identity().DeviceID(),

@@ -25,11 +25,15 @@ var (
 	ErrRequestsDisabled    = errors.New("对方暂未开启接收好友申请")
 	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
 	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
+	ErrRateLimited         = errors.New("friend message rate limit exceeded")
 )
 
 const (
 	dedupCacheTTL                = 10 * time.Minute
 	dedupCacheMaxItems           = 512
+	defaultFriendMsgRateLimit    = 60
+	defaultFriendMsgRateWindow   = time.Minute
+	maxTrackedRatePeers          = 1024
 	lanRebindWindow              = 2500 * time.Millisecond
 	lanRebindInterval            = 40 * time.Millisecond
 	relayConnectWaitTimeout      = 3 * time.Second

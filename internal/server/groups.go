@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -111,6 +110,17 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 			return s.handleIncomingGroupMessage(ctx, mgr, ev)
 		},
 	)
+
+	mgr.SetFriendSignPubProvider(func(deviceID string) (string, bool) {
+		if s.remoteState.friends == nil {
+			return "", false
+		}
+		f, ok := s.remoteState.friends.GetFriend(deviceID)
+		if !ok || strings.TrimSpace(f.SignPub) == "" {
+			return "", false
+		}
+		return strings.TrimSpace(f.SignPub), true
+	})
 
 	mgr.SetObservers(
 		func(snap friends.GroupSnapshotView) {
@@ -263,6 +273,9 @@ func (s *Server) handleIncomingGroupMessage(ctx context.Context, mgr *friends.Gr
 	// Build attachment descriptors; auto-decrypt files when waking a local cat so it can read them directly.
 	attachments := make([]store.Attachment, 0, len(ev.Wire.Files))
 	for _, fref := range ev.Wire.Files {
+		if !friends.IsSafeGroupIdentifier(fref.FileID) {
+			continue
+		}
 		if len(allowedWake) > 0 {
 			if att, derr := mgr.DownloadGroupFile(ctx, ev.Group.ID, fref.FileID); derr == nil {
 				attachments = append(attachments, att)
@@ -534,6 +547,7 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 		Text      string   `json:"text"`
 		FilePaths []string `json:"filePaths"`
 		AgentID   string   `json:"agentId"`
+		TopicID   string   `json:"topicId"`
 	}
 	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -562,12 +576,19 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	aid := strings.TrimSpace(body.AgentID)
 	var refs []friends.GroupFileRef
 	var localAtts []store.Attachment
 	for _, fp := range body.FilePaths {
 		fp = strings.TrimSpace(fp)
 		if fp == "" {
 			continue
+		}
+		if aid != "" {
+			if verr := s.validateAgentGroupUploadPath(r.Context(), g, body.TopicID, fp); verr != nil {
+				writeErr(w, http.StatusBadRequest, verr)
+				return
+			}
 		}
 		ref, uerr := s.remoteState.groups.UploadGroupFile(r.Context(), g.ID, fp, "", "")
 		if uerr != nil {
@@ -578,7 +599,7 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 		localAtts = append(localAtts, friends.BuildLazyAttachment(g.ID, ref))
 	}
 
-	if aid := strings.TrimSpace(body.AgentID); aid != "" {
+	if aid != "" {
 		ag, aerr := s.store.GetAgent(r.Context(), aid)
 		if aerr != nil {
 			writeErr(w, http.StatusBadRequest, aerr)
@@ -623,40 +644,6 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 		_, _ = s.engine.PostGroupHumanMessage(r.Context(), g.TopicID, wire.SenderName, body.Text, localAtts, g.ID, rec.Seq, nil)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "seq": rec.Seq, "groupId": g.ID, "files": len(refs)})
-}
-
-func (s *Server) handleGetGroupFile(w http.ResponseWriter, r *http.Request) {
-	if s.remoteState.groups == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("cat groups unavailable"))
-		return
-	}
-	groupID := strings.TrimSpace(r.PathValue("id"))
-	fileID := strings.TrimSpace(r.PathValue("fileId"))
-	att, err := s.remoteState.groups.DownloadGroupFile(r.Context(), groupID, fileID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	f, err := os.Open(att.Path)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if att.MimeType != "" {
-		w.Header().Set("Content-Type", att.MimeType)
-	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	if r.URL.Query().Get("download") == "1" || !att.IsImage {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, friends.SanitizeFileName(att.Name)))
-	}
-	http.ServeContent(w, r, att.Name, info.ModTime(), f)
 }
 
 func (s *Server) resolveFriendInviteTargets(ctx context.Context, queries []string) []friends.InviteTarget {

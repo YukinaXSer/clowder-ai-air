@@ -62,6 +62,31 @@ func setupGroupServerNode(t *testing.T, relayURL, catID, catName string) (*Serve
 	return srv, st, rm, gm
 }
 
+func seedTrustedFriendOnServer(t *testing.T, srv *Server, st *store.Store, rm, peerRM *relay.Manager, peerName string) {
+	t.Helper()
+	cfgPath := filepath.Join(t.TempDir(), "friends.json")
+	state := friends.FileState{
+		Friends: []friends.Friend{{
+			DeviceID: peerRM.Identity().DeviceID(),
+			SignPub:  relay.B64U(peerRM.Identity().PublicBytes()),
+			Name:     peerName,
+		}},
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fm, err := friends.NewManager(cfgPath, rm, st.ListAgents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fm.Close)
+	srv.SetFriendsManager(fm)
+}
+
 func TestServerCatGroupsHTTPAndEncryptedFileFlow(t *testing.T) {
 	t.Parallel()
 
@@ -73,8 +98,45 @@ func TestServerCatGroupsHTTPAndEncryptedFileFlow(t *testing.T) {
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
 
-	srvA, stA, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	srvA, stA, rmA, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
 	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+
+	// Register A as a trusted friend on B (with pinned SignPub) so B accepts A's sealed invite.
+	aDevID := rmA.Identity().DeviceID()
+	aPub := relay.B64U(rmA.Identity().PublicBytes())
+	gmB.SetFriendSignPubProvider(func(deviceID string) (string, bool) {
+		if deviceID == aDevID {
+			return aPub, true
+		}
+		return "", false
+	})
+	// Wire B's friend check via a real friends.Manager or provider override.
+	fmB, err := friends.NewManager(filepath.Join(t.TempDir(), "friends.json"), rmB, stB.ListAgents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fmB.Close)
+	srvB.SetFriendsManager(fmB)
+	gmB.SetProviders(
+		func(ctx context.Context) (string, string, []store.CatGroupCat, error) {
+			return "老王", "", []store.CatGroupCat{{ID: "xiaoju", Name: "小橘"}}, nil
+		},
+		func(deviceID string) bool { return deviceID == aDevID },
+		func(ctx context.Context, groupID, name string) (store.Topic, error) {
+			return srvB.engine.EnsureGroupTopic(ctx, groupID, name)
+		},
+		func(ctx context.Context, topicID, name string) error { return nil },
+		func(ctx context.Context, topicID string) error { return stB.DeleteTopic(ctx, topicID) },
+		func(ctx context.Context, ev friends.IncomingMessageEvent) error {
+			return srvB.handleIncomingGroupMessage(ctx, gmB, ev)
+		},
+	)
+	gmB.SetFriendSignPubProvider(func(deviceID string) (string, bool) {
+		if deviceID == aDevID {
+			return aPub, true
+		}
+		return "", false
+	})
 
 	// 1. A creates group via HTTP API.
 	rec := httptest.NewRecorder()
@@ -264,8 +326,9 @@ func TestLeaveGroupCleansTopicDirsAndPublishesTopicDeletedContract(t *testing.T)
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
 
-	srvA, _, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	srvA, _, rmA, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
 	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
 
 	// 1. A creates group and invites B.
 	rec := httptest.NewRecorder()
@@ -454,8 +517,9 @@ func TestEnsureGroupTopicSelfHealsDanglingBindingAndRestoresCatReplyUpload(t *te
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
 
-	srvA, stA, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
-	_, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	srvA, stA, rmA, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
 	ctx := context.Background()
 
 	// 1. A creates group bringing banban and invites B.
@@ -576,7 +640,8 @@ func TestPatchGroupEmptyMyCatIDsClearsPeerCatsOverHTTP(t *testing.T) {
 	defer hubSrv.Close()
 
 	srvA, stA, rmA, gmA := setupGroupServerNode(t, hubSrv.URL, "catA", "CatA")
-	srvB, _, rmB, _ := setupGroupServerNode(t, hubSrv.URL, "catB", "CatB")
+	srvB, stB, rmB, _ := setupGroupServerNode(t, hubSrv.URL, "catB", "CatB")
+	seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
 	ctx := context.Background()
 	if _, err := stA.CreateAgent(ctx, store.Agent{ID: "catA2", Name: "CatA2", Adapter: "mock", Available: true}); err != nil {
 		t.Fatal(err)
@@ -658,8 +723,9 @@ func TestSendGroupMessageCLIAgentBranchMirrorsToLocalTopicWithAttachment(t *test
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
 
-	srvA, stA, _, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+	srvA, stA, rmA, gmA := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
 	srvB, stB, rmB, gmB := setupGroupServerNode(t, hubSrv.URL, "xiaoju", "小橘")
+	seedTrustedFriendOnServer(t, srvB, stB, rmB, rmA, "A")
 	ctx := context.Background()
 
 	// 1. A creates group and invites B.
@@ -778,5 +844,229 @@ func TestSendGroupMessageCLIAgentBranchMirrorsToLocalTopicWithAttachment(t *test
 	srvB.Handler().ServeHTTP(recFileB, httptest.NewRequest(http.MethodGet, fileURLB, nil))
 	if recFileB.Code != http.StatusOK || !bytes.Equal(recFileB.Body.Bytes(), wantBytes) {
 		t.Fatalf("GET attachment on B status=%d got=%q want=%q", recFileB.Code, recFileB.Body.String(), string(wantBytes))
+	}
+}
+
+func TestGroupFileDownloadBlocksStoredXSSAndSniffsMagic(t *testing.T) {
+	t.Parallel()
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srv, st, _, gm := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+
+	// Create group so we have a valid groupID + topicID.
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"安全测试群"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+
+	attTopicDir := filepath.Join(gm.AttachmentsDir(), created.TopicID)
+	if err := os.MkdirAll(attTopicDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Minimal valid 1x1 PNG bytes.
+	validPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+		0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+		0x42, 0x60, 0x82,
+	}
+
+	// Seed local file index and cached decrypted files simulating malicious remote WireMessage.Files metadata.
+	index := map[string]friends.GroupFileRef{
+		"rf_html_spoof": {
+			FileID:   "rf_html_spoof",
+			Name:     "innocent.html",
+			MimeType: "text/html",
+			IsImage:  true,
+		},
+		"rf_svg_spoof": {
+			FileID:   "rf_svg_spoof",
+			Name:     "icon.svg",
+			MimeType: "image/svg+xml",
+			IsImage:  true,
+		},
+		"rf_fake_png": {
+			FileID:   "rf_fake_png",
+			Name:     "fake.png",
+			MimeType: "image/png",
+			IsImage:  true,
+		},
+		"rf_real_png": {
+			FileID:   "rf_real_png",
+			Name:     "real.png",
+			MimeType: "application/octet-stream",
+			IsImage:  false,
+		},
+	}
+	idxBytes, _ := json.Marshal(index)
+	if err := os.WriteFile(filepath.Join(attTopicDir, ".group_files.json"), idxBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	filesToWrite := map[string][]byte{
+		"gf_rf_html_spoof_innocent.html": []byte("<html><script>alert('xss')</script></html>"),
+		"gf_rf_svg_spoof_icon.svg":       []byte("<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>"),
+		"gf_rf_fake_png_fake.png":        []byte("<html><script>alert('spoof')</script></html>"),
+		"gf_rf_real_png_real.png":        validPNG,
+	}
+	for fname, data := range filesToWrite {
+		if err := os.WriteFile(filepath.Join(attTopicDir, fname), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Non-allowlisted / spoofed files must force application/octet-stream + attachment + strict sandbox CSP.
+	for _, fid := range []string{"rf_html_spoof", "rf_svg_spoof", "rf_fake_png"} {
+		r := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/api/v1/groups/"+created.ID+"/files/"+fid, nil))
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d", fid, r.Code)
+		}
+		if ct := r.Header().Get("Content-Type"); ct != "application/octet-stream" {
+			t.Fatalf("%s Content-Type = %q, want application/octet-stream", fid, ct)
+		}
+		if cd := r.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment;") {
+			t.Fatalf("%s Content-Disposition = %q, want attachment", fid, cd)
+		}
+		if csp := r.Header().Get("Content-Security-Policy"); csp != attachmentSandboxCSP {
+			t.Fatalf("%s CSP = %q, want %q", fid, csp, attachmentSandboxCSP)
+		}
+		if nosniff := r.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Fatalf("%s X-Content-Type-Options = %q, want nosniff", fid, nosniff)
+		}
+	}
+
+	// Genuine PNG magic bytes may render inline under sandboxed image CSP, and ?download=1 forces attachment.
+	rPNG := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rPNG, httptest.NewRequest(http.MethodGet, "/api/v1/groups/"+created.ID+"/files/rf_real_png", nil))
+	if rPNG.Code != http.StatusOK {
+		t.Fatalf("GET rf_real_png status=%d", rPNG.Code)
+	}
+	if ct := rPNG.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("real png Content-Type = %q, want image/png", ct)
+	}
+	if cd := rPNG.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "inline;") {
+		t.Fatalf("real png Content-Disposition = %q, want inline", cd)
+	}
+	if csp := rPNG.Header().Get("Content-Security-Policy"); csp != attachmentImageSandboxCSP {
+		t.Fatalf("real png CSP = %q, want %q", csp, attachmentImageSandboxCSP)
+	}
+	rPNGDl := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rPNGDl, httptest.NewRequest(http.MethodGet, "/api/v1/groups/"+created.ID+"/files/rf_real_png?download=1", nil))
+	if cd := rPNGDl.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment;") {
+		t.Fatalf("real png ?download=1 Content-Disposition = %q, want attachment", cd)
+	}
+
+	// Invalid fileId/groupId returns 400.
+	rBad := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rBad, httptest.NewRequest(http.MethodGet, "/api/v1/groups/"+created.ID+"/files/x", nil))
+	if rBad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid fileId status = %d, want 400", rBad.Code)
+	}
+	_ = st
+}
+
+func TestServerGroupCLIUploadEnforcesAgentBoundary(t *testing.T) {
+	// Isolate OS temp dir so we can construct a clean "outside" directory that is neither workspace, attachments, nor TempDir.
+	sandboxRoot := t.TempDir()
+	customTmp := filepath.Join(sandboxRoot, "tmp")
+	workspaceDir := filepath.Join(sandboxRoot, "workspace")
+	outsideDir := filepath.Join(sandboxRoot, "outside")
+	for _, d := range []string{customTmp, workspaceDir, outsideDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", customTmp)
+	t.Setenv("TEMP", customTmp)
+	t.Setenv("TMP", customTmp)
+
+	hub := relay.NewHub("", nil, "test-hub")
+	if err := hub.EnableRooms(filepath.Join(sandboxRoot, "rooms")); err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srv, st, _, gm := setupGroupServerNode(t, hubSrv.URL, "banban", "斑斑·丰")
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/groups", strings.NewReader(`{"name":"边界测试群"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created friends.GroupView
+	if err := json.NewDecoder(rec.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Associate workspaceDir with a work topic to test caller topic workspace allowance.
+	proj, err := st.EnsureProject(context.Background(), "proj1", workspaceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workTopic, err := st.CreateTopic(context.Background(), store.Topic{Title: "work"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := filepath.Join(outsideDir, "private.txt")
+	workspaceFile := filepath.Join(workspaceDir, "artifact.txt")
+	sensitiveFile := filepath.Join(gm.DataDir(), "relay.json")
+	for _, p := range []string{outsideFile, workspaceFile} {
+		if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sendCLI := func(agentID, topicID, filePath string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{
+			"text":      "upload test",
+			"filePaths": []string{filePath},
+			"agentId":   agentID,
+			"topicId":   topicID,
+		})
+		r := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/api/v1/groups/"+created.ID+"/messages", bytes.NewReader(body)))
+		return r
+	}
+
+	// 1. Agent uploading file outside allowed roots must be blocked (400).
+	if r := sendCLI("banban", workTopic.ID, outsideFile); r.Code != http.StatusBadRequest {
+		t.Fatalf("agent upload outside boundary status=%d body=%s, want 400", r.Code, r.Body.String())
+	}
+	// 2. Agent uploading file inside topic workspace must succeed (201).
+	if r := sendCLI("banban", workTopic.ID, workspaceFile); r.Code != http.StatusCreated {
+		t.Fatalf("agent upload workspace file status=%d body=%s, want 201", r.Code, r.Body.String())
+	}
+	// 3. Agent uploading sensitive file inside dataDir must be blocked (400).
+	if r := sendCLI("banban", workTopic.ID, sensitiveFile); r.Code != http.StatusBadRequest {
+		t.Fatalf("agent upload sensitive file status=%d body=%s, want 400", r.Code, r.Body.String())
+	}
+	// 4. Human uploading non-sensitive outside file succeeds (does not break normal human flow),
+	//    while human uploading sensitive dataDir file is still blocked (400).
+	if r := sendCLI("", "", outsideFile); r.Code != http.StatusCreated {
+		t.Fatalf("human upload regular outside file status=%d body=%s, want 201", r.Code, r.Body.String())
+	}
+	if r := sendCLI("", "", sensitiveFile); r.Code != http.StatusBadRequest {
+		t.Fatalf("human upload sensitive file status=%d body=%s, want 400", r.Code, r.Body.String())
 	}
 }

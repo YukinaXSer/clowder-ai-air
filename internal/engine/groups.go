@@ -252,11 +252,15 @@ func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName stri
 		}
 	}
 
+	fromLabel := sanitizeFriendPromptLabel(sourceMsg.SenderName, 48)
+	if fromLabel == "" {
+		fromLabel = "群友"
+	}
 	promptText := fmt.Sprintf(
 		"<group_message group=%q from=%q>\n%s\n</group_message>\n\n（群内有人 @ 了你，请直接给出简洁有用的答复；你在本机调用工具的过程仅本机可见，不会上传群服；如果你做完需要群里另一只猫继续接力，直接在回复里写 @对方主人名/猫名 即可。）",
 		sanitizeFriendPromptLabel(groupName, 48),
-		sourceMsg.SenderName,
-		strings.TrimSpace(sourceMsg.Content),
+		fromLabel,
+		escapeExternalEventBody(strings.TrimSpace(sourceMsg.Content)),
 	)
 	trigger := sourceMsg
 	trigger.Content = promptText

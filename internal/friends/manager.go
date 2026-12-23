@@ -34,6 +34,10 @@ type Manager struct {
 	dedupMu               sync.Mutex
 	recentReplies         map[string]dedupEntry
 	inFlight              map[string]*dedupFlight
+	rateMu                sync.Mutex
+	msgRateByPeer         map[string][]time.Time
+	msgRateLimit          int
+	msgRateWindow         time.Duration
 	sendOfflineRetryDelay time.Duration
 }
 
@@ -51,6 +55,9 @@ func NewManager(configPath string, relayMgr *relay.Manager, agentsFn AgentProvid
 		outgoingProbing: make(map[string]struct{}),
 		recentReplies:   make(map[string]dedupEntry),
 		inFlight:        make(map[string]*dedupFlight),
+		msgRateByPeer:   make(map[string][]time.Time),
+		msgRateLimit:    defaultFriendMsgRateLimit,
+		msgRateWindow:   defaultFriendMsgRateWindow,
 	}
 	if relayMgr != nil {
 		relayMgr.SetPeerHandlers(m.handleRelayPacket, m.handleRelayPeerStatus)

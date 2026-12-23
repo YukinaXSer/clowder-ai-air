@@ -2,6 +2,8 @@ package friends
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,7 +115,7 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 			}
 			origin = existing.Origin
 		}
-	} else if req.IsFriendTopic && req.LocalTopicID != "" {
+	} else if !req.DirectHuman && req.IsFriendTopic && req.LocalTopicID != "" {
 		if existing, found := m.store.findLatestThreadForTopic(req.LocalTopicID, friendDeviceID); found && !existing.Origin {
 			threadID = existing.ThreadID
 			if hop <= 0 {
@@ -313,7 +315,7 @@ func (m *Manager) handleLANPacket(ctx context.Context, raw []byte) ([]byte, int,
 	resp, err := m.handleIncomingPacket(ctx, raw, ViaLAN)
 	if err != nil {
 		status := http.StatusForbidden
-		if errors.Is(err, ErrHopLimitReached) {
+		if errors.Is(err, ErrHopLimitReached) || errors.Is(err, ErrRateLimited) {
 			status = http.StatusTooManyRequests
 		}
 		return nil, status, err
@@ -544,6 +546,9 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		dedupKey := ""
 		if req.ReqID != "" {
 			dedupKey = friend.DeviceID + ":" + req.ReqID
+		} else {
+			sum := sha256.Sum256(raw)
+			dedupKey = friend.DeviceID + ":raw:" + hex.EncodeToString(sum[:])
 		}
 		return m.runDeduped(dedupKey, func() ([]byte, error) {
 			return m.processIncomingMessage(ctx, id, friend, expectedPub, req, via)
@@ -562,6 +567,9 @@ func (m *Manager) processIncomingMessage(
 	req messagePayload,
 	via TransportVia,
 ) ([]byte, error) {
+	if !m.allowIncomingFriendMessage(friend.DeviceID, time.Now()) {
+		return nil, ErrRateLimited
+	}
 	_ = m.store.syncPeerInfo(friend.DeviceID, "", req.SenderAvatar, req.SenderLANAddrs, sanitizeFriendCats(req.SenderCats), true)
 	if refreshed, exists := m.store.getFriend(friend.DeviceID); exists {
 		friend = refreshed
@@ -573,6 +581,17 @@ func (m *Manager) processIncomingMessage(
 			cp := tr
 			matched = &cp
 		}
+	}
+	// Never let remote peers reset or downgrade hop counts on an existing local thread.
+	effectiveHop := req.Hop
+	if effectiveHop < 1 {
+		effectiveHop = 1
+	}
+	if matched != nil && effectiveHop <= matched.LastHop {
+		effectiveHop = matched.LastHop + 1
+	}
+	if effectiveHop > MaxFriendHops {
+		return nil, ErrHopLimitReached
 	}
 	targetCatID, targetCatName, terr := m.resolveTargetCatForFriend(ctx, friend, req.ToCatName, matched)
 	if terr != nil {
@@ -596,7 +615,7 @@ func (m *Manager) processIncomingMessage(
 			TargetCatName:      targetCatName,
 			Text:               req.Text,
 			ThreadID:           req.ThreadID,
-			Hop:                req.Hop,
+			Hop:                effectiveHop,
 			Via:                via,
 			MatchedRoute:       matched,
 			MatchedDirectHuman: matchedDirectHuman,
@@ -636,7 +655,7 @@ func (m *Manager) processIncomingMessage(
 			FriendCatName:  fromCatClean,
 			Origin:         origin,
 			DirectHuman:    matchedDirectHuman,
-			LastHop:        req.Hop,
+			LastHop:        effectiveHop,
 		})
 	}
 
