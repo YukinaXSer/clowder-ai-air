@@ -77,6 +77,27 @@ func (e *Engine) reconcileGroupTopicBinding(ctx context.Context, groupID, topicI
 	}
 }
 
+// clearGroupAttentionOnRead auto-clears `needs_reply` / `error` state when the user has
+// read a cat-group topic up to its latest message, matching group-chat "read to clear @me"
+// semantics without reordering the sidebar. Pending structured approvals remain in Inbox.
+func (e *Engine) clearGroupAttentionOnRead(ctx context.Context, tp store.Topic) store.Topic {
+	if !store.IsGroupTopicExternalKey(tp.ExternalKey) || tp.UnreadCount > 0 {
+		return tp
+	}
+	if tp.Status != store.TopicNeedsReply && tp.Status != store.TopicError && strings.TrimSpace(tp.NeedsReplyNote) == "" {
+		return tp
+	}
+	nextStatus := store.TopicIdle
+	if len(e.ActiveAgents(tp.ID)) > 0 {
+		nextStatus = store.TopicWorking
+	}
+	cleared, err := e.store.ClearTopicAttentionQuiet(ctx, tp.ID, nextStatus)
+	if err != nil {
+		return tp
+	}
+	return cleared
+}
+
 // PostGroupHumanMessage persists a locally sent human group message (already accepted by the hub with seq)
 // and wakes ONLY explicitly mentioned local cats in the group (never falling back to an unmentioned cat).
 func (e *Engine) PostGroupHumanMessage(

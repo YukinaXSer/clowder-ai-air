@@ -618,6 +618,7 @@ export function Sidebar(props: SidebarProps) {
         <SidebarCatGroupsSection
           groups={catGroups}
           topicsById={topicsById}
+          topicPendingCounts={props.topicPendingCounts}
           activeTopicId={props.activeTopicId}
           isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
           onSelectTopic={props.onSelectTopic}

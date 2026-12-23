@@ -221,15 +221,18 @@ func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause, TopicListOptions{})
 }
 
-// ListAttentionTopics returns active (non-archived) topics that need user attention
+// ListAttentionTopics returns active (non-archived) non-group topics that need user attention
 // (`needs_reply` or `error`), using an indexed filter so inbox refreshes do not scan
-// all topics or full-table message history.
+// all topics or full-table message history. Cat-group topics surface their attention
+// indicators in the sidebar Cat Groups section rather than the Inbox (structured
+// approvals raised inside a group still surface via pendingApprovals).
 func (s *Store) ListAttentionTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(
 		ctx,
-		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error')`,
+		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error') AND t.external_key NOT LIKE ?`,
 		topicActiveOrderClause,
 		TopicListOptions{},
+		GroupTopicExternalKeyPrefix+"%",
 	)
 }
 
@@ -264,7 +267,7 @@ func (s *Store) CountArchivedTopics(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string, opts TopicListOptions) ([]Topic, error) {
+func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string, opts TopicListOptions, whereArgs ...any) ([]Topic, error) {
 	query := `SELECT ` + topicSelectCols + ` FROM topics t`
 	if whereClause != "" {
 		query += ` ` + whereClause
@@ -272,17 +275,18 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	if orderClause != "" {
 		query += ` ` + orderClause
 	}
-	var args []any
+	args := make([]any, 0, len(whereArgs)+2)
+	args = append(args, whereArgs...)
 	switch {
 	case opts.Limit > 0 && opts.Offset > 0:
 		query += ` LIMIT ? OFFSET ?`
-		args = []any{opts.Limit, opts.Offset}
+		args = append(args, opts.Limit, opts.Offset)
 	case opts.Limit > 0:
 		query += ` LIMIT ?`
-		args = []any{opts.Limit}
+		args = append(args, opts.Limit)
 	case opts.Offset > 0:
 		query += ` LIMIT -1 OFFSET ?`
-		args = []any{opts.Offset}
+		args = append(args, opts.Offset)
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
