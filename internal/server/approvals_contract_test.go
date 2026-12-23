@@ -160,6 +160,14 @@ func TestApprovalRegistryContractsAllRegisteredActions(t *testing.T) {
 		wantPreviewContains  string
 	}
 	fixtures := map[string]actionContractFixture{
+		"agent.delete": {
+			payload: map[string]any{
+				"agentIds": []string{"mock-cat"},
+				"reason":   "契约测试删除成员",
+			},
+			expectLockedMetadata: true,
+			wantPreviewContains:  "待删成员",
+		},
 		"friend.send": {
 			payload: map[string]any{
 				"friendDeviceId": "peer-contract-1",

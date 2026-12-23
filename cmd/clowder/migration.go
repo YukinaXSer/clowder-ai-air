@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/migration"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func isHelpFlag(arg string) bool {
@@ -181,29 +182,48 @@ func writeAPIResult(db, apiFlag string, out io.Writer, method, path string, body
 	return encodeIndentedJSON(out, result)
 }
 
-func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[string]any, apiFlag string, err error) {
+type agentWriteExtras struct {
+	from        string
+	role        string
+	profileFlag map[string]string
+}
+
+func (e agentWriteExtras) hasProfileOverrides() bool {
+	return strings.TrimSpace(e.role) != "" || len(e.profileFlag) > 0
+}
+
+func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[string]any, extras agentWriteExtras, apiFlag string, err error) {
 	isUpdate := args[0] == "update"
-	flags, pos, apiFlag, err := parseAgentWriteFlags(args[1:])
+	flags, extras, pos, apiFlag, err := parseAgentWriteFlags(args[1:])
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, extras, "", err
+	}
+	if isUpdate {
+		if strings.TrimSpace(extras.from) != "" {
+			return "", nil, extras, "", fmt.Errorf("--from is only supported for clowder agent create")
+		}
+		if extras.hasProfileOverrides() {
+			return "", nil, extras, "", fmt.Errorf("profile flags (--role/--summary/--strengths/--cautions/--personality/--moments) are only supported on 'clowder agent create'; use 'clowder agent profile set <id>' to update an existing member's profile")
+		}
 	}
 	id, jsonArg, err := resolveAgentWritePositional(isUpdate, pos)
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, extras, "", err
 	}
 	body, err = decodeAgentWriteJSON(jsonArg, in)
 	if err != nil {
-		return "", nil, "", err
+		return "", nil, extras, "", err
 	}
 	maps.Copy(body, flags)
-	if len(body) == 0 {
-		return "", nil, "", fmt.Errorf("no fields provided for agent %s", args[0])
+	if len(body) == 0 && strings.TrimSpace(extras.from) == "" && !extras.hasProfileOverrides() {
+		return "", nil, extras, "", fmt.Errorf("no fields provided for agent %s", args[0])
 	}
-	return id, body, apiFlag, nil
+	return id, body, extras, apiFlag, nil
 }
 
-func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, error) {
+func parseAgentWriteFlags(rest []string) (map[string]any, agentWriteExtras, []string, string, error) {
 	flags := map[string]any{}
+	extras := agentWriteExtras{profileFlag: map[string]string{}}
 	var pos []string
 	var apiFlag string
 	stringKeys := map[string]string{
@@ -212,6 +232,13 @@ func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, erro
 		"--codex-service-tier": "codexServiceTier", "-codex-service-tier": "codexServiceTier",
 		"--effort": "reasoningEffort", "-effort": "reasoningEffort", "--color": "color", "-color": "color",
 		"--avatar": "avatar", "-avatar": "avatar", "--account": "accountId", "-account": "accountId",
+	}
+	profileKeys := map[string]string{
+		"--summary": "summary", "-summary": "summary",
+		"--strengths": "strengths", "-strengths": "strengths",
+		"--cautions": "cautions", "-cautions": "cautions",
+		"--personality": "personality", "-personality": "personality",
+		"--moments": "moments", "-moments": "moments",
 	}
 	boolKeys := map[string]string{
 		"--available": "available", "-available": "available",
@@ -225,7 +252,7 @@ func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, erro
 			break
 		}
 		if isHelpFlag(tok) {
-			return nil, nil, "", flag.ErrHelp
+			return nil, extras, nil, "", flag.ErrHelp
 		}
 		if tok == "--json" {
 			continue
@@ -234,15 +261,39 @@ func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, erro
 		if name == "--api" || name == "-api" {
 			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
 			if err != nil {
-				return nil, nil, "", err
+				return nil, extras, nil, "", err
 			}
 			apiFlag, i = v, nextIdx
+			continue
+		}
+		if name == "--from" || name == "-from" {
+			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
+			if err != nil {
+				return nil, extras, nil, "", err
+			}
+			extras.from, i = strings.TrimSpace(v), nextIdx
+			continue
+		}
+		if name == "--role" || name == "-role" {
+			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
+			if err != nil {
+				return nil, extras, nil, "", err
+			}
+			extras.role, i = strings.TrimSpace(v), nextIdx
+			continue
+		}
+		if field, ok := profileKeys[name]; ok {
+			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
+			if err != nil {
+				return nil, extras, nil, "", err
+			}
+			extras.profileFlag[field], i = v, nextIdx
 			continue
 		}
 		if field, ok := stringKeys[name]; ok {
 			v, nextIdx, err := consumeFlagValue(rest, i, name, val, hasEq)
 			if err != nil {
-				return nil, nil, "", err
+				return nil, extras, nil, "", err
 			}
 			if field == "codexServiceTier" && v == "inherit" {
 				v = ""
@@ -253,14 +304,14 @@ func parseAgentWriteFlags(rest []string) (map[string]any, []string, string, erro
 		if field, ok := boolKeys[name]; ok {
 			b, nextIdx, err := consumeBoolFlagValue(rest, i, name, val, hasEq)
 			if err != nil {
-				return nil, nil, "", err
+				return nil, extras, nil, "", err
 			}
 			flags[field], i = b, nextIdx
 			continue
 		}
 		pos = append(pos, tok)
 	}
-	return flags, pos, apiFlag, nil
+	return flags, extras, pos, apiFlag, nil
 }
 
 func consumeFlagValue(rest []string, i int, name, val string, hasEq bool) (string, int, error) {
@@ -336,7 +387,7 @@ func decodeAgentWriteJSON(jsonArg string, in io.Reader) (map[string]any, error) 
 }
 
 func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error {
-	id, patch, apiFlag, err := parseAgentWriteArgs(args, in)
+	id, patch, extras, apiFlag, err := parseAgentWriteArgs(args, in)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			printAgentWriteUsage(out, args[0])
@@ -345,15 +396,25 @@ func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error 
 		return err
 	}
 	if args[0] == "create" {
+		base := resolvePeerAPIURL(apiFlag, db)
+		if base == "" {
+			return fmt.Errorf("missing CLOWDER_API_URL")
+		}
+		if extras.from != "" {
+			if err := applyAgentCloneDefaults(base, extras.from, patch); err != nil {
+				return err
+			}
+		}
+		if extras.hasProfileOverrides() {
+			if err := applyAgentCreateProfile(base, extras, patch); err != nil {
+				return err
+			}
+		}
 		if _, ok := patch["available"]; !ok {
 			patch["available"] = true
 		}
 		if _, ok := patch["customName"]; !ok {
 			patch["customName"] = true
-		}
-		base := resolvePeerAPIURL(apiFlag, db)
-		if base == "" {
-			return fmt.Errorf("missing CLOWDER_API_URL")
 		}
 		var result json.RawMessage
 		if err := pluginHTTPJSON("POST", base+"/api/v1/agents", patch, &result); err != nil {
@@ -371,6 +432,83 @@ func writeAgentCLI(args []string, db string, in io.Reader, out io.Writer) error 
 		return err
 	}
 	return writeRedactedJSON(out, result)
+}
+
+func applyAgentCloneDefaults(base, fromRef string, patch map[string]any) error {
+	var resp struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := companionDoJSON(http.MethodGet, base+"/api/v1/agents", nil, nil, &resp); err != nil {
+		return err
+	}
+	src, err := resolveAgentTargetStrict(resp.Agents, fromRef)
+	if err != nil {
+		return fmt.Errorf("resolve --from %q: %w", fromRef, err)
+	}
+	setIfUnset := func(key, val string) {
+		if strings.TrimSpace(val) == "" {
+			return
+		}
+		if _, exists := patch[key]; !exists {
+			patch[key] = val
+		}
+	}
+	overrideAdapter, hasOverrideAdapter := patch["adapter"].(string)
+	sameAdapter := !hasOverrideAdapter || strings.TrimSpace(overrideAdapter) == "" || strings.EqualFold(strings.TrimSpace(overrideAdapter), src.Adapter)
+	setIfUnset("adapter", src.Adapter)
+	if sameAdapter {
+		setIfUnset("model", src.Model)
+		setIfUnset("reasoningEffort", src.ReasoningEffort)
+		setIfUnset("codexServiceTier", src.CodexServiceTier)
+		setIfUnset("accountId", src.AccountID)
+		setIfUnset("color", src.Color)
+	}
+	return nil
+}
+
+func applyAgentCreateProfile(base string, extras agentWriteExtras, patch map[string]any) error {
+	prof := map[string]any{"autoUpdate": true}
+	if extras.role != "" {
+		var tplResp struct {
+			Roles []struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				ShortLabel  string `json:"shortLabel"`
+				Summary     string `json:"summary"`
+				Strengths   string `json:"strengths"`
+				Cautions    string `json:"cautions"`
+				Personality string `json:"personality"`
+			} `json:"roles"`
+		}
+		if err := companionDoJSON(http.MethodGet, base+"/api/v1/agent-templates", nil, nil, &tplResp); err != nil {
+			return fmt.Errorf("fetch role templates: %w", err)
+		}
+		want := strings.ToLower(strings.TrimSpace(extras.role))
+		found := false
+		avail := make([]string, 0, len(tplResp.Roles))
+		for _, r := range tplResp.Roles {
+			avail = append(avail, r.ID)
+			if strings.ToLower(r.ID) == want || strings.ToLower(r.ShortLabel) == want || strings.ToLower(r.Label) == want {
+				prof["summary"] = r.Summary
+				prof["strengths"] = r.Strengths
+				prof["cautions"] = r.Cautions
+				prof["personality"] = r.Personality
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("unknown role template %q (available: %s)", extras.role, strings.Join(avail, ", "))
+		}
+	}
+	if existing, ok := patch["profile"].(map[string]any); ok {
+		maps.Copy(prof, existing)
+	}
+	for k, v := range extras.profileFlag {
+		prof[k] = v
+	}
+	patch["profile"] = prof
+	return nil
 }
 
 func patchAgentFields(base, id string, patch map[string]any, out *json.RawMessage) error {

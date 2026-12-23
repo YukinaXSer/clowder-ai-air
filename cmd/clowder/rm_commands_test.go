@@ -20,7 +20,8 @@ import (
 )
 
 func TestAgentRemoveCLIByIDNameAliasAndGuards(t *testing.T) {
-	t.Parallel()
+	t.Setenv("CLOWDER_TOPIC_ID", "")
+	t.Setenv("CLOWDER_AGENT_ID", "")
 	st, err := store.Open(filepath.Join(t.TempDir(), "agent_rm.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -80,6 +81,79 @@ func TestAgentRemoveCLIByIDNameAliasAndGuards(t *testing.T) {
 	remaining, _ := st.ListAgents(ctx)
 	if len(remaining) != 2 {
 		t.Fatalf("expected 2 remaining agents, got %d", len(remaining))
+	}
+}
+
+func TestAgentRemoveCLIGatedByApprovalInAgentContext(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agent_rm_gated.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	proposer, err := st.CreateAgent(ctx, store.Agent{
+		ID: "banban", Name: "banban", DisplayName: "斑斑", Adapter: "mock", Available: true,
+	})
+	if err != nil {
+		t.Fatalf("create proposer: %v", err)
+	}
+	target, err := st.CreateAgent(ctx, store.Agent{
+		ID: "temp-cat", Name: "temp-cat", DisplayName: "临时分身", Adapter: "mock", Available: true,
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "删猫门禁测试"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	ts := newTestProjectServer(t, st, eng, reg)
+	defer ts.Close()
+
+	// 1. Agent context without topic ID must refuse direct deletion.
+	t.Setenv("CLOWDER_AGENT_ID", proposer.ID)
+	t.Setenv("CLOWDER_TOPIC_ID", "")
+	var out bytes.Buffer
+	if err := runAgentCLI([]string{"rm", target.ID, "--api", ts.URL}, dbPath, strings.NewReader(""), &out); err == nil {
+		t.Fatalf("expected error when agent context lacks CLOWDER_TOPIC_ID")
+	}
+	if _, err := st.GetAgent(ctx, target.ID); err != nil {
+		t.Fatalf("target must stay intact when topic is missing: %v", err)
+	}
+
+	// 2. Agent context with topic ID submits an agent.delete approval card and does NOT delete yet.
+	t.Setenv("CLOWDER_TOPIC_ID", tp.ID)
+	out.Reset()
+	if err := runAgentCLI([]string{"rm", "临时分身", "--reason", "测试完毕清理", "--api", ts.URL, "--json"}, dbPath, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("gated agent rm failed: %v", err)
+	}
+	var gated struct {
+		Status   string         `json:"status"`
+		Approval store.Approval `json:"approval"`
+		Targets  []store.Agent  `json:"targets"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &gated); err != nil {
+		t.Fatalf("decode gated rm JSON: %v (out=%s)", err, out.String())
+	}
+	if gated.Status != "pending_approval" || gated.Approval.ActionType != "agent.delete" || len(gated.Targets) != 1 {
+		t.Fatalf("unexpected gated response: %+v", gated)
+	}
+	if _, err := st.GetAgent(ctx, target.ID); err != nil {
+		t.Fatalf("target must NOT be deleted before human approval: %v", err)
+	}
+
+	// 3. Human approves -> agent is removed.
+	var resolveOut bytes.Buffer
+	if err := runApproveCLI([]string{"resolve", gated.Approval.ID, "--approve", "--api", ts.URL}, dbPath, &resolveOut); err != nil {
+		t.Fatalf("approve resolve failed: %v", err)
+	}
+	if _, err := st.GetAgent(ctx, target.ID); err == nil {
+		t.Fatalf("expected target agent to be deleted after approval")
 	}
 }
 

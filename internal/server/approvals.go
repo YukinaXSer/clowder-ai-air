@@ -17,6 +17,7 @@ func (s *Server) registerBuiltinApprovalHandlers() {
 	}
 	s.engine.RegisterApprovalHandler(providerImport{s})
 	s.engine.RegisterApprovalHandler(friendSendHandler{s})
+	s.engine.RegisterApprovalHandler(&agentDeleteApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleCreateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleUpdateApprovalHandler{server: s})
 	s.engine.RegisterApprovalHandler(&scheduleDeleteApprovalHandler{server: s})

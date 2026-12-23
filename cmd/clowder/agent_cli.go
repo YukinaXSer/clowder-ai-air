@@ -42,17 +42,17 @@ func runAgentCLI(args []string, defaultDB string, in io.Reader, out io.Writer) e
 func printAgentUsage(w io.Writer) {
 	fmt.Fprint(w, cliT(`用法:
   clowder agent list [--json]
-  clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent create [--from <id|名称>] [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--role <模板>] [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
   clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
-  clowder agent rm <id|名称>... [--api <url>] [--json]
+  clowder agent rm <id|名称>... [--reason <text>] [--api <url>] [--json]
   clowder agent profile list [--json]
   clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
   clowder agent profile clear <id|名称> [--json]
 `, `Usage:
   clowder agent list [--json]
-  clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent create [--from <id|name>] [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--role <template>] [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
   clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
-  clowder agent rm <id|name>... [--api <url>] [--json]
+  clowder agent rm <id|name>... [--reason <text>] [--api <url>] [--json]
   clowder agent profile list [--json]
   clowder agent profile set <id|name> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
   clowder agent profile clear <id|name> [--json]
@@ -110,43 +110,57 @@ Notes:
   clowder agent create [flags] [<json>|-]
 
 参数:
-  --name <name>                 成员名称
+  --from <id|名称>              从已有成员克隆运行配置（adapter/model/effort/account/color）
+  --name <name>                 成员名称（未传时自动从 --display-name 派生）
   --display-name <text>         成员展示名称
-  --adapter <id>                CLI 适配器 ID（如 claude / codex / antigravity）
-  --model <model>               模型 ID
+  --adapter <id>                CLI 适配器 ID（可用 clowder cli models 查询）
+  --model <model>               模型 ID（可用 clowder cli models 查询）
   --effort <level>              思考强度（如 low / medium / high）
   --codex-service-tier <tier>   Codex 服务档位（inherit | default | priority）
-  --color <hex>                 头像底色（十六进制）
+  --color <hex>                 头像底色（十六进制，默认按适配器配色）
   --avatar <value>              头像（URL / Data URL / 标识）
-  --account <id>                绑定账号 ID
+  --account <id>                绑定账号 ID（可用 clowder accounts list 查询）
+  --role <模板ID>               套用内置角色画像预设（如 general / pm / ...）
+  --summary <text>              一句话定位（直接写入成员画像）
+  --strengths <text>            擅长与定位（直接写入成员画像）
+  --cautions <text>             注意点与边界（直接写入成员画像）
+  --personality <text>          性格与口吻（直接写入成员画像）
+  --moments <text>              相处片段与梗（直接写入成员画像）
   --available[=<bool>]          是否可用（默认 true）
   --custom-name[=<bool>]        是否锁定自定义名称（默认 true）
   --api <url>                   猫咖服务 API 地址
   --json                        输出 JSON（默认已输出 JSON）
 
 说明:
-  也可通过位置参数传入 JSON 字符串，或传 "-" 从 stdin 读取；flags 会覆盖 JSON 中的同名字段。
+  也可通过位置参数传入 JSON 字符串，或传 "-" 从 stdin 读取；flags 会覆盖 JSON 与 --from 克隆字段。
   使用 "--" 终止参数解析。
 `, `Usage:
   clowder agent create [flags] [<json>|-]
 
 Flags:
-  --name <name>                 Agent name
+  --from <id|name>              Clone runtime config (adapter/model/effort/account/color) from an existing member
+  --name <name>                 Agent name (derived from --display-name if omitted)
   --display-name <text>         Agent display name
-  --adapter <id>                CLI adapter ID (e.g. claude / codex / antigravity)
-  --model <model>               Model ID
+  --adapter <id>                CLI adapter ID (run 'clowder cli models' to inspect)
+  --model <model>               Model ID (run 'clowder cli models' to inspect)
   --effort <level>              Reasoning effort (e.g. low / medium / high)
   --codex-service-tier <tier>   Codex service tier (inherit | default | priority)
-  --color <hex>                 Avatar color (hex)
+  --color <hex>                 Avatar color (hex; defaults to adapter theme color)
   --avatar <value>              Avatar (URL / data URL / identifier)
-  --account <id>                Bound account ID
+  --account <id>                Bound account ID (run 'clowder accounts list' to inspect)
+  --role <template>             Seed profile from a built-in role preset (e.g. general / pm)
+  --summary <text>              One-line summary for member profile
+  --strengths <text>            Strengths for member profile
+  --cautions <text>             Cautions/boundaries for member profile
+  --personality <text>          Personality/tone for member profile
+  --moments <text>              Shared moments for member profile
   --available[=<bool>]          Whether the agent is available (default true)
   --custom-name[=<bool>]        Whether custom name is pinned (default true)
   --api <url>                   Clowder API base URL
   --json                        Output JSON (default)
 
 Notes:
-  You can also pass a JSON payload as a positional argument or "-" to read from stdin; flags override JSON fields.
+  You can also pass a JSON payload as a positional argument or "-" to read from stdin; flags override JSON and --from fields.
   Use "--" to end flag parsing.
 `))
 }
@@ -202,10 +216,18 @@ func runAgentRemoveCLI(args []string, defaultDB string, out io.Writer) error {
 	fs := flag.NewFlagSet("agent rm", flag.ContinueOnError)
 	fs.SetOutput(out)
 	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID for approval card")
+	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Proposing agent ID")
+	reason := fs.String("reason", "", "Reason shown on the delete approval card")
+	propose := fs.Bool("propose", false, "Submit a human approval card instead of deleting directly")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	reordered := reorderFlagsFirst(args, map[string]bool{
 		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+		"-from": true, "--from": true,
+		"-reason": true, "--reason": true,
 	}, map[string]bool{
+		"-propose": true, "--propose": true,
 		"-json": true, "--json": true, "-h": true, "--help": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
@@ -213,7 +235,7 @@ func runAgentRemoveCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	targets := fs.Args()
 	if len(targets) == 0 {
-		return fmt.Errorf("usage: clowder agent rm <id|name>... [--api <url>] [--json]")
+		return fmt.Errorf("usage: clowder agent rm <id|name>... [--reason <text>] [--api <url>] [--json]")
 	}
 	base := resolvePeerAPIURL(*apiFlag, defaultDB)
 	if base == "" {
@@ -229,6 +251,48 @@ func runAgentRemoveCLI(args []string, defaultDB string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+
+	tid := strings.TrimSpace(*topicID)
+	aid := strings.TrimSpace(*fromAgent)
+	if *propose || tid != "" || aid != "" {
+		if tid == "" {
+			return fmt.Errorf("%s", cliT(
+				"成员上下文中删除成员必须走人类审批卡（缺少 CLOWDER_TOPIC_ID 或 --topic）",
+				"deleting a member from an agent context requires a human approval card (missing CLOWDER_TOPIC_ID or --topic)",
+			))
+		}
+		ids := make([]string, 0, len(resolved))
+		for _, a := range resolved {
+			ids = append(ids, a.ID)
+		}
+		payload := map[string]any{"agentIds": ids}
+		if r := strings.TrimSpace(*reason); r != "" {
+			payload["reason"] = r
+		}
+		created, err := postApprovalRequest(base, map[string]any{
+			"topicId":     tid,
+			"fromAgentId": aid,
+			"kind":        store.ApprovalKindAction,
+			"actionType":  "agent.delete",
+			"payload":     payload,
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return encodeIndentedJSON(out, map[string]any{
+				"status":   "pending_approval",
+				"approval": created,
+				"targets":  resolved,
+			})
+		}
+		fmt.Fprintf(out, cliT(
+			"已提交删除成员审批卡（id=%s）：%s（已进入收件箱与当前话题，等待主人确认后执行，勿重复提交）\n",
+			"Submitted member deletion approval card (id=%s): %s (awaiting human confirmation in inbox & current topic; do not resubmit)\n",
+		), created.ID, created.Title)
+		return nil
+	}
+
 	removed := make([]store.Agent, 0, len(resolved))
 	for _, a := range resolved {
 		if err := companionDoJSON(http.MethodDelete, base+"/api/v1/agents/"+url.PathEscape(a.ID), nil, nil, nil); err != nil {

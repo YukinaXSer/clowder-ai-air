@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -104,5 +106,168 @@ func TestAgentProfileCLI(t *testing.T) {
 	got, _ := st.GetAgent(context.Background(), "codex")
 	if got.Profile.HasContent() {
 		t.Fatalf("expected cleared profile, got %+v", got.Profile)
+	}
+}
+
+func TestAgentCreateCloneAndProfileCLI(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:              "banban",
+		Name:            "banban",
+		DisplayName:     "斑斑",
+		CustomName:      true,
+		Adapter:         "claude",
+		Model:           "claude-opus-4-6",
+		ReasoningEffort: "high",
+		Color:           "#D97757",
+		Available:       true,
+	}); err != nil {
+		t.Fatalf("CreateAgent seed: %v", err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Clone from existing cat + role preset + explicit profile override + display-name only.
+	var out bytes.Buffer
+	if err := runAgentCLI([]string{
+		"create",
+		"--api", ts.URL,
+		"--from", "斑斑",
+		"--display-name", "斑斑·审",
+		"--role", "pm",
+		"--summary", "专审前端与架构减法",
+		"--personality", "直爽犀利",
+	}, "", strings.NewReader(""), &out); err != nil {
+		t.Fatalf("agent create --from/--role failed: %v", err)
+	}
+	var cloned store.Agent
+	if err := json.Unmarshal(out.Bytes(), &cloned); err != nil {
+		t.Fatalf("decode cloned JSON: %v (out=%s)", err, out.String())
+	}
+	if cloned.Adapter != "claude" || cloned.Model != "claude-opus-4-6" || cloned.ReasoningEffort != "high" || cloned.Color != "#D97757" {
+		t.Fatalf("cloned runtime fields mismatch: %+v", cloned)
+	}
+	if cloned.DisplayName != "斑斑·审" || cloned.Name == "" {
+		t.Fatalf("unexpected clone name/displayName: %+v", cloned)
+	}
+	if cloned.Profile.Summary != "专审前端与架构减法" || cloned.Profile.Personality != "直爽犀利" || cloned.Profile.Strengths == "" || !cloned.Profile.AutoUpdate {
+		t.Fatalf("expected role preset + flag overrides in profile, got %+v", cloned.Profile)
+	}
+
+	// 2. Cloning with a different --adapter must NOT carry over old adapter's model/color.
+	out.Reset()
+	if err := runAgentCLI([]string{
+		"create",
+		"--api", ts.URL,
+		"--from", "banban",
+		"--adapter", "codex",
+		"--display-name", "审审",
+	}, "", strings.NewReader(""), &out); err != nil {
+		t.Fatalf("agent create --from with adapter override failed: %v", err)
+	}
+	var switched store.Agent
+	if err := json.Unmarshal(out.Bytes(), &switched); err != nil {
+		t.Fatalf("decode switched JSON: %v", err)
+	}
+	codexSpec, _ := runtime.FindSpec("codex")
+	if switched.Adapter != "codex" || switched.Model != "" || switched.Color != codexSpec.Color {
+		t.Fatalf("expected clean codex adapter defaults, got adapter=%q model=%q color=%q (want color=%q)",
+			switched.Adapter, switched.Model, switched.Color, codexSpec.Color)
+	}
+
+	// 3. agent update must reject --from and profile flags (ADR 019).
+	out.Reset()
+	if err := runAgentCLI([]string{"update", cloned.ID, "--from", "banban", "--api", ts.URL}, "", strings.NewReader(""), &out); err == nil {
+		t.Fatalf("expected agent update --from to fail")
+	}
+	out.Reset()
+	if err := runAgentCLI([]string{"update", cloned.ID, "--summary", "非法改画像", "--api", ts.URL}, "", strings.NewReader(""), &out); err == nil {
+		t.Fatalf("expected agent update --summary to fail")
+	}
+}
+
+func TestCLIToolsModelsCLI(t *testing.T) {
+	t.Parallel()
+	var gotRefresh string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/harnesses" {
+			http.NotFound(w, r)
+			return
+		}
+		gotRefresh = r.URL.Query().Get("refresh")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"harnesses": []runtime.DetectedHarness{
+				{
+					ID:                  "claude",
+					Label:               "Claude Code",
+					Installed:           true,
+					AuthStatus:          "logged_in",
+					AuthAccount:         "alice@example.com",
+					DefaultModel:        "claude-opus-4-6",
+					DefaultEffort:       "high",
+					DefaultEffortLevels: []string{"low", "medium", "high"},
+					ModelsSource:        "live",
+					ModelOptions: []runtime.ModelOption{
+						{ID: "claude-opus-4-6", EffortLevels: []string{"low", "medium", "high"}},
+						{ID: "claude-sonnet-4-6"},
+					},
+				},
+				{
+					ID:        "codex",
+					Label:     "Codex",
+					Installed: false,
+					Models:    []string{"gpt-5.4"},
+				},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	// Text output filtered to claude with --refresh.
+	var out bytes.Buffer
+	if err := runCLIToolsCommandWithDB([]string{"models", "claude", "--refresh", "--api", ts.URL}, "", &out); err != nil {
+		t.Fatalf("cli models claude failed: %v", err)
+	}
+	if gotRefresh != "1" {
+		t.Fatalf("expected refresh=1 query, got %q", gotRefresh)
+	}
+	text := out.String()
+	for _, want := range []string{"claude", "Claude Code", "alice@example.com", "claude-opus-4-6", "claude-sonnet-4-6", "low, medium, high"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("cli models output missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "codex") {
+		t.Errorf("filtered output should not include codex:\n%s", text)
+	}
+
+	// JSON output for all harnesses.
+	out.Reset()
+	if err := runCLIToolsCommandWithDB([]string{"models", "--json", "--api", ts.URL}, "", &out); err != nil {
+		t.Fatalf("cli models --json failed: %v", err)
+	}
+	var parsed struct {
+		Harnesses []runtime.DetectedHarness `json:"harnesses"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil || len(parsed.Harnesses) != 2 {
+		t.Fatalf("unexpected json output: err=%v count=%d out=%s", err, len(parsed.Harnesses), out.String())
+	}
+
+	// Unknown adapter returns clear error.
+	out.Reset()
+	if err := runCLIToolsCommandWithDB([]string{"models", "nonexistent-cli", "--api", ts.URL}, "", &out); err == nil {
+		t.Fatalf("expected error for unknown adapter filter")
 	}
 }

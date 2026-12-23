@@ -88,6 +88,12 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
+	if in.Name == "" && in.DisplayName != "" {
+		in.Name = store.DeriveAgentMentionHandle(in.DisplayName)
+		if in.Name == "" {
+			in.Name = in.DisplayName
+		}
+	}
 	if in.Name == "" || (store.NormalizeAgentNameKey(in.Name) == "" && store.NormalizeAgentNameKey(in.DisplayName) == "") {
 		writeErr(w, http.StatusBadRequest, errors.New("name is required"))
 		return
@@ -108,6 +114,11 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.runners.Get(in.Adapter); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if strings.TrimSpace(in.Color) == "" {
+		if sp, ok := runtime.FindSpec(in.Adapter); ok && strings.TrimSpace(sp.Color) != "" {
+			in.Color = sp.Color
+		}
 	}
 	if err := normalizeAgentTier(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -567,26 +578,33 @@ func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accou
 	return nil
 }
 
-func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	cleanup, err := s.store.DeleteAgentWithCleanup(r.Context(), id)
+func (s *Server) deleteAgentCascade(ctx context.Context, id string) error {
+	cleanup, err := s.store.DeleteAgentWithCleanup(ctx, id)
 	if err != nil {
-		writeErrOrNotFound(w, http.StatusInternalServerError, err)
-		return
+		return err
 	}
 	if s.engine != nil {
-		s.engine.OnAgentDeleted(r.Context(), id, cleanup)
+		s.engine.OnAgentDeleted(ctx, id, cleanup)
 	}
 	if cleanup.SchedulesAffected {
 		s.publishSchedulesChanged()
 	}
 	if s.companion != nil {
-		_ = s.companion.HandleAgentDeleted(r.Context(), id)
+		_ = s.companion.HandleAgentDeleted(ctx, id)
 	}
 	if s.remoteState.friends != nil {
 		s.remoteState.friends.HandleAgentDeleted(id)
 	}
-	s.clearDeletedAgentFromMemory(r.Context(), id)
-	s.publishAgentsChanged(r.Context(), nil)
+	s.clearDeletedAgentFromMemory(ctx, id)
+	s.publishAgentsChanged(ctx, nil)
+	return nil
+}
+
+func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.deleteAgentCascade(r.Context(), id); err != nil {
+		writeErrOrNotFound(w, http.StatusInternalServerError, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

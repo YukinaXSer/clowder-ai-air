@@ -352,7 +352,7 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 		"- **砚砚**（`codex`）：",
 		"  - 擅长：擅长找边界条件漏洞和复核实验数据",
 		"  - 注意：不要让它负责极简重构第一刀",
-		"`agent`（猫猫画像）",
+		"`agent`（成员与画像）",
 		"`usage`（用量与订阅额度）",
 	} {
 		if !strings.Contains(withProf, want) {
