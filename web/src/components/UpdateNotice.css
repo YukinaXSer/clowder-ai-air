@@ -57,9 +57,12 @@
 }
 
 .update-pill__action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   padding: 2px 7px;
   border-radius: 999px;
-  color: var(--blue);
+  color: var(--blue-hover);
   font-size: 0.85714rem;
   font-weight: 600;
   transition: background 120ms ease;
@@ -89,9 +92,9 @@
 .update-pill__close {
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  margin-right: -4px;
+  width: 24px;
+  height: 24px;
+  margin-right: -5px;
   border-radius: 50%;
   color: var(--ink-3);
   transition: background 120ms ease, color 120ms ease;

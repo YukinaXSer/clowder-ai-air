@@ -57,6 +57,13 @@ function OverviewQuotasSection({
     return counts;
   }, [cards]);
 
+  const showAddOpenCodeGo =
+    Boolean(onOpenAccountSettings) &&
+    !quotasLoading &&
+    !quotas?.refreshing &&
+    !providerCardCounts.has("opencode-go");
+  const showAddAccount = Boolean(onOpenAccountSettings) && !cards.length && !quotasLoading;
+
   if (cards.length === 0 && !quotasLoading && !onOpenAccountSettings) return null;
 
   return (
@@ -85,16 +92,20 @@ function OverviewQuotasSection({
         </div>
       </div>
 
-      {onOpenAccountSettings && !quotasLoading && !quotas?.refreshing && !providerCardCounts.has("opencode-go") && (
-        <button type="button" className="usage-pill-btn" style={{ marginBottom: 10 }} onClick={() => onOpenAccountSettings({ kind: "provider", preset: "opencode-go" })}>
-          <QuotaProviderIcon provider="opencode-go" size={14} />
-          {L("添加 OpenCode Go", "Add OpenCode Go")}
-        </button>
-      )}
-      {!cards.length && !quotasLoading && onOpenAccountSettings && (
-        <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "add" })}>
-          {L("去设置页添加账号", "Add an account in Settings")}
-        </button>
+      {onOpenAccountSettings && (showAddOpenCodeGo || showAddAccount) && (
+        <div className="usage-quota-actions">
+          {showAddOpenCodeGo && (
+            <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "provider", preset: "opencode-go" })}>
+              <QuotaProviderIcon provider="opencode-go" size={14} />
+              {L("添加 OpenCode Go", "Add OpenCode Go")}
+            </button>
+          )}
+          {showAddAccount && (
+            <button type="button" className="usage-pill-btn" onClick={() => onOpenAccountSettings({ kind: "add" })}>
+              {L("去设置页添加账号", "Add an account in Settings")}
+            </button>
+          )}
+        </div>
       )}
       <div className="usage-quotas-grid">
         {cards.length === 0 && quotasLoading ? (

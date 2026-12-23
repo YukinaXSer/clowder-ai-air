@@ -1,5 +1,13 @@
 /* UsageQuotas — provider quota cards grid, progress bars & refresh states */
 
+.usage-quota-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .usage-quotas-grid {
   align-items: start;
   display: grid;

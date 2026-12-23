@@ -256,3 +256,65 @@ test("inline HTML visual sandbox --primary keeps >= 4.5:1 contrast against --pri
     );
   }
 });
+
+test("dark themes --ink-3 satisfies WCAG AA (>= 4.5:1) against paper, card, and elevated surfaces", () => {
+  const tokensCss = fs.readFileSync(path.join(SRC_DIR, "styles/tokens.css"), "utf8");
+  const blocks = parseRootBlocks(tokensCss);
+
+  for (const theme of THEMES.filter((t) => t.name.startsWith("dark-"))) {
+    const vars = resolveThemeVars(blocks, theme.selectors);
+    const ink3 = vars.get("--ink-3");
+    const paper = vars.get("--paper");
+    const card = vars.get("--card");
+    const elevated = vars.get("--elevated");
+
+    assert.ok(ink3, `${theme.name}: missing --ink-3`);
+    assert.ok(paper && card && elevated, `${theme.name}: missing surface tokens`);
+
+    for (const [surfaceName, surfaceColor] of [
+      ["--paper", paper],
+      ["--card", card],
+      ["--elevated", elevated],
+    ] as const) {
+      const ratio = contrastRatio(ink3, surfaceColor);
+      assert.ok(
+        ratio >= 4.5,
+        `${theme.name}: --ink-3 (${ink3}) vs ${surfaceName} (${surfaceColor}) is ${ratio.toFixed(2)}:1 (< 4.5:1)`,
+      );
+    }
+  }
+});
+
+test("UpdateNotice .update-pill__action binds to an AA-compliant accent token across all 4 themes", () => {
+  const tokensCss = fs.readFileSync(path.join(SRC_DIR, "styles/tokens.css"), "utf8");
+  const blocks = parseRootBlocks(tokensCss);
+  const updateCss = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/UpdateNotice.css"), "utf8"),
+  );
+
+  const actionMatch = updateCss.match(/\.update-pill__action\s*\{([^}]*)\}/);
+  assert.ok(actionMatch, "UpdateNotice.css must define .update-pill__action");
+  const colorMatch = actionMatch[1].match(/(?:^|;)\s*color\s*:\s*var\((--[a-z0-9-]+)\)\s*;/i);
+  assert.ok(colorMatch, ".update-pill__action must bind color to a CSS token");
+  const actionToken = colorMatch[1];
+
+  for (const theme of THEMES) {
+    const vars = resolveThemeVars(blocks, theme.selectors);
+    const fg = vars.get(actionToken);
+    const elevated = vars.get("--elevated");
+    const paper = vars.get("--paper");
+    assert.ok(fg, `${theme.name}: missing ${actionToken}`);
+    assert.ok(elevated && paper, `${theme.name}: missing surface tokens`);
+
+    for (const [surfaceName, surfaceColor] of [
+      ["--elevated", elevated],
+      ["--paper", paper],
+    ] as const) {
+      const ratio = contrastRatio(fg, surfaceColor);
+      assert.ok(
+        ratio >= 4.5,
+        `${theme.name}: .update-pill__action ${actionToken} (${fg}) vs ${surfaceName} (${surfaceColor}) is ${ratio.toFixed(2)}:1 (< 4.5:1)`,
+      );
+    }
+  }
+});
