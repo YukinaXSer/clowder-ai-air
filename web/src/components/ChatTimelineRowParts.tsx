@@ -48,6 +48,19 @@ export function formatTime(iso: string): string {
   return d.toLocaleTimeString(formatLocaleTag(), { hour: "2-digit", minute: "2-digit" });
 }
 
+export function formatFullTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(formatLocaleTag(), {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 export function summarizeDMPreview(text: string): string {
   const first = text.replace(/\s+/g, " ").trim();
   if (first.length <= 36) return first;
@@ -452,7 +465,7 @@ export function MessageAttachmentsStrip({
   return className ? <div className={className}>{content}</div> : content;
 }
 
-function UserMessageActions({
+function UserMessageEar({
   m,
   copyMode,
   hasAttachments,
@@ -476,64 +489,79 @@ function UserMessageActions({
   onContinueDirect?: () => void;
 }) {
   const { L } = useI18n();
-  const showActions =
+  const timeText = formatTime(m.createdAt);
+  const fullTime = timeText ? formatFullTime(m.createdAt) : "";
+  const hasActions =
     copyMode !== "none" ||
     (hasAttachments && Boolean(onReuseUserMessage)) ||
     Boolean(onSpawnFromMessage) ||
     Boolean(onContinueDirect);
-  if (!showActions) return null;
+  if (!timeText && !hasActions) return null;
 
   return (
-    <div className={`msg-user-actions${isCopied ? " is-copied" : ""}`}>
-      {onContinueDirect && (
-        <button
-          type="button"
-          className="msg-icon-btn is-direct-continue"
-          title={L("继续直传给对方猫", "Continue direct-sending to this friend's cat")}
-          aria-label={L("继续直传给对方猫", "Continue direct-sending to this friend's cat")}
-          onClick={onContinueDirect}
+    <div className={`msg-user-ear${hasActions ? " has-actions" : ""}`}>
+      {timeText && (
+        <time
+          className="msg-user-time"
+          dateTime={m.createdAt}
+          title={fullTime || undefined}
         >
-          <ArrowUpRight size={13} />
-        </button>
+          {timeText}
+        </time>
       )}
-      {onSpawnFromMessage && (
-        <button
-          type="button"
-          className="msg-icon-btn"
-          title={L("从此消息开子话题", "Spawn subtopic from this message")}
-          aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
-          onClick={() => onSpawnFromMessage(m)}
-        >
-          <GitBranch size={13} />
-        </button>
-      )}
-      {hasAttachments && onReuseUserMessage && (
-        <button
-          type="button"
-          className="msg-icon-btn"
-          title={L("带附件装入输入框", "Load message & attachments into composer")}
-          aria-label={L("带附件装入输入框", "Load message & attachments into composer")}
-          onClick={() => onReuseUserMessage(m)}
-        >
-          <CornerUpLeft size={13} />
-        </button>
-      )}
-      {copyMode !== "none" && (
-        <button
-          type="button"
-          className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-          title={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
-          aria-label={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
-          onClick={() => {
-            if (onCopyUserMessage) {
-              onCopyUserMessage(m);
-            } else {
-              onCopyContent(m.id, m.content);
-            }
-          }}
-        >
-          {isCopied ? <Check size={13} /> : <Copy size={13} />}
-        </button>
+      {hasActions && (
+        <div className={`msg-user-actions${isCopied ? " is-copied" : ""}`}>
+          {onContinueDirect && (
+            <button
+              type="button"
+              className="msg-icon-btn is-direct-continue"
+              title={L("继续直传给对方猫", "Continue direct-sending to this friend's cat")}
+              aria-label={L("继续直传给对方猫", "Continue direct-sending to this friend's cat")}
+              onClick={onContinueDirect}
+            >
+              <ArrowUpRight size={13} />
+            </button>
+          )}
+          {onSpawnFromMessage && (
+            <button
+              type="button"
+              className="msg-icon-btn"
+              title={L("从此消息开子话题", "Spawn subtopic from this message")}
+              aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
+              onClick={() => onSpawnFromMessage(m)}
+            >
+              <GitBranch size={13} />
+            </button>
+          )}
+          {hasAttachments && onReuseUserMessage && (
+            <button
+              type="button"
+              className="msg-icon-btn"
+              title={L("带附件装入输入框", "Load message & attachments into composer")}
+              aria-label={L("带附件装入输入框", "Load message & attachments into composer")}
+              onClick={() => onReuseUserMessage(m)}
+            >
+              <CornerUpLeft size={13} />
+            </button>
+          )}
+          {copyMode !== "none" && (
+            <button
+              type="button"
+              className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
+              title={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
+              aria-label={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
+              onClick={() => {
+                if (onCopyUserMessage) {
+                  onCopyUserMessage(m);
+                } else {
+                  onCopyContent(m.id, m.content);
+                }
+              }}
+            >
+              {isCopied ? <Check size={13} /> : <Copy size={13} />}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -638,7 +666,6 @@ function HumanDirectOutboundNote({
       <span>
         {L("直传给", "Direct to")} {targetSummary}
       </span>
-      <span className="msg-direct-time">· {formatTime(m.createdAt)}</span>
     </div>
   );
 }
@@ -705,7 +732,7 @@ export function UserMessageRow(props: UserMessageRowProps) {
       data-scroll-anchor={m.id}
     >
       <div className="msg-user-row">
-        <UserMessageActions
+        <UserMessageEar
           m={m}
           copyMode={copyMode}
           hasAttachments={atts.length > 0}
