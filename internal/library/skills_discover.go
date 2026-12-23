@@ -1,8 +1,6 @@
 package library
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -26,43 +23,12 @@ const (
 	maxSkillPreviewFiles = 100
 )
 
-type skillDigestResult struct {
-	id         string
-	fileCount  int
-	totalBytes int64
-	incomplete bool
-}
-
-type skillTreeStamp struct {
-	stamp      string
-	incomplete bool
-}
-
-type skillDigestCacheEntry struct {
-	stamp  skillTreeStamp
-	digest skillDigestResult
-}
-
-type skillDigestCache struct {
-	mu      sync.RWMutex
-	entries map[string]skillDigestCacheEntry
-}
-
-func newSkillDigestCache() *skillDigestCache {
-	return &skillDigestCache{entries: map[string]skillDigestCacheEntry{}}
-}
-
 type discoveredSkillEntry struct {
 	name         string
 	group        *skillDirGroup
 	path         string
 	resolvedPath string
 	digest       skillDigestResult
-}
-
-func shouldSkipSkillWalkDir(name string) bool { return name == ".git" || name == "node_modules" }
-func shouldSkipSkillMarker(name string) bool {
-	return name == skillCopyMarker || name == legacyMagpieCopyMark
 }
 
 func resolveSkillDirPath(path string) string {
@@ -102,162 +68,6 @@ func isSkillFileContained(rootDir, filePath string) bool {
 		return false
 	}
 	return procutil.HasPathPrefix(filepath.Clean(resolvedFile), resolvedRoot)
-}
-
-// computeSkillTreeStamp walks only directory metadata (no file reads) so changes to
-// helper scripts like run.js invalidate the cached content digest immediately.
-func computeSkillTreeStamp(root string) skillTreeStamp {
-	h := sha256.New()
-	count := 0
-	incomplete := false
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			incomplete = true
-			return nil
-		}
-		if p == root {
-			return nil
-		}
-		base := d.Name()
-		if d.IsDir() {
-			if shouldSkipSkillWalkDir(base) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if shouldSkipSkillMarker(base) {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			incomplete = true
-			return nil
-		}
-		count++
-		if count > maxSkillDigestFiles {
-			incomplete = true
-			return fs.SkipAll
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			incomplete = true
-			return nil
-		}
-		rel, rerr := filepath.Rel(root, p)
-		if rerr != nil {
-			incomplete = true
-			return nil
-		}
-		_, _ = fmt.Fprintf(h, "%s\x00%d\x00%d\n", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano())
-		return nil
-	})
-	return skillTreeStamp{
-		stamp:      hex.EncodeToString(h.Sum(nil)[:8]),
-		incomplete: incomplete,
-	}
-}
-
-func (m *Manager) skillDirDigestCached(dir string) skillDigestResult {
-	resolved := resolveSkillDirPath(dir)
-	if m.skillDigestCache == nil {
-		return computeSkillDirDigest(resolved)
-	}
-	stamp := computeSkillTreeStamp(resolved)
-	key := procutil.PathKey(resolved)
-	if !stamp.incomplete {
-		m.skillDigestCache.mu.RLock()
-		ent, ok := m.skillDigestCache.entries[key]
-		m.skillDigestCache.mu.RUnlock()
-		if ok && ent.stamp == stamp {
-			return ent.digest
-		}
-	}
-	d := computeSkillDirDigest(resolved)
-	m.skillDigestCache.mu.Lock()
-	if len(m.skillDigestCache.entries) >= maxStatCacheEntries {
-		clear(m.skillDigestCache.entries)
-	}
-	m.skillDigestCache.entries[key] = skillDigestCacheEntry{stamp: stamp, digest: d}
-	m.skillDigestCache.mu.Unlock()
-	return d
-}
-
-func computeSkillDirDigest(root string) skillDigestResult {
-	h := sha256.New()
-	var count int
-	var total int64
-	incomplete := false
-
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			incomplete = true
-			return nil
-		}
-		if p == root {
-			return nil
-		}
-		base := d.Name()
-		if d.IsDir() {
-			if shouldSkipSkillWalkDir(base) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if shouldSkipSkillMarker(base) {
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			incomplete = true
-			return nil
-		}
-		rel, rerr := filepath.Rel(root, p)
-		if rerr != nil {
-			incomplete = true
-			return nil
-		}
-		count++
-		if count > maxSkillDigestFiles {
-			incomplete = true
-			return fs.SkipAll
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			incomplete = true
-			return nil
-		}
-		total += info.Size()
-		if total > maxSkillDigestBytes {
-			incomplete = true
-			return fs.SkipAll
-		}
-		_, _ = io.WriteString(h, filepath.ToSlash(rel))
-		_, _ = h.Write([]byte{0})
-		f, ferr := os.Open(p)
-		if ferr != nil {
-			incomplete = true
-			return nil
-		}
-		n, cerr := io.Copy(h, io.LimitReader(f, maxSkillDigestBytes-total+info.Size()+1))
-		_ = f.Close()
-		if cerr != nil {
-			incomplete = true
-			return nil
-		}
-		_, _ = h.Write([]byte{byte(n), 0})
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.SkipAll) {
-		incomplete = true
-	}
-	prefix := "sd_"
-	if incomplete {
-		prefix = "si_"
-	}
-	return skillDigestResult{
-		id:         prefix + hex.EncodeToString(h.Sum(nil)[:8]),
-		fileCount:  count,
-		totalBytes: total,
-		incomplete: incomplete,
-	}
 }
 
 func hasValidSkillMD(dir string) bool {
@@ -548,12 +358,12 @@ func listSkillPreviewFiles(root string) []string {
 		}
 		base := d.Name()
 		if d.IsDir() {
-			if shouldSkipSkillWalkDir(base) {
+			if shouldSkipSkillEntry(base, true) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if shouldSkipSkillMarker(base) {
+		if shouldSkipSkillEntry(base, false) {
 			return nil
 		}
 		if len(files) >= maxSkillPreviewFiles {
@@ -696,9 +506,32 @@ func (m *Manager) TakeoverDiscoveredSkill(name, sourceAgent, variantID string, t
 		}
 		return res, fmt.Errorf("save library failed (rolled back): %w", err)
 	}
-	m.problems = res.Sync.Problems
+	m.mergeSkillTakeoverProblems(name, targetGroups, res.Sync.Problems)
 	m.writeSeq++
 	return res, nil
+}
+
+// mergeSkillTakeoverProblems replaces only the scoped skill alerts for the taken-over
+// skill and its target agents, keeping unrelated global/library alerts intact.
+func (m *Manager) mergeSkillTakeoverProblems(name string, groups []*skillDirGroup, fresh []Problem) {
+	scope := map[string]bool{}
+	for _, g := range groups {
+		scope[g.primary.ID] = true
+		for _, id := range g.memberIDs() {
+			if id != "" {
+				scope[id] = true
+			}
+		}
+	}
+	merged := make([]Problem, 0, len(m.problems)+len(fresh))
+	for _, p := range m.problems {
+		if p.Kind == "skill" && p.Item == name && scope[p.Scope] {
+			continue
+		}
+		merged = append(merged, p)
+	}
+	merged = append(merged, fresh...)
+	m.problems = merged
 }
 
 func validateDiscoveredSkillTargets(entries []discoveredSkillEntry, name string, selected []string) ([]*skillDirGroup, error) {
