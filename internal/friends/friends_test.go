@@ -217,13 +217,13 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 		t.Fatalf("expected fallback to ViaRelay, res=%+v err=%v", resFallback, err)
 	}
 
-	// 5) Enforce MaxFriendHops anti-loop fuse.
-	if _, err := fmA.SendMessage(ctx, SendRequest{
+	// 5) High hop counts are no longer blocked so friend cats can chat freely.
+	if resHighHop, err := fmA.SendMessage(ctx, SendRequest{
 		FriendQuery: "泽丰",
-		Text:        "overflow hop",
-		Hop:         MaxFriendHops + 1,
-	}); !errors.Is(err, ErrHopLimitReached) {
-		t.Fatalf("expected ErrHopLimitReached, got %v", err)
+		Text:        "high hop allowed",
+		Hop:         20,
+	}); err != nil || !resHighHop.Delivered {
+		t.Fatalf("expected high hop send to succeed, res=%+v err=%v", resHighHop, err)
 	}
 
 	// 6) Disconnect B completely -> synchronous ErrFriendOffline.
@@ -313,18 +313,15 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 		}
 	}
 
-	// 2) Explicit thread replies enforce MaxFriendHops (6 succeeds, 7 rejected).
+	// 2) Explicit thread replies have no hop cap (multi-turn cat-to-cat chat stays open).
 	r1, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-2", Text: "start"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for hop := 2; hop <= MaxFriendHops; hop++ {
+	for turn := 2; turn <= 10; turn++ {
 		if _, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-2", ThreadID: r1.ThreadID, Text: "followup"}); err != nil {
-			t.Fatalf("hop %d should pass: %v", hop, err)
+			t.Fatalf("turn %d should pass without hop cap: %v", turn, err)
 		}
-	}
-	if _, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-2", ThreadID: r1.ThreadID, Text: "too-many"}); !errors.Is(err, ErrHopLimitReached) {
-		t.Fatalf("expected ErrHopLimitReached on hop %d, got %v", MaxFriendHops+1, err)
 	}
 
 	// 3) Unrelated HTTP 200 "{}" on stale LAN IP must NOT falsely succeed; with relay online it falls back to relay.
@@ -862,14 +859,14 @@ func TestSendMessageDirectHumanAndThreadHopReset(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 3) Even after hitting MaxFriendHops on a thread, another human direct-send resets hop=1 cleanly.
+	// 3) Continued human direct-send on a thread with legacy high LastHop still succeeds cleanly.
 	_ = fmA.store.saveThread(ThreadRoute{
 		ThreadID:       res1.ThreadID,
 		FriendDeviceID: rmB.Identity().DeviceID(),
 		LocalTopicID:   "topic-a",
 		Origin:         false,
 		DirectHuman:    true,
-		LastHop:        MaxFriendHops,
+		LastHop:        20,
 	})
 	res2, err := fmA.SendMessage(ctx, SendRequest{
 		FriendQuery:   "泽丰",

@@ -593,19 +593,14 @@ func TestPeerDMFallbackQueueQuotaAndPrivacy(t *testing.T) {
 		t.Fatalf("third-party agent leaked peer DM content:\n%s", codexPrompt)
 	}
 
-	// 3. Verify DM quota fuse.
-	for i := 1; i < MaxDMsPerTurn; i++ {
+	// 3. Verify peer DMs are no longer capped by a per-turn counter.
+	for i := 1; i <= 12; i++ {
 		if _, err := eng.SendPeerDM(ctx, PeerDMInput{
 			TopicID: tp.ID, FromAgentID: "claude", ToAgentID: "codex", Content: "ping",
 		}); err != nil {
-			t.Fatalf("unexpected error before quota at %d: %v", i, err)
+			t.Fatalf("unexpected error on DM #%d: %v", i, err)
 		}
 		eng.Wait()
-	}
-	if _, err := eng.SendPeerDM(ctx, PeerDMInput{
-		TopicID: tp.ID, FromAgentID: "claude", ToAgentID: "codex", Content: "overflow",
-	}); err == nil || !strings.Contains(err.Error(), "peer DM limit") {
-		t.Fatalf("expected DM quota error after %d DMs, got: %v", MaxDMsPerTurn, err)
 	}
 }
 

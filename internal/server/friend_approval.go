@@ -125,11 +125,7 @@ func (s *Server) requestFriendApproval(w http.ResponseWriter, r *http.Request, f
 		TopicID: topicID, FromAgentID: agentID, Kind: store.ApprovalKindAction, ActionType: friendSendAction, Payload: payload, AllowNote: &allow,
 	})
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, friends.ErrHopLimitReached) {
-			status = http.StatusTooManyRequests
-		}
-		writeErr(w, status, err)
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "pending_approval", "approvalId": a.ID, "delivered": false})

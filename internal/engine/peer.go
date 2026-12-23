@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	MaxCrossTopicDMHops   = 4
 	maxLiveTailRunes      = 240
 	maxRecentToolsPerSlot = 4
 	maxConcurrentHints    = 5

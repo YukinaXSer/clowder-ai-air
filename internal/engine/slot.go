@@ -106,7 +106,6 @@ type agentSlot struct {
 	recentPaths          []string
 	liveTail             string
 	hopDepth             int
-	crossTopicHop        int
 	busy                 bool
 }
 
@@ -539,11 +538,6 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = task.hopDepth
-	if task.replyChannel == store.ChannelDM && task.replyToTopicID != "" {
-		s.crossTopicHop = task.hopDepth
-	} else {
-		s.crossTopicHop = 0
-	}
 	e.mu.Unlock()
 	return task, runCtx, cancel, true
 }
@@ -590,5 +584,4 @@ func (e *Engine) resetSlotAfterTurn(s *agentSlot, task queuedTask, status store.
 	s.recentPaths = nil
 	s.liveTail = ""
 	s.hopDepth = 0
-	s.crossTopicHop = 0
 }

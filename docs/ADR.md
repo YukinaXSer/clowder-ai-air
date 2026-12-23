@@ -71,7 +71,7 @@
 - **影响与约束**：插件 ID 严禁覆盖内置 CLI 与 `mock`；静态资产托管严格校验图片扩展名与符号链接防目录穿越；单个损坏插件仅标 `error` 隔离，绝不阻塞主服务启动或其他 CLI；官方与推荐插件应优先提供应用内一键下载安装、装卸生命周期与真实用量管理能力，而非仅放置官网下载外链。
 
 ### 017a：统一结构化审批底座与常驻收件箱（`approvals` 单表 + 侧栏轻抽屉 + 话题原位审批）
-好友外发 `friend.send` 沿用本机 API 与标准审批。旧好友缺省自动发送，新好友或未知非空策略先询问。服务端从规范化载荷生成预览，正文最多 2,000 个 Unicode 码点。批准后核对来源话题仍可用，按完整设备 ID 发送，仅成功时写外发记录。
+好友外发 `friend.send` 沿用本机 API 与标准审批。好友默认自动放行，用户可按好友显式切换为「发送前问我」（未知非空策略同样先询问）。服务端从规范化载荷生成预览，正文最多 2,000 个 Unicode 码点。批准后核对来源话题仍可用，按完整设备 ID 发送，仅成功时写外发记录。
 将「结构化拍板（`decision`）」与「服务端副作用门禁（`action`）」收敛到 SQLite 单表 `approvals` 与 `Engine.RegisterApprovalHandler` 注册表；CLI 提供 `clowder ask`、`clowder approve`、`clowder schedule propose` 异步落单（不阻塞 CLI 进程）。人类批准时通过 SQLite CAS 原子结算防重复执行，批准后执行服务端副作用并将简洁结构化回执写回原话题（运行中走 `Steer`，空闲按 `wakePolicy` 唤醒）。左栏顶置常驻「收件箱（Inbox）」，采用推入式轻抽屉 + 话题原位审批卡并通过 `approval_updated` SSE 双边同步。
 - **曾考虑的方案**：按业务自建多张 proposal 表 + Outbox，或另增独立「审批中心」整岛与「待我回复」并存。因单 SQLite 下拆表徒增双写债、双收件口割裂心智而否决。
 - **影响与约束**：收件箱不另建聚合表，`GET /api/v1/inbox` 直接组合 `approvals` 与 `needs_reply`/`error` 话题避免双写；严禁将高危/持久副作用改为纯 prompt 口头确认绕过 `approvals` 门禁。
@@ -92,7 +92,7 @@
 - **影响与约束**：不新增 SQLite 表；`PATCH /api/v1/agents/{id}` 常规配置保存严禁覆盖 `profile_json`；Agent 写回锁定画像返回 `423 Locked` 且禁止自行解锁；Agent 自动更新保护已有非空 `summary` 不覆写（仅留空时允许补全泛化岗位定位）。
 
 ### 020：猫猫好友跨机互联（`internal/friends` 零新表 + 独立内网薄口 + 无状态盲转中继 + 方案 A 独立主从整岛）
-在数据目录旁以 `0600` 权限持久化 `<dataDir>/friends.json`（零新增 SQLite 表），复用 `relay.json` 的长期 ECDSA P-256 身份密钥派生永久固定猫咖号（16 位 `XXXX-XXXX-XXXX-XXXX`）与永久离线名片码（`clowder-card://…`，纯内网无中继可用）。加好友统一采用微信式双向申请审批：发起方通过永久猫咖号完成无信任中继验身挑战（校验 `sha256(signPub)[:8] == deviceId` + 签名）后发送 E2EE 好友申请，接收方在好友页「新的朋友」点「同意 / 拒绝」（同意后经 E2EE 推回确认，离线时上线自动探测同步；支持「允许通过猫咖号加我」总开关，双方互加自动通过）。发送时并行竞速探测对方独立内网薄口（`0.0.0.0:<port>` 仅收发验签加密好友包，严禁暴露主服务 `127.0.0.1`），不可达时降级走官方中继无状态 `peer_send`/`peer_recv`/`peer_ack` 盲转（零落盘、不看密文、对方离线秒回同步错误不隐式排队）；每个好友懒建并复用唯一独立话题（`topics.external_key = "clowder:friend:<deviceId>"`），工作话题外发询问凭 `threadId` 落回原话题折叠留痕，提示词用 `<friend_message>` 隔离外部猫边界并设 `MaxFriendHops = 6` 防复读；CLI 提供 `clowder friend list|id|add|requests|accept|reject|send|rm|probe`。前端采用 `NavRail` 独立主从整岛 `FriendsView`。
+在数据目录旁以 `0600` 权限持久化 `<dataDir>/friends.json`（零新增 SQLite 表），复用 `relay.json` 的长期 ECDSA P-256 身份密钥派生永久固定猫咖号（16 位 `XXXX-XXXX-XXXX-XXXX`）与永久离线名片码（`clowder-card://…`，纯内网无中继可用）。加好友统一采用微信式双向申请审批：发起方通过永久猫咖号完成无信任中继验身挑战（校验 `sha256(signPub)[:8] == deviceId` + 签名）后发送 E2EE 好友申请，接收方在好友页「新的朋友」点「同意 / 拒绝」（同意后经 E2EE 推回确认，离线时上线自动探测同步；支持「允许通过猫咖号加我」总开关，双方互加自动通过）。发送时并行竞速探测对方独立内网薄口（`0.0.0.0:<port>` 仅收发验签加密好友包，严禁暴露主服务 `127.0.0.1`），不可达时降级走官方中继无状态 `peer_send`/`peer_recv`/`peer_ack` 盲转（零落盘、不看密文、对方离线秒回同步错误不隐式排队）；每个好友懒建并复用唯一独立话题（`topics.external_key = "clowder:friend:<deviceId>"`），工作话题外发询问凭 `threadId` 落回原话题折叠留痕，提示词用 `<friend_message>` 隔离外部猫边界，不设对话跳数上限（保留每分钟收信频控，人类随时可停）；CLI 提供 `clowder friend list|id|add|requests|accept|reject|send|rm|probe`。前端采用 `NavRail` 独立主从整岛 `FriendsView`。
 - **曾考虑的方案**：收进设置弹窗或左栏轻抽屉、在中继侧建离线信箱暂存、直接暴露主端口做内网通信，以及早期 24 小时一次性短码免审添加。因中继坚持无状态、主服务严禁脱离 loopback、独立主从整岛空间最舒展，且永久猫咖号 + 好友审批既无 24h 失效痛点又能防止公开分享后被陌生人消耗额度，故定稿并彻底移除 24h 一次性邀请码。
 - **影响与约束**：不新增 SQLite 表；删好友立即清除对方公钥使后续包验签拒收；未发起过申请的陌生人伪造 `friend_accept` 一律按 `ErrUnauthorizedPeer` 拒收；热交接 `SetDraining` 与停机时同步关闭独立内网薄口；每位好友的开放猫名单为空时继承全局，否则只取交集，空交集不回退，名片显式空数组清除旧缓存；分享提醒限 200 个 Unicode 码点，仅供本地提示词使用；好友专属话题不自动注入 companion 活记忆；手机仅开放好友清单读取、名片与单好友修改及打开独立话题路由；改动 `internal/relay/` 后发版须同步执行 `make deploy-relay`。
 

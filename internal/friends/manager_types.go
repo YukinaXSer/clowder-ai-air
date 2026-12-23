@@ -15,7 +15,6 @@ var (
 	ErrFriendNotFound      = errors.New("friend not found")
 	ErrAmbiguousFriend     = errors.New("ambiguous friend query")
 	ErrFriendOffline       = errors.New("friend is offline")
-	ErrHopLimitReached     = errors.New("friend conversation hop limit reached")
 	ErrSelfFriend          = errors.New("cannot add this device as a friend")
 	ErrRelayNotReady       = errors.New("relay manager unavailable")
 	ErrInvalidReply        = errors.New("unauthenticated or invalid peer reply")

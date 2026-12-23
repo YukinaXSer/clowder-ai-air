@@ -222,7 +222,7 @@ function FriendPrivacyCard({ friend, agents, globalExposedCatIds, onSnapshotChan
       <div className="friends-row-item">
         <div>
           <div className="friends-row-label">{L("本机猫代发消息", "Local cat relays")}</div>
-          <div className="friends-row-sub-text">{L("你直传给对方猫的消息无需确认；本机猫代发时按此设置", "No confirmation for direct sends to their cat. Applies only to local-cat relays.")}</div>
+          <div className="friends-row-sub-text">{L("默认自动放行，可按需切回「发送前问我」；你直传给对方猫的消息无需确认", "Automatic by default; switch to \"Ask before sending\" anytime. Direct sends never require confirmation.")}</div>
         </div>
         <div className="seg seg-sm">
           {(["auto", "ask_before_send"] as const).map((replyPolicy) => (

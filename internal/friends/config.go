@@ -20,7 +20,6 @@ const (
 	DefaultLANPort     = 18991
 	MaxStoredThreads   = 200
 	MaxPendingRequests = 64
-	MaxFriendHops      = 6
 	MaxShareNoteRunes  = 200
 )
 
@@ -509,7 +508,7 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 	if f.AddedAt == "" {
 		f.AddedAt = now
 	}
-	f.ReplyPolicy = ReplyPolicyAskBeforeSend
+	f.ReplyPolicy = ReplyPolicyAuto
 	fs.state.Friends = append([]Friend{f}, fs.state.Friends...)
 	return fs.saveLocked()
 }

@@ -94,21 +94,14 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 	if threadID != "" && !IsSafeIdentifier(threadID) {
 		return "", 0, false, errors.New("无效的 threadId")
 	}
-	hop = req.Hop
 	origin = !req.IsFriendTopic
 	if threadID != "" {
 		if existing, found := m.store.findThread(threadID); found && existing.FriendDeviceID == friendDeviceID {
-			if hop <= 0 {
-				hop = existing.LastHop + 1
-			}
 			origin = existing.Origin
 		}
 	} else if !req.DirectHuman && req.IsFriendTopic && req.LocalTopicID != "" {
 		if existing, found := m.store.findLatestThreadForTopic(req.LocalTopicID, friendDeviceID); found && !existing.Origin {
 			threadID = existing.ThreadID
-			if hop <= 0 {
-				hop = existing.LastHop + 1
-			}
 			origin = false
 		}
 	}
@@ -117,22 +110,12 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 		if err != nil {
 			return "", 0, false, err
 		}
-		if hop <= 0 {
-			hop = 1
-		}
 	}
 	if req.DirectHuman {
-		// Human direct-send begins a fresh human-initiated turn; never block on prior automatic hop count.
-		hop = 1
 		origin = false
 	}
-	if hop <= 0 {
-		hop = 1
-	}
-	if hop > MaxFriendHops {
-		return "", 0, false, fmt.Errorf("%w (上限 %d 跳)", ErrHopLimitReached, MaxFriendHops)
-	}
-	return threadID, hop, origin, nil
+	// Friend chats no longer enforce a per-thread hop counter; keep wire hop=1 for older peers.
+	return threadID, 1, origin, nil
 }
 
 func (m *Manager) sealOutgoingMessagePacket(
@@ -303,7 +286,7 @@ func (m *Manager) handleLANPacket(ctx context.Context, raw []byte) ([]byte, int,
 	resp, err := m.handleIncomingPacket(ctx, raw, ViaLAN)
 	if err != nil {
 		status := http.StatusForbidden
-		if errors.Is(err, ErrHopLimitReached) || errors.Is(err, ErrRateLimited) {
+		if errors.Is(err, ErrRateLimited) {
 			status = http.StatusTooManyRequests
 		}
 		return nil, status, err
@@ -522,9 +505,6 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		if err := json.Unmarshal(opened.Plaintext, &req); err != nil {
 			return nil, errors.New("invalid message payload")
 		}
-		if req.Hop > MaxFriendHops {
-			return nil, ErrHopLimitReached
-		}
 		if req.ThreadID != "" && !IsSafeIdentifier(req.ThreadID) {
 			return nil, errors.New("invalid threadId")
 		}
@@ -570,16 +550,9 @@ func (m *Manager) processIncomingMessage(
 			matched = &cp
 		}
 	}
-	// Never let remote peers reset or downgrade hop counts on an existing local thread.
 	effectiveHop := req.Hop
 	if effectiveHop < 1 {
 		effectiveHop = 1
-	}
-	if matched != nil && effectiveHop <= matched.LastHop {
-		effectiveHop = matched.LastHop + 1
-	}
-	if effectiveHop > MaxFriendHops {
-		return nil, ErrHopLimitReached
 	}
 	targetCatID, targetCatName, terr := m.resolveTargetCatForFriend(ctx, friend, req.ToCatName, matched)
 	if terr != nil {

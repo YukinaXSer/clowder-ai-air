@@ -458,32 +458,21 @@ func TestFriendIncomingHopDowngradeRateLimitAndEmptyReqIDDedup(t *testing.T) {
 		t.Fatalf("expected cached reply for duplicate empty-ReqID packet")
 	}
 
-	// 2. P1-6: Remote peer forging hop=0 on same threadId cannot bypass MaxFriendHops.
-	threadID := "ft_hop_bypass"
-	for i := 1; i <= MaxFriendHops; i++ {
+	// 2. Repeated turns on the same threadId are never blocked by a hop counter.
+	threadID := "ft_hop_unbounded"
+	for i := 1; i <= 10; i++ {
 		pkt := sealMsg(messagePayload{
 			ReqID:    "fm_hop_" + string(rune('a'+i)),
 			ThreadID: threadID,
-			Hop:      0, // maliciously reset to 0 every time
+			Hop:      0,
 			Text:     "ping",
 		})
 		if _, err := mgrB.handleIncomingPacket(ctx, pkt, ViaLAN); err != nil {
-			t.Fatalf("hop %d failed unexpectedly: %v", i, err)
+			t.Fatalf("turn %d failed unexpectedly: %v", i, err)
 		}
-		if got := int(lastHop.Load()); got != i {
-			t.Fatalf("effective hop on turn %d = %d, want %d", i, got, i)
+		if got := int(lastHop.Load()); got != 1 {
+			t.Fatalf("effective hop on turn %d = %d, want 1", i, got)
 		}
-	}
-	// Next message (7th) with forged hop=0 must be rejected with ErrHopLimitReached & HTTP 429 on LAN.
-	overflowPkt := sealMsg(messagePayload{
-		ReqID:    "fm_hop_overflow",
-		ThreadID: threadID,
-		Hop:      0,
-		Text:     "too many hops",
-	})
-	_, status, err := mgrB.handleLANPacket(ctx, overflowPkt)
-	if !errors.Is(err, ErrHopLimitReached) || status != http.StatusTooManyRequests {
-		t.Fatalf("overflow hop got err=%v status=%d, want ErrHopLimitReached/429", err, status)
 	}
 
 	// 3. P1-6: Per-friend rate limit rejects burst exceeding quota without harming normal volume.
@@ -509,13 +498,12 @@ func TestFriendIncomingHopDowngradeRateLimitAndEmptyReqIDDedup(t *testing.T) {
 		Hop:      1,
 		Text:     "burst",
 	})
-	_, status, err = mgrB.handleLANPacket(ctx, burstPkt)
+	_, status, err := mgrB.handleLANPacket(ctx, burstPkt)
 	if !errors.Is(err, ErrRateLimited) || status != http.StatusTooManyRequests {
 		t.Fatalf("rate burst got err=%v status=%d, want ErrRateLimited/429", err, status)
 	}
 
-	// 4. Normal multi-turn human direct-send in a friend topic starts a fresh threadId when omitted,
-	// so repeated human turns are never locked out by the receiver's monotonic per-thread hop guard.
+	// 4. Normal multi-turn human direct-send in a friend topic starts a fresh threadId when omitted.
 	if err := mgrA.store.upsertFriend(Friend{
 		DeviceID: rmB.Identity().DeviceID(),
 		SignPub:  relay.B64U(rmB.Identity().PublicBytes()),
@@ -529,7 +517,7 @@ func TestFriendIncomingHopDowngradeRateLimitAndEmptyReqIDDedup(t *testing.T) {
 		LocalTopicID:   "topic-a",
 		Origin:         false,
 		DirectHuman:    true,
-		LastHop:        MaxFriendHops,
+		LastHop:        20,
 	})
 	freshThreadID, freshHop, _, err := mgrA.resolveOutgoingThread(rmB.Identity().DeviceID(), SendRequest{
 		LocalTopicID:  "topic-a",

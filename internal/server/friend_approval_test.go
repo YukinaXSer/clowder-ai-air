@@ -50,6 +50,16 @@ func TestFriendSendApproval(t *testing.T) {
 		}
 		return rr.Body.Bytes()
 	}
+	// New friends default to automatic delivery without requiring approval.
+	var autoRes friends.SendResult
+	if err := json.Unmarshal(post("friends/send", map[string]string{"friend": id, "text": "hello default auto"}, 200), &autoRes); err != nil || !autoRes.Delivered {
+		t.Fatalf("expected new friend default auto send to deliver immediately, got %+v err=%v", autoRes, err)
+	}
+	// Switching the friend to ask_before_send enables the approval gate.
+	askPolicy := friends.ReplyPolicyAskBeforeSend
+	if _, err := fm.UpdateFriendFields(ctx, id, nil, nil, &askPolicy, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	send := func(topic string) store.Approval {
 		t.Helper()
 		raw := post("friends/send", map[string]string{"friend": id, "text": "hello", "topicId": topic}, 202)
@@ -86,13 +96,36 @@ func TestFriendSendApproval(t *testing.T) {
 		}
 		return n
 	}
+	countPeerIncoming := func() int {
+		peerTopics, err := peerStore.ListTopics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, pt := range peerTopics {
+			msgs, merr := peerStore.ListMessages(ctx, pt.ID, 0)
+			if merr != nil {
+				t.Fatal(merr)
+			}
+			for _, m := range msgs {
+				if m.SenderType == store.SenderEvent {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	peerEventsBefore := countPeerIncoming()
+	if peerEventsBefore != 1 {
+		t.Fatalf("expected 1 incoming friend event from default auto send, got %d", peerEventsBefore)
+	}
 	a := send("")
 	tp, err := st.GetTopic(ctx, a.TopicID)
 	if err != nil || tp.ExternalKey != store.FriendTopicExternalKey(id) || countDM(tp.ID) != 0 {
 		t.Fatalf("pending: %v %+v", err, tp)
 	}
-	if topics, err := peerStore.ListTopics(ctx); err != nil || len(topics) > 0 {
-		t.Fatalf("premature delivery: %v %+v", err, topics)
+	if got := countPeerIncoming(); got != peerEventsBefore {
+		t.Fatalf("premature delivery while pending approval: before=%d now=%d", peerEventsBefore, got)
 	}
 	text := "first\nsecond"
 	payload := friendSendPayload{FriendDeviceID: id, Text: text, TargetCat: "banban"}

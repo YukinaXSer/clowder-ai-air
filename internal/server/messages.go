@@ -416,7 +416,7 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	if errors.Is(err, engine.ErrQueueFull) || errors.Is(err, engine.ErrDMQuotaReached) {
+	if errors.Is(err, engine.ErrQueueFull) {
 		writeErr(w, http.StatusTooManyRequests, err)
 		return
 	}

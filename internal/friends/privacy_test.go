@@ -153,10 +153,10 @@ func TestFriendReplyPolicy(t *testing.T) {
 	if err := fm.store.upsertFriend(f); err != nil {
 		t.Fatal(err)
 	}
-	if fm.Snapshot(context.Background()).Friends[0].ReplyPolicy != ReplyPolicyAskBeforeSend {
-		t.Fatal("new friend did not require approval")
+	if fm.Snapshot(context.Background()).Friends[0].ReplyPolicy != ReplyPolicyAuto {
+		t.Fatal("new friend should default to auto")
 	}
-	policy := ReplyPolicyAuto
+	policy := ReplyPolicyAskBeforeSend
 	if _, err := fm.UpdateFriendFields(context.Background(), f.DeviceID, nil, nil, &policy, nil, nil); err != nil {
 		t.Fatal(err)
 	}

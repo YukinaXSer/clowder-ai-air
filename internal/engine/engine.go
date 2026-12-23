@@ -16,12 +16,10 @@ import (
 
 const (
 	MaxQueueDepth = 5
-	MaxDMsPerTurn = 8
 )
 
 var (
 	ErrQueueFull       = errors.New("agent queue is full")
-	ErrDMQuotaReached  = errors.New("peer DM limit reached for this turn")
 	errNotInActiveTurn = errors.New("当前成员不在运行回合中，无法登记交接")
 )
 

@@ -544,10 +544,6 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusNotFound, err)
 			return
 		}
-		if errors.Is(err, friends.ErrHopLimitReached) {
-			writeErr(w, http.StatusTooManyRequests, err)
-			return
-		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

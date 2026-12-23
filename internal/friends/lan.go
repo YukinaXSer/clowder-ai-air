@@ -347,7 +347,7 @@ func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyRe
 			// 403/400 on a LAN IP may come from a different Clowder instance colliding on the
 			// same private subnet (e.g. two LANs both using 192.168.1.x:18991) or a stale DHCP IP,
 			// so keep trying remaining LAN candidates and fall back to the authenticated blind relay.
-			// Only 429 (hop limit reached) is an unambiguous stop.
+			// Only 429 (rate limited) is an unambiguous stop.
 			if errors.As(err, &httpErr) && httpErr.isClowder && httpErr.status == http.StatusTooManyRequests {
 				return nil, dur, addr, err
 			}
