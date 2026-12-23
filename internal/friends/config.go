@@ -475,7 +475,9 @@ func (fs *fileStore) upsertFriend(f Friend) error {
 	for i := range fs.state.Friends {
 		if fs.state.Friends[i].DeviceID == f.DeviceID {
 			existing := fs.state.Friends[i]
-			if strings.TrimSpace(f.Name) == "" {
+			// Local-only alias (Name) and privacy policy must survive repeated handshakes;
+			// remote payloads never own them. Explicit user renames go through updateFriendMeta.
+			if strings.TrimSpace(existing.Name) != "" {
 				f.Name = existing.Name
 			}
 			if strings.TrimSpace(f.Avatar) == "" {

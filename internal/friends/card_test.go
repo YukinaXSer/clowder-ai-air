@@ -592,3 +592,71 @@ func TestCancelRequestSyncAndAcceptRejectsCancelledNoOneWayFriend(t *testing.T) 
 		t.Fatalf("KindFriendCancel must never remove an existing friend")
 	}
 }
+
+func TestReAddExistingFriendPreservesLocalAliasAndRefreshesMetadata(t *testing.T) {
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	catsB := []store.Agent{
+		{ID: "zf-banban", Name: "斑斑", DisplayName: "斑斑", Color: "#3186FF", Available: true},
+		{ID: "zf-yanyan", Name: "砚砚", DisplayName: "砚砚", Color: "#171715", Available: true},
+	}
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "政东", false, nil)
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "泽丰", false, catsB)
+	ctx := context.Background()
+
+	waitConnected(t, rmA)
+	waitConnected(t, rmB)
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Establish friendship and set a custom local alias on A.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "加好友"); err != nil || res.Status != "pending" {
+		t.Fatalf("A add B: res=%+v err=%v", res, err)
+	}
+	if _, synced, err := fmB.AcceptRequest(ctx, devA, ""); err != nil || !synced {
+		t.Fatalf("B accept A: synced=%v err=%v", synced, err)
+	}
+	alias := "老王"
+	if _, err := fmA.UpdateFriend(ctx, devB, &alias, nil); err != nil {
+		t.Fatalf("A rename B to 老王: %v", err)
+	}
+
+	// 2) B updates its own displayName and exposes a second cat.
+	newRemoteName := "泽丰新昵称"
+	exposeBoth := []string{"zf-banban", "zf-yanyan"}
+	if _, err := fmB.UpdateProfile(ctx, &newRemoteName, nil, &exposeBoth, nil, nil, nil, nil); err != nil {
+		t.Fatalf("B update profile: %v", err)
+	}
+
+	// 3) A re-adds B with empty alias -> MUST preserve local alias "老王" while refreshing remote metadata (exposed cats).
+	reAddEmpty, err := fmA.AddByInput(ctx, cardB.FriendID, "", "")
+	if err != nil || reAddEmpty.Status != "accepted" || reAddEmpty.Friend == nil {
+		t.Fatalf("re-add with empty alias failed: res=%+v err=%v", reAddEmpty, err)
+	}
+	if reAddEmpty.Friend.Name != "老王" {
+		t.Fatalf("expected local alias 老王 preserved on empty-alias re-add, got %q", reAddEmpty.Friend.Name)
+	}
+	if len(reAddEmpty.Friend.Cats) != 2 {
+		t.Fatalf("expected remote exposed cats refreshed to 2, got %+v", reAddEmpty.Friend.Cats)
+	}
+
+	// 4) A re-adds B with explicit new alias "王总" -> MUST update local alias to "王总".
+	reAddNew, err := fmA.AddByInput(ctx, cardB.FriendID, "王总", "")
+	if err != nil || reAddNew.Status != "accepted" || reAddNew.Friend == nil {
+		t.Fatalf("re-add with explicit alias failed: res=%+v err=%v", reAddNew, err)
+	}
+	if reAddNew.Friend.Name != "王总" {
+		t.Fatalf("expected explicit new alias 王总 applied on re-add, got %q", reAddNew.Friend.Name)
+	}
+	gotB, ok := fmA.GetFriend(devB)
+	if !ok || gotB.Name != "王总" {
+		t.Fatalf("persisted friend name mismatch: %+v ok=%v", gotB, ok)
+	}
+}

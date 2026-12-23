@@ -603,3 +603,100 @@ func TestFriendsHTTPCancelSyncAndAcceptConflictOnCancelled(t *testing.T) {
 		t.Fatalf("expected B clean after rejected accept, got friends=%+v in=%+v", snapAfter.Friends, snapAfter.IncomingRequests)
 	}
 }
+
+func TestFriendsHTTPReAddExistingFriendPreservesAliasAndSyncsTopicTitle(t *testing.T) {
+	t.Parallel()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, stA, rmA, _ := setupFriendsTestServer(t, hubSrv.URL, "政东")
+	srvB, _, rmB, _ := setupFriendsTestServer(t, hubSrv.URL, "泽丰")
+
+	recCard := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recCard, httptest.NewRequest(http.MethodGet, "/api/v1/friends/card", nil))
+	var card friends.FriendCard
+	if err := json.Unmarshal(recCard.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (!rmA.Status().Connected || !rmB.Status().Connected) {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	devA := rmA.Identity().DeviceID()
+	devB := rmB.Identity().DeviceID()
+
+	// 1) A and B become friends.
+	addBody, _ := json.Marshal(map[string]string{"code": card.FriendID})
+	recAdd := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recAdd, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAdd.Code != http.StatusOK {
+		t.Fatalf("A add B failed: %d %s", recAdd.Code, recAdd.Body.String())
+	}
+	recAcc := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recAcc, httptest.NewRequest(http.MethodPost, "/api/v1/friends/requests/"+devA+"/accept", strings.NewReader("{}")))
+	if recAcc.Code != http.StatusOK {
+		t.Fatalf("B accept A failed: %d %s", recAcc.Code, recAcc.Body.String())
+	}
+
+	// 2) A renames B to "老王" and ensures the dedicated friend topic.
+	recPatch := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recPatch, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/"+devB, strings.NewReader(`{"name":"老王"}`)))
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("rename B failed: %d %s", recPatch.Code, recPatch.Body.String())
+	}
+	recTopic := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recTopic, httptest.NewRequest(http.MethodPost, "/api/v1/friends/"+devB+"/topic", strings.NewReader("{}")))
+	if recTopic.Code != http.StatusOK {
+		t.Fatalf("ensure topic failed: %d %s", recTopic.Code, recTopic.Body.String())
+	}
+	tp, err := stA.GetTopicByExternalKey(context.Background(), store.FriendTopicExternalKey(devB))
+	if err != nil || tp.Title != "好友 · 老王" {
+		t.Fatalf("expected initial topic title 好友 · 老王, got %+v err=%v", tp, err)
+	}
+
+	// 3) Re-add B with empty alias -> friend name stays "老王" and topic title stays "好友 · 老王".
+	reAddEmptyBody, _ := json.Marshal(map[string]string{"code": card.FriendID, "alias": ""})
+	recReAddEmpty := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recReAddEmpty, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(reAddEmptyBody)))
+	if recReAddEmpty.Code != http.StatusOK {
+		t.Fatalf("re-add empty alias failed: %d %s", recReAddEmpty.Code, recReAddEmpty.Body.String())
+	}
+	var reAddEmptyResp struct {
+		Status string              `json:"status"`
+		Friend *friends.FriendView `json:"friend"`
+	}
+	if err := json.Unmarshal(recReAddEmpty.Body.Bytes(), &reAddEmptyResp); err != nil {
+		t.Fatal(err)
+	}
+	if reAddEmptyResp.Status != "accepted" || reAddEmptyResp.Friend == nil || reAddEmptyResp.Friend.Name != "老王" {
+		t.Fatalf("expected friend name 老王 preserved after empty-alias re-add, got %+v", reAddEmptyResp)
+	}
+	tpAfterEmpty, err := stA.GetTopicByExternalKey(context.Background(), store.FriendTopicExternalKey(devB))
+	if err != nil || tpAfterEmpty.Title != "好友 · 老王" {
+		t.Fatalf("expected topic title unchanged at 好友 · 老王, got %+v err=%v", tpAfterEmpty, err)
+	}
+
+	// 4) Re-add B with explicit new alias "王总" -> friend name becomes "王总" and dedicated topic title syncs to "好友 · 王总".
+	reAddNewBody, _ := json.Marshal(map[string]string{"code": card.FriendID, "alias": "王总"})
+	recReAddNew := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recReAddNew, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(reAddNewBody)))
+	if recReAddNew.Code != http.StatusOK {
+		t.Fatalf("re-add new alias failed: %d %s", recReAddNew.Code, recReAddNew.Body.String())
+	}
+	var reAddNewResp struct {
+		Status string              `json:"status"`
+		Friend *friends.FriendView `json:"friend"`
+	}
+	if err := json.Unmarshal(recReAddNew.Body.Bytes(), &reAddNewResp); err != nil {
+		t.Fatal(err)
+	}
+	if reAddNewResp.Status != "accepted" || reAddNewResp.Friend == nil || reAddNewResp.Friend.Name != "王总" {
+		t.Fatalf("expected friend name updated to 王总, got %+v", reAddNewResp)
+	}
+	tpAfterNew, err := stA.GetTopicByExternalKey(context.Background(), store.FriendTopicExternalKey(devB))
+	if err != nil || tpAfterNew.Title != "好友 · 王总" {
+		t.Fatalf("expected topic title synced to 好友 · 王总, got %+v err=%v", tpAfterNew, err)
+	}
+}

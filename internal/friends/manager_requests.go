@@ -227,9 +227,18 @@ func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) 
 	}
 
 	if resp.Status == "accepted" {
+		existing, wasFriend := m.store.getFriend(card.DeviceID)
 		friend := buildFriendFromCardResp(card, resp, cleanAlias, m.relayMgr.EffectiveRelayURL())
 		if err := m.store.upsertFriend(friend); err != nil {
 			return AddFriendResult{}, err
+		}
+		if wasFriend && cleanAlias != "" && cleanAlias != existing.Name {
+			if _, _, err := m.store.updateFriendMeta(card.DeviceID, &cleanAlias, nil, nil, nil, nil, nil); err != nil {
+				return AddFriendResult{}, err
+			}
+			friend.Name = cleanAlias
+		} else if wasFriend && strings.TrimSpace(existing.Name) != "" {
+			friend.Name = existing.Name
 		}
 		_, _, _ = m.store.removeOutgoingRequest(card.DeviceID)
 		_, _, _ = m.store.removeIncomingRequest(card.DeviceID)
@@ -473,8 +482,18 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 		}
 	}
 
+	existing, wasFriend := m.store.getFriend(req.DeviceID)
+	cleanAlias := sanitizeDisplayLabel(alias, 48)
 	if err := m.store.upsertFriend(friend); err != nil {
 		return FriendView{}, false, err
+	}
+	if wasFriend && cleanAlias != "" && cleanAlias != existing.Name {
+		if _, _, err := m.store.updateFriendMeta(req.DeviceID, &cleanAlias, nil, nil, nil, nil, nil); err != nil {
+			return FriendView{}, false, err
+		}
+		friend.Name = cleanAlias
+	} else if wasFriend && strings.TrimSpace(existing.Name) != "" {
+		friend.Name = existing.Name
 	}
 	_, _, _ = m.store.removeIncomingRequest(req.DeviceID)
 	_, _, _ = m.store.removeOutgoingRequest(req.DeviceID)

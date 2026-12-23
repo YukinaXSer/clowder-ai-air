@@ -247,6 +247,9 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err)
 		return
 	}
+	if res.Status == "accepted" && res.Friend != nil && strings.TrimSpace(body.Alias) != "" {
+		s.syncFriendTopicTitle(r.Context(), res.Friend.DeviceID, res.Friend.Name)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   res.Status,
 		"friend":   res.Friend,
@@ -287,6 +290,9 @@ func (s *Server) handleAcceptFriendRequest(w http.ResponseWriter, r *http.Reques
 		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	if strings.TrimSpace(body.Alias) != "" {
+		s.syncFriendTopicTitle(r.Context(), fv.DeviceID, fv.Name)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"friend":   fv,
@@ -365,14 +371,26 @@ func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {
 	}
 	// If friend already has a dedicated topic, keep its title synced when renamed.
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
-		if tp, terr := s.store.GetTopicByExternalKey(r.Context(), store.FriendTopicExternalKey(id)); terr == nil && tp.ID != "" {
-			tp.Title = "好友 · " + strings.TrimSpace(*body.Name)
-			if updated, uerr := s.store.UpdateTopic(r.Context(), tp); uerr == nil && s.engine != nil {
-				s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_updated", Data: updated})
-			}
-		}
+		s.syncFriendTopicTitle(r.Context(), id, *body.Name)
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) syncFriendTopicTitle(ctx context.Context, deviceID, name string) {
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || s.store == nil {
+		return
+	}
+	if tp, terr := s.store.GetTopicByExternalKey(ctx, store.FriendTopicExternalKey(deviceID)); terr == nil && tp.ID != "" {
+		want := "好友 · " + cleanName
+		if tp.Title == want {
+			return
+		}
+		tp.Title = want
+		if updated, uerr := s.store.UpdateTopic(ctx, tp); uerr == nil && s.engine != nil {
+			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_updated", Data: updated})
+		}
+	}
 }
 
 func (s *Server) handleRemoveFriend(w http.ResponseWriter, r *http.Request) {
