@@ -392,6 +392,15 @@ func TestLookupIDFirstAndAmbiguityRejection(t *testing.T) {
 	if _, err := fmB.RejectRequest(ctx, devC); err != nil {
 		t.Fatalf("clear old C request: %v", err)
 	}
+	// Wait for the async reject notification to reach C before C resends,
+	// so the stale reject cannot race with and delete C's new outgoing request.
+	deadline := time.Now().Add(3 * time.Second)
+	for len(fmC.Snapshot(ctx).OutgoingRequests) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for C to process reject from B: %+v", fmC.Snapshot(ctx).OutgoingRequests)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if res, err := fmC.AddByInput(ctx, cardB.FriendID, "", "假冒D"); err != nil || res.Status != "pending" {
 		t.Fatalf("C resend as D: res=%+v err=%v", res, err)
 	}
