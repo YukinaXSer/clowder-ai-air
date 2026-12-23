@@ -470,7 +470,7 @@ func (s *Server) sendFriendMessage(ctx context.Context, p friendSendPayload, top
 func (s *Server) sendFriendMessageWithOpts(ctx context.Context, p friendSendPayload, topicID, agentID string, approved bool, displayContent string, directHuman bool) (friends.SendResult, error) {
 	var fromCatName string
 	if !directHuman && agentID != "" && s.store != nil {
-		if agents, err := s.store.ListAgents(ctx); err == nil {
+		if agents, err := s.listResolvedAgents(ctx); err == nil {
 			for _, a := range agents {
 				if a.ID == agentID {
 					fromCatName = a.DisplayName

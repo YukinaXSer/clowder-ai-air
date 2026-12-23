@@ -222,9 +222,18 @@ func (e *Engine) DeliverGroupIncoming(ctx context.Context, in GroupIncomingDeliv
 		return created, nil
 	}
 
+	e.WakeGroupLocalCats(ctx, tp.ID, in.GroupName, created, in.WakeLocalAgentIDs)
+	return created, nil
+}
+
+// WakeGroupLocalCats wakes the specified local cats in a cat-group topic with a unified group_message trigger.
+func (e *Engine) WakeGroupLocalCats(ctx context.Context, topicID, groupName string, sourceMsg store.Message, wakeAgentIDs []string) {
+	if len(wakeAgentIDs) == 0 {
+		return
+	}
 	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
-		return created, nil
+		return
 	}
 	byID := make(map[string]store.Agent, len(agents))
 	for _, a := range agents {
@@ -233,23 +242,21 @@ func (e *Engine) DeliverGroupIncoming(ctx context.Context, in GroupIncomingDeliv
 		}
 	}
 
-	// Build a clear external-group trigger message for each mentioned local cat (no hop limit).
 	promptText := fmt.Sprintf(
 		"<group_message group=%q from=%q>\n%s\n</group_message>\n\n（群内有人 @ 了你，请直接给出简洁有用的答复；你在本机调用工具的过程仅本机可见，不会上传群服；如果你做完需要群里另一只猫继续接力，直接在回复里写 @对方主人名/猫名 即可。）",
-		sanitizeFriendPromptLabel(in.GroupName, 48),
-		created.SenderName,
-		strings.TrimSpace(in.Text),
+		sanitizeFriendPromptLabel(groupName, 48),
+		sourceMsg.SenderName,
+		strings.TrimSpace(sourceMsg.Content),
 	)
-	trigger := created
+	trigger := sourceMsg
 	trigger.Content = promptText
-	for _, aid := range in.WakeLocalAgentIDs {
+	for _, aid := range wakeAgentIDs {
 		ag, ok := byID[aid]
 		if !ok {
 			continue
 		}
-		e.steerOrEnqueueFriendMessage(tp.ID, ag.ID, trigger, 0, promptText)
+		e.steerOrEnqueueFriendMessage(topicID, ag.ID, trigger, 0, promptText)
 	}
-	return created, nil
 }
 
 // BuildGroupSystemPrompt builds the concise L0 system prompt injected into local cats running in a cat group.

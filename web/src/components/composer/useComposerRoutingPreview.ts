@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Agent, type Message, type RoutingDecision } from "../../lib/api";
+import { inspectDraftMentions } from "../../lib/mentionDraft";
 import {
   computeDraftRoutingPreview,
   computeTopicRoutingPreview,
@@ -169,6 +170,7 @@ function resolveEffectiveTopicRouting({
 export function useComposerRoutingPreview({
   variant,
   topicId,
+  isCatGroup = false,
   draftText,
   leadAgentId,
   preferredAgentIds,
@@ -181,6 +183,7 @@ export function useComposerRoutingPreview({
 }: {
   variant: "chat" | "draft";
   topicId?: string;
+  isCatGroup?: boolean;
   draftText: string;
   leadAgentId: string;
   preferredAgentIds: readonly string[];
@@ -207,27 +210,39 @@ export function useComposerRoutingPreview({
         : null,
     [variant, draftText, availAgents, leadAgentId, presets],
   );
-  const localTopicRoutingPreview = useMemo(
-    () =>
-      variant === "chat"
-        ? computeTopicRoutingPreview({
-            text: draftText, agents: availAgents, leadAgentId,
-            preferredAgentIds, participantAgentIds, messages, activeAgents, presets,
-          })
-        : null,
-    [
-      variant, draftText, availAgents, leadAgentId,
+  const localTopicRoutingPreview = useMemo(() => {
+    if (variant !== "chat") return null;
+    if (isCatGroup) {
+      const { mentionedAgentIds } = inspectDraftMentions(draftText, availAgents, presets);
+      const targetAgentIds = availAgents
+        .filter((a) => mentionedAgentIds.has(a.id))
+        .map((a) => a.id);
+      return {
+        targetAgentIds,
+        mode: "ideate" as const,
+        critique: false,
+        explicit: targetAgentIds.length > 0,
+        layer: "group_mention",
+      };
+    }
+    return computeTopicRoutingPreview({
+      text: draftText, agents: availAgents, leadAgentId,
       preferredAgentIds, participantAgentIds, messages, activeAgents, presets,
-    ],
-  );
+    });
+  }, [
+    variant, isCatGroup, draftText, availAgents, leadAgentId,
+    preferredAgentIds, participantAgentIds, messages, activeAgents, presets,
+  ]);
   const effectiveRoutingPreview =
     variant === "draft"
       ? draftRoutingPreview
-      : resolveEffectiveTopicRouting({
-          topicId, draftText, leadAgentId, routingRefreshKey,
-          activeAgentsCount: activeAgents.length, messagesCount: messages.length,
-          remoteRoutingPreview, localTopicRoutingPreview,
-        });
+      : isCatGroup
+        ? localTopicRoutingPreview
+        : resolveEffectiveTopicRouting({
+            topicId, draftText, leadAgentId, routingRefreshKey,
+            activeAgentsCount: activeAgents.length, messagesCount: messages.length,
+            remoteRoutingPreview, localTopicRoutingPreview,
+          });
 
   return { activeAgentItems, effectiveRoutingPreview };
 }

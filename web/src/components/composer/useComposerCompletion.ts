@@ -55,6 +55,7 @@ interface UseComposerCompletionArgs {
   variant: "chat" | "draft";
   topicId?: string;
   hasProjects: boolean;
+  isCatGroup?: boolean;
   draftText: string;
   draftRef: MutableRefObject<TopicDraft>;
   selection: { start: number; end: number };
@@ -77,6 +78,7 @@ function buildMentionCandidates({
   availAgents,
   friendTargets,
   variant,
+  isCatGroup,
   presets,
   harnesses,
   agentEfforts,
@@ -86,6 +88,7 @@ function buildMentionCandidates({
   availAgents: Agent[];
   friendTargets: readonly FriendDirectTarget[];
   variant: "chat" | "draft";
+  isCatGroup: boolean;
   presets: CatCafePreset[];
   harnesses: DetectedHarness[];
   agentEfforts?: Record<string, string>;
@@ -120,26 +123,28 @@ function buildMentionCandidates({
       friendTarget: ft,
     };
   });
-  const specials = [
-    {
-      id: "__all__",
-      handle: "all",
-      label: L("全体可用成员", "All available members"),
-      sub: L("并行响应", "Parallel reply"),
-      agent: undefined as Agent | undefined,
-    },
-    ...(variant === "chat"
-      ? [
-          {
-            id: "__topic__",
-            handle: "topic",
-            label: L("本话题参与者", "Topic participants"),
-            sub: L("帖内协作", "In-topic collaboration"),
-            agent: undefined as Agent | undefined,
-          },
-        ]
-      : []),
-  ];
+  const specials = isCatGroup
+    ? []
+    : [
+        {
+          id: "__all__",
+          handle: "all",
+          label: L("全体可用成员", "All available members"),
+          sub: L("并行响应", "Parallel reply"),
+          agent: undefined as Agent | undefined,
+        },
+        ...(variant === "chat"
+          ? [
+              {
+                id: "__topic__",
+                handle: "topic",
+                label: L("本话题参与者", "Topic participants"),
+                sub: L("帖内协作", "In-topic collaboration"),
+                agent: undefined as Agent | undefined,
+              },
+            ]
+          : []),
+      ];
   const localItems: MentionCandidate[] = [
     ...availAgents.map((a) => {
       const extraAliases: string[] = [];
@@ -446,7 +451,7 @@ function useCompletionTriggerState(
 
 export function useComposerCompletion(args: UseComposerCompletionArgs) {
   const {
-    variant, topicId, hasProjects, draftText, selection, isFocused,
+    variant, topicId, hasProjects, isCatGroup = false, draftText, selection, isFocused,
     availAgents, friendTargets = [], harnesses, agentEfforts, works,
   } = args;
   const { presets } = useUIStyle();
@@ -469,12 +474,13 @@ export function useComposerCompletion(args: UseComposerCompletionArgs) {
         availAgents,
         friendTargets,
         variant,
+        isCatGroup,
         presets,
         harnesses,
         agentEfforts,
         L,
       }),
-    [mentionQuery, availAgents, friendTargets, variant, presets, harnesses, agentEfforts, L],
+    [mentionQuery, availAgents, friendTargets, variant, isCatGroup, presets, harnesses, agentEfforts, L],
   );
   const fileHits = useTopicFileSearch(hashQuery, topicId, hasProjects);
   const hashCandidates = useMemo(

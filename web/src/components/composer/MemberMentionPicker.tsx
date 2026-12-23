@@ -21,6 +21,7 @@ import "./MemberMentionPicker.css";
 
 interface MemberMentionPickerProps {
   agents: Agent[];
+  isCatGroup?: boolean;
   friendTargets?: readonly FriendDirectTarget[];
   activeDirectTarget?: FriendDirectTarget | null;
   harnesses?: DetectedHarness[];
@@ -286,6 +287,7 @@ function FriendDirectMenuSection({
 
 interface MentionPickerMenuProps {
   agents: Agent[];
+  isCatGroup: boolean;
   friendTargets: readonly FriendDirectTarget[];
   activeDirectTarget?: FriendDirectTarget | null;
   harnesses: DetectedHarness[];
@@ -305,6 +307,7 @@ interface MentionPickerMenuProps {
 
 function MentionPickerMenu({
   agents,
+  isCatGroup,
   friendTargets,
   activeDirectTarget,
   harnesses,
@@ -336,9 +339,11 @@ function MentionPickerMenu({
 
       <div className="member-pop-head">
         <span>
-          {friendTargets.length > 0
-            ? L("本机成员（代转或协作）", "Local members (relay / discuss)")
-            : L("选择要呼叫的成员", "Mention members")}
+          {isCatGroup
+            ? L("群内可唤醒的猫", "Cats in this group")
+            : friendTargets.length > 0
+              ? L("本机成员（代转或协作）", "Local members (relay / discuss)")
+              : L("选择要呼叫的成员", "Mention members")}
         </span>
         {hasExplicitDraft || summaryKind === "explicit" || Boolean(activeDirectTarget) ? (
           <button type="button" className="member-pop-clear" onClick={onClearAll}>
@@ -364,24 +369,28 @@ function MentionPickerMenu({
         ))}
       </div>
 
-      <div className="member-pop-sep" />
+      {!isCatGroup && (
+        <>
+          <div className="member-pop-sep" />
 
-      <button
-        type="button"
-        role="menuitemcheckbox"
-        aria-checked={mentionedAll}
-        className={`member-pop-row${mentionedAll ? " is-selected" : ""}`}
-        onClick={onToggleAll}
-      >
-        <span className="member-pop-left">
-          <span className="member-pop-all-ico">
-            <Users size={13.5} />
-          </span>
-          <span className="member-pop-name">{L("全体成员", "All members")}</span>
-          <span className="member-pop-sub">{L("@all 并行", "@all parallel")}</span>
-        </span>
-        {mentionedAll && <Check size={13} className="member-pop-check" />}
-      </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={mentionedAll}
+            className={`member-pop-row${mentionedAll ? " is-selected" : ""}`}
+            onClick={onToggleAll}
+          >
+            <span className="member-pop-left">
+              <span className="member-pop-all-ico">
+                <Users size={13.5} />
+              </span>
+              <span className="member-pop-name">{L("全体成员", "All members")}</span>
+              <span className="member-pop-sub">{L("@all 并行", "@all parallel")}</span>
+            </span>
+            {mentionedAll && <Check size={13} className="member-pop-check" />}
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -468,6 +477,7 @@ function computeMentionPickerDisplay(
 
 export function MemberMentionPicker({
   agents,
+  isCatGroup = false,
   friendTargets = [],
   activeDirectTarget = null,
   harnesses = [],
@@ -539,6 +549,7 @@ export function MemberMentionPicker({
       {open && (
         <MentionPickerMenu
           agents={agents}
+          isCatGroup={isCatGroup}
           friendTargets={friendTargets}
           activeDirectTarget={activeDirectTarget}
           harnesses={harnesses}

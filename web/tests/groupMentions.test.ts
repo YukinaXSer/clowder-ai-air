@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { Agent, CatCafePreset, CatGroupView } from "../src/lib/api.ts";
+import { buildGroupComposerAgents, isGroupRemoteCatAgent } from "../src/lib/groupMentions.ts";
+import { inspectDraftMentions } from "../src/lib/mentionDraft.ts";
+
+function makeAgent(partial: Partial<Agent> & Pick<Agent, "id" | "name" | "displayName" | "adapter">): Agent {
+  return {
+    avatar: "",
+    color: "#3186FF",
+    model: "",
+    reasoningEffort: "",
+    aliases: [],
+    available: true,
+    createdAt: "",
+    updatedAt: "",
+    ...partial,
+  };
+}
+
+const PRESETS: CatCafePreset[] = [
+  {
+    adapter: "antigravity",
+    nickname: "斑斑",
+    nicknameZh: "斑斑",
+    nicknameEn: "Bambi",
+    minimalName: "Antigravity",
+    color: "#3186FF",
+  },
+  {
+    adapter: "codex",
+    nickname: "砚砚",
+    nicknameZh: "砚砚",
+    nicknameEn: "Inky",
+    minimalName: "Codex",
+    color: "#171715",
+  },
+];
+
+describe("buildGroupComposerAgents", () => {
+  it("excludes local agents not brought into the group and supports both bare and owner/cat mentions", () => {
+    const localAgents: Agent[] = [
+      makeAgent({ id: "antigravity", name: "斑斑", displayName: "斑斑", adapter: "antigravity" }),
+      makeAgent({ id: "fb14f044", name: "斑斑·丰", displayName: "斑斑·丰", adapter: "antigravity", customName: true }),
+      makeAgent({ id: "codex", name: "砚砚", displayName: "砚砚", adapter: "codex" }),
+    ];
+    const group: CatGroupView = {
+      id: "rg_1",
+      topicId: "tp_1",
+      hubUrl: "https://example.com",
+      name: "猫猫观察局",
+      epoch: 1,
+      lastSyncedSeq: 1,
+      myCatIds: ["fb14f044"],
+      wakePolicy: "all",
+      members: [
+        {
+          groupId: "rg_1",
+          deviceId: "dev_me",
+          displayName: "刘政东",
+          cats: [{ id: "fb14f044", name: "斑斑·丰", adapter: "antigravity" }],
+          online: true,
+        },
+        {
+          groupId: "rg_1",
+          deviceId: "dev_peer",
+          displayName: "老王",
+          cats: [{ id: "xiaoju", name: "小橘", adapter: "claude" }],
+          online: true,
+        },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const scoped = buildGroupComposerAgents(group, "dev_me", localAgents);
+    assert.deepEqual(
+      scoped.map((a) => a.id),
+      ["fb14f044", "group-cat:dev_peer:xiaoju"],
+    );
+    assert.equal(isGroupRemoteCatAgent(scoped[0]), false);
+    assert.equal(isGroupRemoteCatAgent(scoped[1]), true);
+
+    // Uninvited local cat @斑斑 is NOT recognized as a mention target.
+    const uninvited = inspectDraftMentions("@斑斑 在嘛？", scoped, PRESETS);
+    assert.equal(uninvited.mentionedAgentIds.size, 0);
+
+    // Invited local cat works via both @斑斑·丰 and @刘政东/斑斑·丰.
+    const localBare = inspectDraftMentions("@斑斑·丰 帮看下", scoped, PRESETS);
+    assert.deepEqual(Array.from(localBare.mentionedAgentIds), ["fb14f044"]);
+    const localQualified = inspectDraftMentions("@刘政东/斑斑·丰 帮看下", scoped, PRESETS);
+    assert.deepEqual(Array.from(localQualified.mentionedAgentIds), ["fb14f044"]);
+
+    // Remote cat works via @老王/小橘 and unique @小橘.
+    const remote = inspectDraftMentions("@老王/小橘 接力测一下", scoped, PRESETS);
+    assert.deepEqual(Array.from(remote.mentionedAgentIds), ["group-cat:dev_peer:xiaoju"]);
+  });
+
+  it("disambiguates same-name cats across members and prevents remote cat from hijacking local presets", () => {
+    const localAgents: Agent[] = [
+      makeAgent({ id: "antigravity", name: "斑斑", displayName: "斑斑", adapter: "antigravity" }),
+      makeAgent({ id: "fb14f044", name: "斑斑·丰", displayName: "斑斑·丰", adapter: "antigravity", customName: true }),
+    ];
+    const group: CatGroupView = {
+      id: "rg_2",
+      topicId: "tp_2",
+      hubUrl: "https://example.com",
+      name: "重名群",
+      epoch: 1,
+      lastSyncedSeq: 1,
+      myCatIds: ["antigravity", "fb14f044"],
+      wakePolicy: "all",
+      members: [
+        {
+          groupId: "rg_2",
+          deviceId: "dev_me",
+          displayName: "刘政东",
+          cats: [
+            { id: "antigravity", name: "斑斑", adapter: "antigravity" },
+            { id: "fb14f044", name: "斑斑·丰", adapter: "antigravity" },
+          ],
+          online: true,
+        },
+        {
+          groupId: "rg_2",
+          deviceId: "dev_peer",
+          displayName: "老王",
+          cats: [{ id: "peer_ag", name: "小橘", adapter: "codex" }],
+          online: true,
+        },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const scoped = buildGroupComposerAgents(group, "dev_me", localAgents);
+    // Remote cat using adapter "codex" must NOT match local preset "@砚砚".
+    const presetHijack = inspectDraftMentions("@砚砚 在吗", scoped, PRESETS);
+    assert.equal(presetHijack.mentionedAgentIds.size, 0);
+
+    // Prefix collision: @斑斑·丰 must NOT select antigravity ("斑斑").
+    const prefixCheck = inspectDraftMentions("@斑斑·丰 来看看", scoped, PRESETS);
+    assert.deepEqual(Array.from(prefixCheck.mentionedAgentIds), ["fb14f044"]);
+  });
+});

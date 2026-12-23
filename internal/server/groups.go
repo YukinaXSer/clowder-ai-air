@@ -39,7 +39,7 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 					displayName = strings.TrimSpace(snap.Profile.DisplayName)
 				}
 			}
-			agents, err := s.store.ListAgents(ctx)
+			agents, err := s.listResolvedAgents(ctx)
 			if err != nil {
 				return displayName, nil, err
 			}
@@ -48,9 +48,13 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 				if !a.Available {
 					continue
 				}
+				catName := strings.TrimSpace(a.DisplayName)
+				if catName == "" {
+					catName = strings.TrimSpace(a.Name)
+				}
 				cats = append(cats, store.CatGroupCat{
 					ID:      a.ID,
-					Name:    a.Name,
+					Name:    catName,
 					Color:   a.Color,
 					Avatar:  a.Avatar,
 					Adapter: a.Adapter,
@@ -131,7 +135,7 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 			if err != nil {
 				return ""
 			}
-			members, _ := s.store.ListCatGroupMembers(context.Background(), g.ID)
+			members := mgr.ResolvedMembers(context.Background(), g)
 			return engine.BuildGroupSystemPrompt(g.Name, members, loc)
 		})
 		s.engine.SetGroupTurnHooks(
@@ -142,7 +146,11 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 				if err != nil {
 					return
 				}
-				mgr.BroadcastWorking(ctx, g.ID, agent.ID, agent.Name, working)
+				catName := strings.TrimSpace(agent.DisplayName)
+				if catName == "" {
+					catName = strings.TrimSpace(agent.Name)
+				}
+				mgr.BroadcastWorking(ctx, g.ID, agent.ID, catName, working)
 			},
 			func(ctx context.Context, topicID string, agent store.Agent, replyTo string, msg store.Message) {
 				sendCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -151,21 +159,82 @@ func (s *Server) SetGroupsManager(mgr *friends.GroupManager) {
 				if err != nil {
 					return
 				}
+				catName := strings.TrimSpace(agent.DisplayName)
+				if catName == "" {
+					catName = strings.TrimSpace(agent.Name)
+				}
 				// Upload ONLY the final dialogue text (never local tool traces or thinking steps).
-				_, _, _ = mgr.SendCatMessage(sendCtx, g.ID, agent.ID, agent.Name, agent.Color, agent.Adapter, replyTo, msg.Content, nil)
+				_, wire, sendErr := mgr.SendCatMessage(sendCtx, g.ID, agent.ID, catName, agent.Color, agent.Adapter, replyTo, msg.Content, nil)
+				if sendErr != nil {
+					return
+				}
+				// Also support same-host multi-cat relay when a local cat @-mentions another local cat in this group.
+				myID := s.groupMyDeviceID()
+				members := mgr.ResolvedMembers(sendCtx, g)
+				localTargets := resolveLocalGroupWakeTargets(friends.IncomingMessageEvent{
+					Group:   g,
+					Members: members,
+					Wire:    wire,
+				}, myID)
+				relayTargets := make([]string, 0, len(localTargets))
+				for _, tid := range localTargets {
+					if tid != agent.ID {
+						relayTargets = append(relayTargets, tid)
+					}
+				}
+				if len(relayTargets) > 0 {
+					s.engine.WakeGroupLocalCats(sendCtx, topicID, g.Name, msg, relayTargets)
+				}
 			},
 		)
 	}
+}
+
+func (s *Server) groupMyDeviceID() string {
+	if s.remoteState.relay != nil && s.remoteState.relay.Identity() != nil {
+		return s.remoteState.relay.Identity().DeviceID()
+	}
+	return ""
+}
+
+func (s *Server) previewGroupRouting(ctx context.Context, tp store.Topic, content string) engine.RoutingDecision {
+	dec := engine.RoutingDecision{
+		TargetAgentIDs: []string{},
+		Mode:           engine.ModeIdeate,
+		Explicit:       false,
+		Layer:          "group_mention",
+		Reason:         "猫猫群未显式 @ 群内猫（普通发言不唤醒）",
+	}
+	mgr := s.remoteState.groups
+	if mgr == nil || strings.TrimSpace(content) == "" {
+		return dec
+	}
+	groupID := store.GroupIDFromExternalKey(tp.ExternalKey)
+	g, err := s.store.GetCatGroup(ctx, groupID)
+	if err != nil {
+		return dec
+	}
+	members := mgr.ResolvedMembers(ctx, g)
+	mentions := friends.ParseGroupMentions(content, members)
+	localTargets := resolveLocalGroupWakeTargets(friends.IncomingMessageEvent{
+		Group:   g,
+		Members: members,
+		Wire:    friends.WireMessage{Mentions: mentions},
+	}, s.groupMyDeviceID())
+	if len(localTargets) > 0 {
+		dec.TargetAgentIDs = localTargets
+		dec.Explicit = true
+		dec.Reason = "猫猫群显式点名"
+	}
+	return dec
 }
 
 func (s *Server) handleIncomingGroupMessage(ctx context.Context, mgr *friends.GroupManager, ev friends.IncomingMessageEvent) error {
 	if s.engine == nil {
 		return nil
 	}
-	myID := ""
-	if s.remoteState.relay != nil && s.remoteState.relay.Identity() != nil {
-		myID = s.remoteState.relay.Identity().DeviceID()
-	}
+	myID := s.groupMyDeviceID()
+	ev.Members = mgr.ResolvedMembers(ctx, ev.Group)
 
 	// Determine which of OUR local cats in this group are explicitly @-mentioned.
 	wakeIDs := resolveLocalGroupWakeTargets(ev, myID)
@@ -311,11 +380,8 @@ func (s *Server) handlePostGroupTopicMessage(
 		return
 	}
 
-	myID := ""
-	if s.remoteState.relay != nil && s.remoteState.relay.Identity() != nil {
-		myID = s.remoteState.relay.Identity().DeviceID()
-	}
-	members, _ := s.store.ListCatGroupMembers(r.Context(), g.ID)
+	myID := s.groupMyDeviceID()
+	members := mgr.ResolvedMembers(r.Context(), g)
 	localTargets := resolveLocalGroupWakeTargets(friends.IncomingMessageEvent{
 		Group:   g,
 		Members: members,

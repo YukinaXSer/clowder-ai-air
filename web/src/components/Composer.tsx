@@ -82,6 +82,7 @@ interface ComposerProps {
   messages?: readonly Message[];
   routingRefreshKey?: string;
   hasProjects?: boolean;
+  isCatGroup?: boolean;
   agents: Agent[];
   friendTargets?: readonly FriendDirectTarget[];
   works?: readonly Work[];
@@ -108,6 +109,7 @@ function resolveComposerPresentation({
   sending,
   queueAwareBusy,
   hasProjects,
+  isCatGroup,
   hasFriendTargets,
   activeDirectTarget,
   styleCopy,
@@ -120,6 +122,7 @@ function resolveComposerPresentation({
   sending: boolean;
   queueAwareBusy: boolean;
   hasProjects: boolean;
+  isCatGroup: boolean;
   hasFriendTargets: boolean;
   activeDirectTarget: FriendDirectTarget | null;
   styleCopy: StyleCopy;
@@ -152,7 +155,12 @@ function resolveComposerPresentation({
               `回车立刻插入，${queueShortcutLabel} 排入队列…`,
               `Enter to steer now, ${queueShortcutLabel} to queue…`,
             )
-          : hasFriendTargets
+          : isCatGroup
+            ? L(
+                "群里自由聊天（不唤醒猫），输入 @ 或点顶栏猫头像点名唤醒…",
+                "Chat freely without waking cats; type @ or click a cat avatar in topbar to wake…",
+              )
+            : hasFriendTargets
             ? L(
                 "输入消息由本机猫代转，或输入 @ / 点顶栏对方猫头像本条直传…",
                 "Message your local cat to relay, or @ / click friend's cat in topbar to send directly…",
@@ -425,6 +433,7 @@ function ComposerBoxContent(c: ComposerBoxContentProps) {
         variant={props.variant ?? "chat"}
         draftKey={props.draftKey}
         topicId={props.topicId}
+        isCatGroup={props.isCatGroup ?? false}
         leftSlot={props.leftSlot}
         availAgents={c.availAgents}
         friendTargets={props.friendTargets}
@@ -552,6 +561,7 @@ function useComposerSubmitState({
     sending,
     queueAwareBusy,
     hasProjects,
+    isCatGroup: props.isCatGroup ?? false,
     hasFriendTargets: friendTargets.length > 0,
     activeDirectTarget,
     styleCopy: getStyleCopy(uiStyle, resolvedLocale),
@@ -615,7 +625,7 @@ function useComposerController(props: ComposerProps) {
 
   const availAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const { activeAgentItems, effectiveRoutingPreview } = useComposerRoutingPreview({
-    variant, topicId, draftText: ed.draft.text, leadAgentId: props.leadAgentId ?? "",
+    variant, topicId, isCatGroup: props.isCatGroup ?? false, draftText: ed.draft.text, leadAgentId: props.leadAgentId ?? "",
     preferredAgentIds: props.preferredAgentIds ?? [], participantAgentIds: props.participantAgentIds ?? [],
     messages: props.messages ?? [], routingRefreshKey: props.routingRefreshKey ?? "",
     agents, availAgents, activeAgents,
@@ -627,7 +637,7 @@ function useComposerController(props: ComposerProps) {
     onSetSendError: ed.setSendError, onClearNotice: props.onClearNotice,
   });
   const completion = useComposerCompletion({
-    variant, topicId, hasProjects: props.hasProjects ?? false, draftText: ed.draft.text,
+    variant, topicId, hasProjects: props.hasProjects ?? false, isCatGroup: props.isCatGroup ?? false, draftText: ed.draft.text,
     draftRef: ed.draftRef, selection: ed.selection, setSelection: ed.setSelection,
     isFocused: ed.isFocused, setIsFocused: ed.setIsFocused, availAgents,
     friendTargets: props.friendTargets, harnesses,

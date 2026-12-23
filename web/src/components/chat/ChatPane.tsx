@@ -28,6 +28,7 @@ import {
 } from "../../lib/api";
 import { supportsDesktopFileDrop } from "../../lib/desktopBridge";
 import type { FriendDirectTarget } from "../../lib/friendDirect";
+import { buildGroupComposerAgents } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import {
@@ -290,6 +291,14 @@ function ChatComposerAndOverlays({
 }) {
   const { L } = useI18n();
   const { topic, messages, agents, activeAgents } = props;
+  const isCatGroup = Boolean(props.groupCtx);
+  const composerAgents = useMemo(
+    () =>
+      props.groupCtx
+        ? buildGroupComposerAgents(props.groupCtx.group, props.groupCtx.myDeviceId, agents)
+        : agents,
+    [props.groupCtx, agents],
+  );
   return (
     <>
       <div className="composer-stage">
@@ -308,9 +317,10 @@ function ChatComposerAndOverlays({
           preferredAgentIds={topic.preferredAgentIds}
           participantAgentIds={topic.participantAgentIds}
           messages={messages}
-          routingRefreshKey={buildRoutingRefreshKey(topic, activeAgents, messages, agents)}
+          routingRefreshKey={buildRoutingRefreshKey(topic, activeAgents, messages, composerAgents)}
           hasProjects={topic.projects.length > 0}
-          agents={agents}
+          agents={composerAgents}
+          isCatGroup={isCatGroup}
           friendTargets={friendTargets}
           works={works}
           harnesses={harnesses}

@@ -1,7 +1,11 @@
 package friends
 
 import (
+	"regexp"
+	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -125,31 +129,73 @@ func SanitizeFileName(raw string) string {
 	return procutil.SanitizeFileName(raw, "file.bin", 96)
 }
 
-// ParseGroupMentions extracts matching @owner/cat or unique @cat targets from message text.
-func ParseGroupMentions(text string, members []store.CatGroupMember) []GroupMention {
-	if !strings.Contains(text, "@") || len(members) == 0 {
-		return nil
+var (
+	reGroupFencedCode = regexp.MustCompile("(?s)```.*?```")
+	reGroupInlineCode = regexp.MustCompile("`[^`]+`")
+	reGroupURL        = regexp.MustCompile(`(?i)https?://\S+`)
+	reGroupEmail      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+)
+
+type groupMentionCandidate struct {
+	tokenLower string
+	runeLen    int
+	mention    GroupMention
+}
+
+func stripGroupNonMentionText(text string) string {
+	s := reGroupFencedCode.ReplaceAllString(text, " ")
+	s = reGroupInlineCode.ReplaceAllString(s, " ")
+	s = reGroupURL.ReplaceAllString(s, " ")
+	s = reGroupEmail.ReplaceAllString(s, " ")
+	return s
+}
+
+func isGroupMentionBoundaryBefore(s string, idx int) bool {
+	if idx <= 0 {
+		return true
 	}
-	var out []GroupMention
+	r, _ := utf8.DecodeLastRuneInString(s[:idx])
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '.')
+}
+
+func isGroupMentionBoundaryAfter(s string, idx int) bool {
+	if idx >= len(s) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s[idx:])
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '·' || r == '/')
+}
+
+func buildGroupMentionCandidates(members []store.CatGroupMember) []groupMentionCandidate {
+	catFreq := make(map[string]int)
+	for _, mem := range members {
+		for _, c := range mem.Cats {
+			cname := strings.ToLower(strings.TrimSpace(c.Name))
+			if cname != "" {
+				catFreq[cname]++
+			}
+		}
+	}
+
+	var candidates []groupMentionCandidate
 	seen := make(map[string]struct{})
-	add := func(m GroupMention) {
-		key := m.DeviceID + "|" + strings.ToLower(m.CatName)
+	addCand := func(tok string, m GroupMention) {
+		low := strings.ToLower(strings.TrimSpace(tok))
+		if low == "" {
+			return
+		}
+		key := low + "\x00" + m.DeviceID + "\x00" + m.CatID + "\x00" + strings.ToLower(m.CatName)
 		if _, dup := seen[key]; dup {
 			return
 		}
 		seen[key] = struct{}{}
-		out = append(out, m)
+		candidates = append(candidates, groupMentionCandidate{
+			tokenLower: low,
+			runeLen:    utf8.RuneCountInString(low),
+			mention:    m,
+		})
 	}
 
-	// Count cat name frequencies across members so bare @catName only matches unambiguous cats.
-	catFreq := make(map[string]int)
-	for _, mem := range members {
-		for _, c := range mem.Cats {
-			catFreq[strings.ToLower(strings.TrimSpace(c.Name))]++
-		}
-	}
-
-	lowerText := strings.ToLower(text)
 	for _, mem := range members {
 		owner := strings.TrimSpace(mem.DisplayName)
 		for _, c := range mem.Cats {
@@ -157,18 +203,61 @@ func ParseGroupMentions(text string, members []store.CatGroupMember) []GroupMent
 			if cname == "" {
 				continue
 			}
-			// Explicit @owner/cat or @owner·cat
-			if owner != "" {
-				pat1 := strings.ToLower("@" + owner + "/" + cname)
-				pat2 := strings.ToLower("@" + owner + "·" + cname)
-				if strings.Contains(lowerText, pat1) || strings.Contains(lowerText, pat2) {
-					add(GroupMention{DeviceID: mem.DeviceID, OwnerName: owner, CatID: c.ID, CatName: cname})
-					continue
+			m := GroupMention{DeviceID: mem.DeviceID, OwnerName: owner, CatID: c.ID, CatName: cname}
+			variants := []string{cname}
+			if strings.Contains(cname, " ") {
+				variants = append(variants, strings.ReplaceAll(cname, " ", "-"))
+			}
+			for _, v := range variants {
+				if owner != "" {
+					addCand(owner+"/"+v, m)
+					addCand(owner+"·"+v, m)
+				}
+				if catFreq[strings.ToLower(cname)] == 1 {
+					addCand(v, m)
 				}
 			}
-			// Unambiguous bare @catName
-			if catFreq[strings.ToLower(cname)] == 1 && strings.Contains(lowerText, strings.ToLower("@"+cname)) {
-				add(GroupMention{DeviceID: mem.DeviceID, OwnerName: owner, CatID: c.ID, CatName: cname})
+		}
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].runeLen != candidates[j].runeLen {
+			return candidates[i].runeLen > candidates[j].runeLen
+		}
+		return candidates[i].tokenLower < candidates[j].tokenLower
+	})
+	return candidates
+}
+
+// ParseGroupMentions extracts matching @owner/cat or unique @cat targets from message text.
+// Uses longest-match-first with token boundaries and masks code/URL/email spans so prefix names
+// (e.g. "斑斑" vs "斑斑·丰") never falsely collide.
+func ParseGroupMentions(text string, members []store.CatGroupMember) []GroupMention {
+	if !strings.Contains(text, "@") || len(members) == 0 {
+		return nil
+	}
+	candidates := buildGroupMentionCandidates(members)
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	low := strings.ToLower(stripGroupNonMentionText(text))
+	var out []GroupMention
+	seen := make(map[string]struct{})
+	for i := 0; i < len(low); i++ {
+		if low[i] != '@' || !isGroupMentionBoundaryBefore(low, i) {
+			continue
+		}
+		rest := low[i+1:]
+		for _, cand := range candidates {
+			if strings.HasPrefix(rest, cand.tokenLower) && isGroupMentionBoundaryAfter(rest, len(cand.tokenLower)) {
+				key := cand.mention.DeviceID + "|" + strings.ToLower(cand.mention.CatName)
+				if _, dup := seen[key]; !dup {
+					seen[key] = struct{}{}
+					out = append(out, cand.mention)
+				}
+				i += len(cand.tokenLower)
+				break
 			}
 		}
 	}

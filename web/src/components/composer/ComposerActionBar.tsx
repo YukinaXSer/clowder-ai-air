@@ -2,6 +2,7 @@ import { ArrowUp, ListPlus, Paperclip, Puzzle, Send, Square, X } from "lucide-re
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Agent, DeliveryMode, DetectedHarness, RoutingDecision } from "../../lib/api";
 import type { FriendDirectTarget } from "../../lib/friendDirect";
+import { isGroupRemoteCatAgent } from "../../lib/groupMentions";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { MemberMentionPicker } from "./MemberMentionPicker";
@@ -14,6 +15,7 @@ interface ComposerActionBarProps {
   variant: "chat" | "draft";
   draftKey: string;
   topicId?: string;
+  isCatGroup?: boolean;
   leftSlot?: ReactNode;
   availAgents: Agent[];
   friendTargets?: readonly FriendDirectTarget[];
@@ -434,6 +436,9 @@ export function ComposerActionBar(props: ComposerActionBarProps) {
   const showPluginSep =
     pluginSlots.length > 0 && (hasRunning || (props.queueAwareBusy && props.canSend));
   const showOnlyStop = hasRunning && !props.canSend && !props.sending && !props.hasUploading;
+  const effortAgents = props.isCatGroup
+    ? props.availAgents.filter((a) => !isGroupRemoteCatAgent(a))
+    : props.availAgents;
 
   return (
     <div className="composer-bar">
@@ -441,6 +446,7 @@ export function ComposerActionBar(props: ComposerActionBarProps) {
         {props.leftSlot}
         <MemberMentionPicker
           agents={props.availAgents}
+          isCatGroup={props.isCatGroup}
           friendTargets={props.friendTargets}
           activeDirectTarget={props.activeDirectTarget}
           harnesses={props.harnesses}
@@ -464,9 +470,9 @@ export function ComposerActionBar(props: ComposerActionBarProps) {
           </span>
         ) : (
           <>
-            {props.onChangeAgentEfforts && (
+            {props.onChangeAgentEfforts && effortAgents.length > 0 && (
               <TopicEffortPicker
-                agents={props.availAgents}
+                agents={effortAgents}
                 harnesses={props.harnesses}
                 agentEfforts={props.agentEfforts ?? {}}
                 onChangeAgentEfforts={props.onChangeAgentEfforts}

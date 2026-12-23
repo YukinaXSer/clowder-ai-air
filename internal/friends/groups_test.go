@@ -183,3 +183,48 @@ func TestGroupsEndToEndOwnerlessSyncAndEncryptedFile(t *testing.T) {
 		t.Fatalf("C leave (last): dissolved=%v err=%v", dC, err)
 	}
 }
+
+func TestParseGroupMentionsPrefixAndBoundaries(t *testing.T) {
+	t.Parallel()
+
+	members := []store.CatGroupMember{
+		{
+			DeviceID:    "dev-a",
+			DisplayName: "刘政东",
+			Cats: []store.CatGroupCat{
+				{ID: "antigravity", Name: "斑斑"},
+				{ID: "fb14f044", Name: "斑斑·丰"},
+				{ID: "claude", Name: "宪宪 c"},
+			},
+		},
+		{
+			DeviceID:    "dev-b",
+			DisplayName: "老王",
+			Cats: []store.CatGroupCat{
+				{ID: "xiaoju", Name: "小橘"},
+				{ID: "b-banban", Name: "斑斑"},
+			},
+		},
+	}
+
+	// Prefix collision: @斑斑·丰 must NOT wake @斑斑.
+	got := ParseGroupMentions("@斑斑·丰 帮我看一下日志", members)
+	if len(got) != 1 || got[0].CatID != "fb14f044" {
+		t.Fatalf("prefix collision failed: got %+v", got)
+	}
+
+	// Ambiguous bare @斑斑 across two members must NOT match either; @owner/cat disambiguates.
+	if ambig := ParseGroupMentions("@斑斑 在吗", members); len(ambig) != 0 {
+		t.Fatalf("expected ambiguous bare @斑斑 to return empty, got %+v", ambig)
+	}
+	explicit := ParseGroupMentions("@刘政东/斑斑 在吗？顺便叫一下 @老王/小橘", members)
+	if len(explicit) != 2 || explicit[0].CatID != "antigravity" || explicit[1].CatID != "xiaoju" {
+		t.Fatalf("explicit mentions mismatch: got %+v", explicit)
+	}
+
+	// Code spans, URLs, and emails must be ignored; hyphenated space-name works.
+	masked := ParseGroupMentions("看代码 `@小橘` 和 test@小橘.com 还有 @宪宪-c 帮忙看看", members)
+	if len(masked) != 1 || masked[0].CatID != "claude" {
+		t.Fatalf("masked/hyphen mention mismatch: got %+v", masked)
+	}
+}

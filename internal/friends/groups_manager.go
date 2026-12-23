@@ -260,6 +260,39 @@ func (m *GroupManager) doHubJSON(ctx context.Context, hubURL, method, reqPath st
 	return nil
 }
 
+func (m *GroupManager) resolvedMembers(ctx context.Context, g store.CatGroup) []store.CatGroupMember {
+	members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
+	myID := m.myDeviceID()
+	myName, _ := m.localProfile(ctx)
+	myCats := m.filterMyCats(ctx, g.MyCatIDs)
+	foundMe := false
+	for i := range members {
+		if members[i].DeviceID == myID {
+			foundMe = true
+			members[i].Online = true
+			if myName != "" {
+				members[i].DisplayName = myName
+			}
+			members[i].Cats = myCats
+		}
+	}
+	if !foundMe && myID != "" {
+		members = append(members, store.CatGroupMember{
+			GroupID:     g.ID,
+			DeviceID:    myID,
+			DisplayName: myName,
+			Cats:        myCats,
+			Online:      true,
+		})
+	}
+	return members
+}
+
+// ResolvedMembers returns group members with the local host's display name and exposed cats freshly resolved.
+func (m *GroupManager) ResolvedMembers(ctx context.Context, g store.CatGroup) []store.CatGroupMember {
+	return m.resolvedMembers(ctx, g)
+}
+
 // Snapshot builds the complete public group snapshot for UI and CLI.
 func (m *GroupManager) Snapshot(ctx context.Context) GroupSnapshotView {
 	groups, err := m.store.ListCatGroups(ctx)
@@ -269,17 +302,7 @@ func (m *GroupManager) Snapshot(ctx context.Context) GroupSnapshotView {
 	myID := m.myDeviceID()
 	views := make([]GroupView, 0, len(groups))
 	for _, g := range groups {
-		members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
-		for i := range members {
-			if members[i].DeviceID == myID {
-				members[i].Online = true
-				myName, _ := m.localProfile(ctx)
-				if myName != "" {
-					members[i].DisplayName = myName
-				}
-				members[i].Cats = m.filterMyCats(ctx, g.MyCatIDs)
-			}
-		}
+		members := m.resolvedMembers(ctx, g)
 		views = append(views, GroupView{
 			ID:            g.ID,
 			TopicID:       g.TopicID,
@@ -611,7 +634,7 @@ func (m *GroupManager) SendHumanMessage(ctx context.Context, groupID, text strin
 		return relay.RoomMessageRecord{}, WireMessage{}, errors.New("消息内容不能为空")
 	}
 	myName, _ := m.localProfile(ctx)
-	members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
+	members := m.resolvedMembers(ctx, g)
 	wire := WireMessage{
 		Version:    1,
 		Kind:       "chat",
@@ -643,7 +666,7 @@ func (m *GroupManager) SendCatMessage(ctx context.Context, groupID, catID, catNa
 		return relay.RoomMessageRecord{}, WireMessage{}, nil
 	}
 	myName, _ := m.localProfile(ctx)
-	members, _ := m.store.ListCatGroupMembers(ctx, g.ID)
+	members := m.resolvedMembers(ctx, g)
 	wire := WireMessage{
 		Version:    1,
 		Kind:       "chat",
