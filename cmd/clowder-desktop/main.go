@@ -37,7 +37,10 @@ var appIcon []byte
 //go:embed assets/tray.png
 var trayIcon []byte
 
-var hidePredecessorFromDockFn = hidePredecessorFromDock
+var (
+	hidePredecessorFromDockFn    = hidePredecessorFromDock
+	checkPlatformTrayAvailableFn = platformTrayAvailable
+)
 
 type backendTarget struct {
 	URL      string
@@ -127,6 +130,16 @@ func main() {
 	cleanupDesktop := sync.OnceFunc(shell.cleanup)
 	if fallbackIfWebView2Missing(backend.URL, cleanupDesktop) {
 		return
+	}
+
+	// Probe tray availability before any window exists: Wails v3 does not expose
+	// window methods until app.Run starts its event loop, so a hidden launch
+	// must decide here whether the window can start hidden at all.
+	requestedHidden := shell.startHidden
+	effectiveHidden, trayUnavailableReason := resolveEffectiveStartHidden(requestedHidden, checkPlatformTrayAvailableFn)
+	shell.startHidden = effectiveHidden
+	if trayUnavailableReason != "" {
+		applog.Warn("desktop", "tray.unavailable", "reason", trayUnavailableReason)
 	}
 
 	app := shell.createApplication(safeNotifier, cleanupDesktop)

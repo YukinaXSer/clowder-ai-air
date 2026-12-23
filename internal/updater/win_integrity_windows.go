@@ -13,56 +13,73 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func isLowMandatoryIntegrity(path string) (bool, error) {
+func readMandatoryLabelSDDL(path string) (string, error) {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
-	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) || sd == nil {
-		return false, nil
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		return "", nil
 	}
+	if err != nil {
+		return "", err
+	}
+	if sd == nil {
+		return "", nil
+	}
+	return sd.String(), nil
+}
+
+func isLowMandatoryIntegrity(path string) (bool, error) {
+	sddl, err := readMandatoryLabelSDDL(path)
 	if err != nil {
 		return false, err
 	}
-	return hasLowMandatoryLabel(sd.String()), nil
+	return hasLowMandatoryLabel(sddl), nil
 }
 
-func setMediumMandatoryIntegrity(path string, isDir bool) error {
-	sddl := "S:(ML;;NW;;;ME)"
-	if isDir {
-		sddl = "S:(ML;OICI;NW;;;ME)"
-	}
-	sd, err := windows.SecurityDescriptorFromString(sddl)
+func hasCappingMandatoryIntegrity(path string) (bool, error) {
+	sddl, err := readMandatoryLabelSDDL(path)
 	if err != nil {
-		return err
+		return false, err
 	}
-	sacl, _, err := sd.SACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl)
+	return hasCappingMandatoryLabel(sddl), nil
 }
 
-func ensurePathMediumIntegrity(path string, isDir bool) error {
+func clearMandatoryIntegrity(path string) error {
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, nil); err != nil {
+		return fmt.Errorf("clear mandatory label: %w", err)
+	}
+	capped, err := hasCappingMandatoryIntegrity(path)
+	if err != nil {
+		return fmt.Errorf("verify mandatory label: %w", err)
+	}
+	if capped {
+		return errors.New("mandatory integrity label at or below Medium remains after clearing")
+	}
+	return nil
+}
+
+func ensurePathIntegrity(path string) error {
 	p := strings.TrimSpace(path)
 	if p == "" {
 		return nil
 	}
-	low, err := isLowMandatoryIntegrity(p)
-	if err != nil || !low {
+	capping, err := hasCappingMandatoryIntegrity(p)
+	if err != nil {
+		return err
+	}
+	if !capping {
 		return nil
 	}
-	if err := setMediumMandatoryIntegrity(p, isDir); err != nil {
-		hintFlag := "M"
-		if isDir {
-			hintFlag = `"(OI)(CI)M"`
-		}
-		return fmt.Errorf("检测到 %s 带有 Low Mandatory Integrity Level 且自动恢复为 Medium 失败，请手动执行 `icacls %q /setintegritylevel %s` 后重试: %w", p, p, hintFlag, err)
+	if err := clearMandatoryIntegrity(p); err != nil {
+		return fmt.Errorf("检测到 %s 带有显式低/中 Mandatory Integrity Level 且自动清除失败，请移除其强制完整性标签后重试: %w", p, err)
 	}
 	return nil
 }
 
 // EnsureWindowsInstallIntegrity checks target binaries and their parent directories
-// for a Windows Low/Untrusted Mandatory Integrity Level (which causes ole32/COM
-// initialization in Wails desktop binaries to panic on launch) and restores them
-// to Medium Mandatory Level when needed.
+// for explicit Windows Mandatory Integrity Labels at or below Medium (Low/Untrusted
+// breaks COM/Wails startup, and explicit Medium caps elevated sessions below
+// High-IL Explorer so UIPI blocks tray icons and taskbar badges) and clears them
+// so executables naturally inherit the caller's integrity level.
 func EnsureWindowsInstallIntegrity(targets ...string) error {
 	seenDirs := make(map[string]struct{}, len(targets))
 	for _, t := range targets {
@@ -83,7 +100,7 @@ func EnsureWindowsInstallIntegrity(targets ...string) error {
 		if err != nil || !fi.IsDir() {
 			continue
 		}
-		if err := ensurePathMediumIntegrity(dir, true); err != nil {
+		if err := ensurePathIntegrity(dir); err != nil {
 			return err
 		}
 	}
@@ -103,7 +120,7 @@ func EnsureWindowsInstallIntegrity(targets ...string) error {
 		if err != nil || fi.IsDir() {
 			continue
 		}
-		if err := ensurePathMediumIntegrity(trimmed, false); err != nil {
+		if err := ensurePathIntegrity(trimmed); err != nil {
 			return err
 		}
 	}

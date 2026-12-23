@@ -263,6 +263,66 @@ func TestHideHandedOverDesktopUIWithoutInvokeStillHidesDock(t *testing.T) {
 	}
 }
 
+func TestResolveEffectiveStartHidden(t *testing.T) {
+	cases := []struct {
+		name          string
+		requested     bool
+		trayAvailable bool
+		trayReason    string
+		wantHidden    bool
+		wantReason    bool
+	}{
+		{
+			name:          "not requested, tray available",
+			requested:     false,
+			trayAvailable: true,
+			wantHidden:    false,
+		},
+		{
+			name:          "not requested, tray unavailable",
+			requested:     false,
+			trayAvailable: false,
+			trayReason:    "access denied",
+			wantHidden:    false,
+		},
+		{
+			name:          "requested, tray available",
+			requested:     true,
+			trayAvailable: true,
+			wantHidden:    true,
+		},
+		{
+			name:          "requested, tray unavailable",
+			requested:     true,
+			trayAvailable: false,
+			trayReason:    "access denied",
+			wantHidden:    false,
+			wantReason:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probeCalls := 0
+			gotHidden, gotReason := resolveEffectiveStartHidden(tc.requested, func() (bool, string) {
+				probeCalls++
+				return tc.trayAvailable, tc.trayReason
+			})
+			if gotHidden != tc.wantHidden {
+				t.Fatalf("resolveEffectiveStartHidden() hidden = %v, want %v", gotHidden, tc.wantHidden)
+			}
+			if (gotReason != "") != tc.wantReason {
+				t.Fatalf("resolveEffectiveStartHidden() reason = %q, want non-empty=%v", gotReason, tc.wantReason)
+			}
+			if tc.wantReason && !strings.Contains(gotReason, tc.trayReason) {
+				t.Fatalf("expected reason to carry %q, got %q", tc.trayReason, gotReason)
+			}
+			if !tc.requested && probeCalls != 0 {
+				t.Fatalf("expected no tray probe when hidden start was not requested, got %d calls", probeCalls)
+			}
+		})
+	}
+}
+
 type fakeTrayClickTarget struct {
 	clickHandler       func()
 	doubleClickHandler func()
@@ -324,6 +384,50 @@ func TestBindTrayClickHandlersByPlatform(t *testing.T) {
 		if tray.clickBindCount != 0 || tray.doubleBindCount != 0 {
 			t.Fatalf("expected no bindings when onShow is nil, got click=%d double=%d",
 				tray.clickBindCount, tray.doubleBindCount)
+		}
+	})
+}
+
+func TestHandleMainWindowClosing(t *testing.T) {
+	t.Run("quitting allows close directly", func(t *testing.T) {
+		var hidden, canceled, quitRequested bool
+		handleMainWindowClosing(
+			true,
+			true,
+			func() { hidden = true },
+			func() { canceled = true },
+			func() { quitRequested = true },
+		)
+		if hidden || canceled || quitRequested {
+			t.Fatalf("expected no side effects when quitting, got hidden=%v canceled=%v quitRequested=%v", hidden, canceled, quitRequested)
+		}
+	})
+
+	t.Run("canHide hides window and cancels close", func(t *testing.T) {
+		var hidden, canceled, quitRequested bool
+		handleMainWindowClosing(
+			false,
+			true,
+			func() { hidden = true },
+			func() { canceled = true },
+			func() { quitRequested = true },
+		)
+		if !hidden || !canceled || quitRequested {
+			t.Fatalf("expected hidden=true canceled=true quitRequested=false, got hidden=%v canceled=%v quitRequested=%v", hidden, canceled, quitRequested)
+		}
+	})
+
+	t.Run("tray unavailable cancels close and requests quit instead of hiding", func(t *testing.T) {
+		var hidden, canceled, quitRequested bool
+		handleMainWindowClosing(
+			false,
+			false,
+			func() { hidden = true },
+			func() { canceled = true },
+			func() { quitRequested = true },
+		)
+		if hidden || !canceled || !quitRequested {
+			t.Fatalf("expected hidden=false canceled=true quitRequested=true, got hidden=%v canceled=%v quitRequested=%v", hidden, canceled, quitRequested)
 		}
 	})
 }
