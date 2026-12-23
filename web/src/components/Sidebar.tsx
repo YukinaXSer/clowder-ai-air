@@ -20,10 +20,12 @@ import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
+import { getTopicDisplayTitle } from "../lib/topicTitle";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
 import { SidebarCatGroupsSection } from "./sidebar/SidebarCatGroups";
+import { TopicProjectDialog } from "./sidebar/TopicProjectDialog";
 import type { SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
@@ -43,6 +45,8 @@ import "./Sidebar.css";
 interface SidebarProps {
   onOpenMemberSettings: (id?: string) => void;
   onGroupsChanged: (result: Project | GroupResult) => void;
+  onSetPrimaryProject: (topic: Topic, projectId: string) => Promise<Project | undefined>;
+  onRegisterProjectPath: (path: string) => Promise<Project>;
   projects?: Project[];
   topics: Topic[];
   archivedTopics?: Topic[];
@@ -561,6 +565,7 @@ export function Sidebar(props: SidebarProps) {
   const { resolvedLocale, isEn, t, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const ctrl = useSidebarController(props);
+  const [projectTarget, setProjectTarget] = useState<TopicContextMenuState | null>(null);
 
   const archivedTopics = props.archivedTopics ?? [];
   const agents = props.agents ?? [];
@@ -576,6 +581,10 @@ export function Sidebar(props: SidebarProps) {
   const newTopicButtonPosition =
     props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
   const topicsById = useMemo(() => new Map(props.topics.map((tp) => [tp.id, tp])), [props.topics]);
+  const projectTopic = projectTarget && topicsById.get(projectTarget.topic.id);
+  useEffect(() => {
+    if (projectTarget && (!projectTopic || projectTopic.archived)) setProjectTarget(null);
+  }, [projectTarget, projectTopic]);
   const catGroups = props.catGroups ?? [];
   const friendTopics = useMemo(
     () => props.topics.filter((tp) => !tp.archived && isFriendTopic(tp)),
@@ -673,7 +682,24 @@ export function Sidebar(props: SidebarProps) {
           </button>
         </div>
       )}
+      {projectTarget && projectTopic && !projectTopic.archived && (
+        <TopicProjectDialog
+          key={projectTopic.id} topic={projectTopic} projects={props.projects ?? []}
+          hasFamily={!!projectTopic.sourceTopicId || props.topics.some((t) => t.sourceTopicId === projectTopic.id)}
+          onSave={props.onSetPrimaryProject}
+          onRegisterProjectPath={props.onRegisterProjectPath}
+          onClose={(saved) => {
+            if (saved) {
+              const title = getTopicDisplayTitle(projectTopic.title, L);
+              ctrl.feedback.showCtxToast(L(`已将「${title}」的主项目设为「${saved.name}」`, `Set “${saved.name}” as the primary project for “${title}”.`));
+            }
+            setProjectTarget(null);
+            projectTarget.returnFocusEl?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       <SidebarOverlays
+        onChooseProject={setProjectTarget}
         filterOpen={ctrl.filterOpen}
         popRef={ctrl.popRef}
         popPos={ctrl.popPos}

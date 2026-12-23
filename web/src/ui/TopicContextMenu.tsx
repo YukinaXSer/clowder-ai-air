@@ -7,6 +7,8 @@ import {
   EyeOff,
   FileCode2,
   Folder,
+  FolderInput,
+  ListTree,
   Link2,
   MessageSquarePlus,
   Pencil,
@@ -32,6 +34,7 @@ export interface TopicContextMenuState {
 }
 
 interface TopicContextMenuProps {
+  onChooseProject: (menu: TopicContextMenuState) => void;
   onGroup: (topic: Topic, organize: boolean) => void;
   menu: TopicContextMenuState | null;
   canInsertToComposer: boolean;
@@ -292,6 +295,7 @@ function useTopicContextMenuState(
 }
 
 interface TopicContextPrimaryActionsProps {
+  onChooseProject: () => void;
   topic: Topic;
   onClose: () => void;
   onGroup: (topic: Topic, organize: boolean) => void;
@@ -303,9 +307,10 @@ interface TopicContextPrimaryActionsProps {
   scheduleCloseSub: () => void;
 }
 
-function TopicContextPrimaryActions({
+export function TopicContextPrimaryActions({
   topic,
   onClose,
+  onChooseProject,
   onGroup,
   onTogglePin,
   onStartRename,
@@ -315,31 +320,30 @@ function TopicContextPrimaryActions({
   scheduleCloseSub,
 }: TopicContextPrimaryActionsProps) {
   const { L } = useI18n();
+  const activeLocalTopic = !topic.archived && !isFriendTopic(topic) && !isGroupTopic(topic);
+  const busy = topic.status === "working";
   return (
     <div className="topic-ctx-group">
-      {topic.projects.length > 0 && (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="topic-ctx-item"
-            onMouseEnter={scheduleCloseSub}
-            onClick={() => { onClose(); onGroup(topic, false); }}
-          >
-            {L("移动到分组", "Move to group")}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="topic-ctx-item"
-            onMouseEnter={scheduleCloseSub}
-            onClick={() => { onClose(); onGroup(topic, true); }}
-          >
-            {L("整理会话", "Organize topics")}
-          </button>
-        </>
+      {activeLocalTopic && !isCompanionDailyTopic(topic) && (
+        <button type="button" role="menuitem" className="topic-ctx-item" onMouseEnter={scheduleCloseSub}
+          disabled={busy} title={busy ? L("请等话题空闲后再操作", "Wait until the topic is idle.") : undefined}
+          onClick={() => { onClose(); onChooseProject(); }}>
+          <Folder size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{topic.projects.length ? L("更换主项目", "Change primary project") : L("关联项目", "Link project")}</span>
+          {busy && <span className="topic-ctx-count">{L("运行中", "Busy")}</span>}
+        </button>
       )}
-      {!topic.archived && !isFriendTopic(topic) && !isGroupTopic(topic) && (
+      {topic.projects.length > 0 && [
+        { organize: false, label: L("移动到分组", "Move to group"), Icon: FolderInput },
+        { organize: true, label: L("整理会话", "Organize topics"), Icon: ListTree },
+      ].map(({ organize, label, Icon }) => (
+        <button key={label} type="button" role="menuitem" className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub} onClick={() => { onClose(); onGroup(topic, organize); }}>
+          <Icon size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{label}</span>
+        </button>
+      ))}
+      {activeLocalTopic && (
         <button
           type="button"
           role="menuitem"
@@ -711,6 +715,7 @@ export function TopicContextMenu(props: TopicContextMenuProps) {
           topic={topic}
           onClose={onClose}
           onGroup={props.onGroup}
+          onChooseProject={() => props.onChooseProject(menu)}
           onTogglePin={props.onTogglePin}
           onStartRename={props.onStartRename}
           onSpawnSubtopic={props.onSpawnSubtopic}

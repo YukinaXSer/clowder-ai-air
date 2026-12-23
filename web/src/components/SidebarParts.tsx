@@ -376,6 +376,7 @@ export function SidebarOverlays({
   onCloseContextMenu,
   onTogglePin,
   onStartRename,
+  onChooseProject,
   onSpawnSubtopic,
   onDetachTopic,
   onMarkTopicUnread,
@@ -400,6 +401,7 @@ export function SidebarOverlays({
   onCloseContextMenu: () => void;
   onTogglePin: (t: Topic) => void;
   onStartRename: (t: Topic) => void;
+  onChooseProject: (menu: TopicContextMenuState) => void;
   onSpawnSubtopic?: (sourceTopic: Topic) => void;
   onDetachTopic?: (topic: Topic) => void;
   onMarkTopicUnread?: (t: Topic) => void;
@@ -450,6 +452,7 @@ export function SidebarOverlays({
         onClose={onCloseContextMenu}
         onTogglePin={onTogglePin}
         onStartRename={onStartRename}
+        onChooseProject={onChooseProject}
         onSpawnSubtopic={onSpawnSubtopic}
         onDetachTopic={onDetachTopic}
         onInsertTopicRef={onInsertTopicRef}

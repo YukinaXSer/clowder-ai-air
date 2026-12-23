@@ -19,6 +19,7 @@ import {
 } from "../lib/sidebarView";
 import { toast } from "../lib/toast";
 import { applyManualTopicOrder, compareTopics } from "../lib/topicFilter";
+import { setPrimaryProject } from "../lib/topicProjects";
 import { VIEW_CACHE_KEYS, deleteCached } from "../lib/viewCache";
 import { workQuote } from "../lib/works";
 
@@ -43,6 +44,7 @@ export interface UseTopicActionsOptions {
 }
 
 function useTopicProjectActions(params: {
+  knownTopicsRef: UseTopicActionsOptions["knownTopicsRef"];
   activeTopic: Topic | null;
   refreshProjects: () => Promise<void>;
   refreshTopics: () => Promise<void>;
@@ -87,10 +89,13 @@ function useTopicProjectActions(params: {
     updateKnownTopic(await api.setTopicProjects(activeTopic.id, { projectIds: nextIds }));
   };
 
+  const handleSetTopicPrimaryProject = (topic: Topic, projectId: string) =>
+    setPrimaryProject(topic, projectId, updateKnownTopic, () => params.knownTopicsRef.current.get(topic.id));
+
   const handleSetPrimaryProject = async (projectId: string) => {
     if (!activeTopic || activeTopic.projects[0]?.id === projectId) return;
-    const restIds = activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id);
-    updateKnownTopic(await api.setTopicProjects(activeTopic.id, { projectIds: [projectId, ...restIds] }));
+    const result = await handleSetTopicPrimaryProject(activeTopic, projectId).catch(() => undefined);
+    if (!result) toast.error(tr("未能更换主项目，请核对后重试。", "Could not change the primary project. Check and retry."));
   };
 
   return {
@@ -100,6 +105,7 @@ function useTopicProjectActions(params: {
     handleAttachRefPath,
     handleRemoveProject,
     handleSetPrimaryProject,
+    handleSetTopicPrimaryProject,
   };
 }
 
@@ -329,7 +335,7 @@ export function useTopicActions(options: UseTopicActionsOptions) {
 
   const feedbackAndQuote = useTopicFeedbackAndQuoteActions(options);
   const projectActions = useTopicProjectActions({
-    activeTopic, refreshProjects, refreshTopics, updateKnownTopic,
+    activeTopic, knownTopicsRef, refreshProjects, refreshTopics, updateKnownTopic,
   });
   const lifecycleActions = useTopicLifecycleActions({
     activeTopicId, topics, setTopics, setExternalTopic, setActiveTopicId,
