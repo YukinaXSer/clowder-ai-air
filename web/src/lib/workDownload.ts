@@ -1,9 +1,10 @@
-import type { WorkDownloadResult } from "./api";
+import type { WorkDownloadResult, WorkTarget } from "./api";
 import { tr } from "./i18n.ts";
 
 export interface WorkDownloadSaved {
   path: string;
   index: number;
+  target?: WorkTarget;
 }
 
 export type WorkDownloadPhase = "idle" | "downloading" | "saved" | "error";
@@ -13,6 +14,7 @@ export interface WorkDownloadState {
   workId: string;
   version: number;
   phase: WorkDownloadPhase;
+  target?: WorkTarget;
   saved?: WorkDownloadSaved;
   error?: string;
   revealBusy?: boolean;
@@ -20,12 +22,12 @@ export interface WorkDownloadState {
 }
 
 export interface WorkDownloadDeps {
-  downloadWorkVersion: (workId: string, version: number) => Promise<WorkDownloadResult>;
-  revealWorkDownload: (workId: string, version: number, index: number) => Promise<unknown>;
+  downloadWorkVersion: (workId: string, version: number, target?: WorkTarget) => Promise<WorkDownloadResult>;
+  revealWorkDownload: (workId: string, version: number, index: number, target?: WorkTarget) => Promise<unknown>;
 }
 
 export interface WorkDownloadController {
-  download: () => Promise<void>;
+  download: (target?: WorkTarget) => Promise<void>;
   reveal: () => Promise<void>;
   dispose: () => void;
 }
@@ -57,23 +59,23 @@ export function createWorkDownloadController(
     if (!disposed) onState(state);
   };
 
-  const download = async () => {
+  const download = async (target?: WorkTarget) => {
     if (disposed || downloading) return;
     downloading = true;
     revealing = false;
     const gen = ++generation;
     const previous = saved;
-    publish({ key, workId, version, phase: "downloading", saved: previous });
+    publish({ key, workId, version, phase: "downloading", target, saved: previous });
     try {
-      const res = await deps.downloadWorkVersion(workId, version);
+      const res = await deps.downloadWorkVersion(workId, version, target);
       if (disposed || gen !== generation) return;
       downloading = false;
-      saved = { path: res.path, index: res.index };
+      saved = { path: res.path, index: res.index, ...(target && { target }) };
       publish({ key, workId, version, phase: "saved", saved, revealBusy: false });
     } catch (err) {
       if (disposed || gen !== generation) return;
       downloading = false;
-      publish({ key, workId, version, phase: "error", saved: previous, error: errorMessage(err) });
+      publish({ key, workId, version, phase: "error", target, saved: previous, error: errorMessage(err) });
     }
   };
 
@@ -84,7 +86,7 @@ export function createWorkDownloadController(
     const gen = generation;
     publish({ key, workId, version, phase: "saved", saved: current, revealBusy: true });
     try {
-      await deps.revealWorkDownload(workId, version, current.index);
+      await deps.revealWorkDownload(workId, version, current.index, current.target);
       if (disposed || gen !== generation) return;
       revealing = false;
       publish({ key, workId, version, phase: "saved", saved: current, revealBusy: false });
