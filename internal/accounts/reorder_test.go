@@ -14,6 +14,13 @@ import (
 
 func seedVaultForReorderTest(t *testing.T, v VaultFile) (*Manager, string) {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	path := filepath.Join(t.TempDir(), "vault.json")
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
