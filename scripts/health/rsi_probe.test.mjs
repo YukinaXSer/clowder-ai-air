@@ -77,7 +77,7 @@ test("CLI distinguishes skip, errors, match and optional cooldown", t => {
   const { cwd, commit } = repo(t);
   const dir = path.join(cwd, "scripts/health");
   fs.mkdirSync(dir, { recursive: true });
-  for (const file of ["check.mjs", "analyzer.mjs", "ts_scan.mjs", "rsi_probe.mjs"]) {
+  for (const file of ["check.mjs", "review_warn.mjs", "analyzer.mjs", "ts_scan.mjs", "rsi_probe.mjs"]) {
     fs.copyFileSync(new URL(file, import.meta.url), path.join(dir, file));
   }
   commit("initial");

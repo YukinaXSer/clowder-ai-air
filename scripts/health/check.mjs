@@ -5,6 +5,7 @@
  *
  * Usage:
  *   node scripts/health/check.mjs                     # Run hard ratchet gate against current workspace
+ *   node scripts/health/check.mjs --base main         # Compare conserved-quantity review warning against <ref>
  *   node scripts/health/check.mjs --hotspots [N]      # Print Top N complexity hotspots for Agent/human refactoring
  *   node scripts/health/check.mjs --hotspots --dir internal/engine --json
  *   node scripts/health/check.mjs --ratchet           # One-way tighten ratchet.json downward after refactoring
@@ -33,6 +34,19 @@ import {
   isDebtTracked,
   isTestFile,
 } from "./analyzer.mjs";
+import {
+  SEMANTIC_REVIEW_THRESHOLDS,
+  evaluateSemanticReviewWarning,
+  resolveReviewBase,
+  scanSemanticReviewDelta,
+} from "./review_warn.mjs";
+
+export {
+  SEMANTIC_REVIEW_THRESHOLDS,
+  evaluateSemanticReviewWarning,
+  resolveReviewBase,
+  scanSemanticReviewDelta,
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, "../..");
@@ -443,6 +457,20 @@ function applyAlterTableStatements(sql, tables) {
 }
 
 /**
+ * Extract CREATE TABLE names from store_schema.go source using the same SQL parser
+ * as scanStoreTableColumns (single source of truth).
+ */
+export function parseStoreSchemaTableNames(schemaSrc) {
+  const tables = new Map();
+  if (schemaSrc) {
+    for (const lit of extractGoStringLiterals(schemaSrc)) {
+      parseCreateTableStatements(lit, tables);
+    }
+  }
+  return new Set(tables.keys());
+}
+
+/**
  * Scan effective SQLite table column counts from store_schema.go + store_migrations.go.
  * Returns [{ table, cols, columns }] sorted by cols descending, then table ascending.
  */
@@ -688,6 +716,16 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const storeTables = scanStoreTableColumns(rootDir, files);
   const widestTable = storeTables[0] || null;
   const wideTableWarnings = storeTables.filter((t) => t.cols >= WIDE_TABLE_WARN_COLS).length;
+  const shouldScanReviewDelta =
+    opts.reviewBase !== false && (opts.reviewBase !== undefined || !opts.files);
+  const semanticReviewDelta = shouldScanReviewDelta
+    ? scanSemanticReviewDelta(rootDir, {
+        baseRef: typeof opts.reviewBase === "string" ? opts.reviewBase : "",
+        env: opts.env,
+        workspaceFiles: files,
+        parseStoreTables: parseStoreSchemaTableNames,
+      })
+    : null;
 
   return {
     summary: {
@@ -731,6 +769,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     docLinkIssues,
     compatSunsets,
     storeTables,
+    semanticReviewDelta,
     webComponents,
     edgeSet,
     netCouplingEdges: couplingGraph.netEdges,
@@ -1149,6 +1188,12 @@ export function evaluateRatchet(scan, ratchet) {
     }
   }
 
+  // 8. Non-blocking conserved-quantity semantic review advisory warning (fixed thresholds, never persisted)
+  const semanticReviewWarn = evaluateSemanticReviewWarning(scan.semanticReviewDelta);
+  if (semanticReviewWarn) {
+    warnings.push(semanticReviewWarn);
+  }
+
   return {
     passed: violations.length === 0,
     violations,
@@ -1401,6 +1446,7 @@ function parseCliArgs(argv) {
     mode: "check", // check | hotspots | ratchet | init-ratchet
     top: 15,
     dir: "",
+    base: "",
     json: false,
     githubSummary: false,
     ratchetPath: DEFAULT_RATCHET_PATH,
@@ -1416,6 +1462,8 @@ function parseCliArgs(argv) {
       opts.mode = "init-ratchet";
     } else if (a === "--dir" && argv[i + 1]) {
       opts.dir = argv[++i];
+    } else if (a === "--base" && argv[i + 1]) {
+      opts.base = argv[++i];
     } else if (a === "--top" && argv[i + 1]) {
       opts.top = parseInt(argv[++i], 10) || 15;
     } else if (a === "--json") {
@@ -1442,7 +1490,7 @@ async function runCli() {
   }
   const t0 = Date.now();
   const opts = parseCliArgs(process.argv);
-  const scan = scanWorkspace(DEFAULT_ROOT);
+  const scan = scanWorkspace(DEFAULT_ROOT, opts.base ? { reviewBase: opts.base } : {});
 
   if (opts.mode === "init-ratchet") {
     const baseline = buildInitialRatchet(scan, DEFAULT_LIMITS);

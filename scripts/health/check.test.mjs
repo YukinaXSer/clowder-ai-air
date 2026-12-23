@@ -26,13 +26,16 @@ import {
 import {
   COMPAT_SUNSET_WARN_DAYS,
   DEFAULT_LIMITS,
+  SEMANTIC_REVIEW_THRESHOLDS,
   WIDE_TABLE_WARN_COLS,
   buildHotspotReport,
   buildInitialRatchet,
   computeRatcheted,
   evaluateRatchet,
+  evaluateSemanticReviewWarning,
   scanCompatSunsets,
   scanDocLinks,
+  scanSemanticReviewDelta,
   scanStoreTableColumns,
   scanWorkspace,
 } from "./check.mjs";
@@ -1522,4 +1525,173 @@ test("collect.mjs tracks conserved mass, public surface, ADR edits, and title-fr
   assert.equal(c2.reworkRate, 0, "title-based reworkRate stays 0 because commit is titled feat:");
   assert.ok(c2.churnRate > 20, `title-free physical churnRate must detect overwrite (got ${c2.churnRate})`);
   assert.equal(data.subsystemLocs["cmd/clowder-desktop"], 35);
+});
+
+test("semantic-review-warn emits non-blocking conserved-quantity warning without false positives", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# rules\n",
+    "docs/ADR.md": "# ADR\n",
+    "internal/server/routes.go": [
+      "package server",
+      "func register() {",
+      '  _ = "GET /api/v1/health"',
+      '  _ = "POST /api/v1/ping"',
+      "}",
+      "",
+    ].join("\n"),
+    "internal/store/store_schema.go": [
+      "package store",
+      "const coreSchemaSQL = `",
+      "CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY);",
+      "`",
+      "",
+    ].join("\n"),
+    "internal/core/a.go": "package core\n" + "func f0() {}\n".repeat(40),
+  });
+  t.after(repo.cleanup);
+
+  // Non-git directory returns null cleanly without throwing.
+  assert.equal(scanSemanticReviewDelta(repo.dir), null);
+
+  const git = (...args) =>
+    execFileSync("git", [
+      "-c", "user.name=Fixture",
+      "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgSign=false",
+      ...args,
+    ], { cwd: repo.dir });
+
+  git("init", "-q", "-b", "main");
+  git("config", "core.quotePath", "true");
+  git("add", ".");
+  git("commit", "-qm", "init main");
+
+  // Clean main -> zero warnings.
+  const cleanRes = evaluateRatchet(scanWorkspace(repo.dir), {});
+  assert.equal(cleanRes.passed, true);
+  assert.deepEqual(cleanRes.warnings.filter((w) => w.rule === "semantic-review-warn"), []);
+
+  // Create feature branch for realistic branch + worktree tests.
+  git("checkout", "-qb", "feat/check-review-warn");
+
+  // 1) Noise-free cases:
+  //    - 1,000 lines of test code (excluded by isNonTestSource)
+  //    - Moving an existing route to another server file (conserved route set -> 0 added)
+  //    - Adding only 1 new route (below threshold of 2)
+  //    - Pure rename via git mv + net deletion
+  //    - Adding a virtual table / altering column without creating a new regular table
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/core/big_test.go"),
+    "package core\n" + "// test line\n".repeat(1000),
+  );
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/server/routes.go"),
+    'package server\nfunc register() {\n  _ = "GET /api/v1/health"\n  _ = "GET /api/v1/only-one-new"\n}\n',
+  );
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/server/routes_moved.go"),
+    'package server\nfunc registerMoved() {\n  _ = "POST /api/v1/ping"\n}\n',
+  );
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/store/store_schema.go"),
+    [
+      "package store",
+      "const coreSchemaSQL = `",
+      "CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, title TEXT);",
+      "CREATE VIRTUAL TABLE IF NOT EXISTS topics_fts USING fts5(title);",
+      "`",
+      "",
+    ].join("\n"),
+  );
+  git("mv", "internal/core/a.go", "internal/core/a_renamed.go");
+  git("add", ".");
+  git("commit", "-qm", "chore: test noise-free conserved checks");
+
+  const quietScan = scanWorkspace(repo.dir);
+  assert.equal(quietScan.semanticReviewDelta.netBizLoc < SEMANTIC_REVIEW_THRESHOLDS.netBizLoc, true);
+  assert.deepEqual(quietScan.semanticReviewDelta.addedRoutes, ["GET /api/v1/only-one-new"]);
+  assert.deepEqual(quietScan.semanticReviewDelta.addedTables, []);
+  assert.deepEqual(quietScan.semanticReviewDelta.adrDocs, []);
+  assert.equal(evaluateSemanticReviewWarning(quietScan.semanticReviewDelta), null);
+  const quietRes = evaluateRatchet(quietScan, {});
+  assert.equal(quietRes.passed, true);
+  assert.deepEqual(quietRes.warnings.filter((w) => w.rule === "semantic-review-warn"), []);
+
+  // 2) Trigger all 4 conserved signals across languages (ObjC + untracked Chinese path),
+  //    2nd new HTTP route, 1 new SQLite table, and ADR edit — all non-blocking.
+  fs.mkdirSync(path.join(repo.dir, "cmd/clowder-desktop"), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo.dir, "cmd/clowder-desktop/bridge.m"),
+    Array.from({ length: 500 }, (_, i) => `int m${i}(void) { return ${i}; }`).join("\n") + "\n",
+  );
+  // Untracked non-ASCII source file (must survive core.quotePath=true and count toward conserved mass)
+  fs.writeFileSync(
+    path.join(repo.dir, "cmd/clowder-desktop/新 桥接.h"),
+    Array.from({ length: 350 }, (_, i) => `static inline int h${i}(void) { return ${i}; }`).join("\n") + "\n",
+  );
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/server/routes_moved.go"),
+    'package server\nfunc registerMoved() {\n  _ = "POST /api/v1/ping"\n  _ = "POST /api/v1/second-new"\n}\n',
+  );
+  fs.writeFileSync(
+    path.join(repo.dir, "internal/store/store_schema.go"),
+    [
+      "package store",
+      "const coreSchemaSQL = `",
+      "CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, title TEXT);",
+      "CREATE TABLE IF NOT EXISTS shadow_audit (id TEXT PRIMARY KEY);",
+      "`",
+      "",
+    ].join("\n"),
+  );
+  fs.appendFileSync(path.join(repo.dir, "docs/ADR.md"), "\n## 999: relaxed rule\n");
+
+  const loudScan = scanWorkspace(repo.dir);
+  const delta = loudScan.semanticReviewDelta;
+  assert.equal(delta.baseRef, "main");
+  assert.ok(delta.netBizLoc >= SEMANTIC_REVIEW_THRESHOLDS.netBizLoc, `expected netBizLoc >= 800, got ${delta.netBizLoc}`);
+  assert.deepEqual(delta.addedRoutes, ["GET /api/v1/only-one-new", "POST /api/v1/second-new"]);
+  assert.deepEqual(delta.addedTables, ["shadow_audit"]);
+  assert.deepEqual(delta.adrDocs, ["docs/ADR.md"]);
+  assert.equal(delta.topSubsystems[0].name, "cmd/clowder-desktop");
+
+  const loudRes = evaluateRatchet(loudScan, {});
+  assert.equal(loudRes.passed, true, "semantic-review-warn must be non-blocking");
+  const reviewWarns = loudRes.warnings.filter((w) => w.rule === "semantic-review-warn");
+  assert.equal(reviewWarns.length, 1);
+  assert.equal(reviewWarns[0].reasons.length, 4);
+  assert.ok(reviewWarns[0].message.includes("cmd/clowder-desktop"));
+  assert.ok(reviewWarns[0].message.includes("shadow_audit"));
+  assert.ok(reviewWarns[0].message.includes("docs/ADR.md"));
+
+  // Never persisted into ratchet.json.
+  const ratchet = buildInitialRatchet(loudScan, DEFAULT_LIMITS);
+  assert.equal(Object.prototype.hasOwnProperty.call(ratchet.limits, "semanticReview"), false);
+  const { next } = computeRatcheted(loudScan, ratchet);
+  assert.equal(Object.prototype.hasOwnProperty.call(next.limits, "semanticReview"), false);
+
+  // 3) End-to-end CLI check: --json and --github-summary report the warning with exit code 0.
+  const scripts = path.join(repo.dir, "scripts/health");
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const f of ["check.mjs", "review_warn.mjs", "analyzer.mjs", "ts_scan.mjs", "scan.go"]) {
+    fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
+  }
+  const ratchetFile = path.join(repo.dir, "scripts/health/ratchet.json");
+  fs.writeFileSync(ratchetFile, JSON.stringify(ratchet, null, 2) + "\n");
+  const summaryFile = path.join(repo.dir, "step_summary.md");
+  const jsonOut = execFileSync(
+    process.execPath,
+    ["scripts/health/check.mjs", "--json", "--github-summary", "--base", "main"],
+    {
+      cwd: repo.dir,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_STEP_SUMMARY: summaryFile },
+    },
+  );
+  const parsed = JSON.parse(jsonOut);
+  assert.equal(parsed.passed, true);
+  assert.equal(parsed.warnings.filter((w) => w.rule === "semantic-review-warn").length, 1);
+  const summaryMd = fs.readFileSync(summaryFile, "utf8");
+  assert.ok(summaryMd.includes("### Warnings (non-blocking)"));
+  assert.ok(summaryMd.includes("[semantic-review-warn]"));
 });
