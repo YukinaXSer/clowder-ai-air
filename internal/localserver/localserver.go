@@ -324,6 +324,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	mainPort := listenPortFrom(ln, actualAddr)
 	srv, startedAt := wireStartServer(ctx, st, eng, reg, pluginMgr, absData, baseURL, cliBin, ver, mainPort)
 	srv.SetBuildDate(opts.BuildDate)
+	srv.SetDesktopEmbedded(opts.Handover != nil && opts.Handover.DesktopEmbedded)
 
 	pid := os.Getpid()
 	if err := WriteState(absData, State{

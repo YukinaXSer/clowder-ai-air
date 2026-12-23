@@ -44,6 +44,8 @@ import type {
   SystemRestartMode,
   SystemRestartResult,
   SystemRuntimeInfo,
+  TelemetryPayload,
+  TelemetryStatus,
   WorktreeCleanupResult,
 } from "./systemTypes.ts";
 
@@ -108,6 +110,13 @@ export const systemApi = {
     req<{ logSummary: string }>("/api/v1/feedback/log-summary", {
       timeoutMs: opts?.timeoutMs ?? 5_000,
     }),
+  getTelemetry: () => req<TelemetryStatus>("/api/v1/telemetry"),
+  setTelemetryEnabled: (enabled: boolean) =>
+    req<TelemetryStatus>("/api/v1/telemetry", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  getTelemetryPreview: () => req<TelemetryPayload>("/api/v1/telemetry/preview"),
   submitFeedback: (body: FeedbackSubmitRequest) =>
     req<FeedbackSubmitResponse>("/api/v1/feedback/submit", {
       method: "POST",

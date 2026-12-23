@@ -642,3 +642,40 @@ export interface CommonsRowDetail {
   columns: CommonsColumn[];
   cells: CommonsCell[];
 }
+
+export interface TelemetryStatus {
+  enabled: boolean;
+  effectiveEnabled: boolean;
+  envDisabled?: boolean;
+  envDisabledReason?: string;
+  policyDisabled?: boolean;
+  devSuppressed?: boolean;
+  lastSentAt?: string;
+}
+
+export interface TelemetryStats {
+  topicsTotal: number;
+  activeTopics24h: number;
+  projectsTotal: number;
+  agentsTotal: number;
+  messagesTotal: number;
+  agentTurns24h: number;
+  tokensTotal: number;
+  tokens24h: number;
+  inputTokens24h: number;
+  outputTokens24h: number;
+  cacheReadTokens24h: number;
+  cliTokens24h?: Record<string, number>;
+}
+
+export interface TelemetryPayload {
+  schemaVersion: number;
+  installId: string;
+  version: string;
+  os: string;
+  arch: string;
+  mode: string;
+  locale: string;
+  enabledClis: string[];
+  stats: TelemetryStats;
+}

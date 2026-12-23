@@ -23,6 +23,7 @@ const LegacyMigration = lazy(() =>
 import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { DeveloperOptionsSection } from "./DeveloperOptionsSection";
 import { SystemRuntimeControls, useSystemRuntimeState } from "./SystemRuntimeControls";
+import { TelemetryRow } from "./TelemetryRow";
 
 export interface SystemSectionProps {
   migrationAgents: Agent[];
@@ -448,6 +449,9 @@ export function SystemSection({
           onSaveAutoCheck={(enabled) => void prefs.saveAutoCheck(enabled)}
           onSaveChannel={(ch) => void prefs.saveUpdateChannel(ch)}
         />
+        <div className="inset-div" />
+
+        <TelemetryRow />
         <div className="inset-div" />
 
         <AppVersionRow updateState={updateState} desktopApp={desktopApp} />

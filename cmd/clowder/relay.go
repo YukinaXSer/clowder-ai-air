@@ -28,6 +28,7 @@ func runRelayCLI(args []string, out io.Writer) error {
 		defaultRoomsDir = filepath.Join(home, ".clowder-relay", "rooms")
 	}
 	roomsDir := fs.String("rooms-dir", defaultRoomsDir, "directory for encrypted group room SQLite & blob store (empty to disable)")
+	telemetryDir := fs.String("telemetry-dir", "", "directory for anonymous usage telemetry SQLite store (default: sibling 'telemetry' dir beside rooms-dir; 'off' to disable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -40,6 +41,13 @@ func runRelayCLI(args []string, out io.Writer) error {
 	if envDir := strings.TrimSpace(os.Getenv("CLOWDER_RELAY_ROOMS_DIR")); envDir != "" {
 		rDir = envDir
 	}
+	tDir := strings.TrimSpace(*telemetryDir)
+	if tDir == "" {
+		tDir = strings.TrimSpace(os.Getenv("CLOWDER_RELAY_TELEMETRY_DIR"))
+	}
+	if tDir == "" && rDir != "" {
+		tDir = filepath.Join(filepath.Dir(rDir), "telemetry")
+	}
 
 	webFS, err := server.EmbeddedWebFS()
 	if err != nil {
@@ -49,6 +57,11 @@ func runRelayCLI(args []string, out io.Writer) error {
 	if rDir != "" {
 		if err := hub.EnableRooms(rDir); err != nil {
 			return fmt.Errorf("enable relay rooms store (%s): %w", rDir, err)
+		}
+	}
+	if tDir != "" && !strings.EqualFold(tDir, "off") && !strings.EqualFold(tDir, "false") && tDir != "0" {
+		if err := hub.EnableTelemetry(tDir); err != nil {
+			return fmt.Errorf("enable relay telemetry store (%s): %w", tDir, err)
 		}
 	}
 	defer hub.Close()

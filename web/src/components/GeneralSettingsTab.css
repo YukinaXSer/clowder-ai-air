@@ -1071,3 +1071,41 @@
 
 .factory-reset-busy > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .factory-reset-busy span { overflow-wrap: anywhere; }
+
+.telemetry-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.telemetry-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.telemetry-row-hint {
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.telemetry-preview-box {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  max-height: 220px;
+  overflow: auto;
+}
+
+.telemetry-preview-pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.78571rem;
+  line-height: 1.45;
+  color: var(--ink-2);
+  white-space: pre;
+  cursor: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}

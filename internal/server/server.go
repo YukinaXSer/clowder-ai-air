@@ -129,6 +129,7 @@ type serverFeedbackState struct {
 type serverDiagnosticsState struct {
 	clientErr serverClientErrState
 	feedback  serverFeedbackState
+	telemetry *relay.TelemetryReporter
 }
 
 type serverLifecycle struct {
@@ -311,6 +312,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
 	s.updateState.cliLoop = newCLIUpdateLoop(s)
+	s.initTelemetryReporter()
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
 		eng.SetEffortLevelsResolver(s.supportedAgentEffortLevels)
@@ -343,6 +345,9 @@ func (s *Server) SetVersion(v string) {
 	s.updateState.appMu.Unlock()
 	if mgr != nil {
 		mgr.setVersion(trimmed)
+	}
+	if s.diagnostics.telemetry != nil {
+		s.diagnostics.telemetry.SetVersion(trimmed)
 	}
 }
 
@@ -490,10 +495,16 @@ func (s *Server) StartScheduler() {
 	if s.remoteState.groups != nil {
 		s.remoteState.groups.Start()
 	}
+	if s.diagnostics.telemetry != nil {
+		s.diagnostics.telemetry.Start()
+	}
 }
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
 func (s *Server) StopScheduler() {
+	if s.diagnostics.telemetry != nil {
+		s.diagnostics.telemetry.Stop()
+	}
 	if s.scheduler != nil {
 		s.scheduler.Stop()
 	}

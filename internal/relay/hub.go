@@ -26,13 +26,15 @@ type Hub struct {
 	startedAt    time.Time
 	offlineGrace time.Duration
 
-	mu            sync.RWMutex
-	daemons       map[string]*hubDaemon
-	clients       map[*hubClient]struct{}
-	sessions      map[string]*hubSession // sessionId -> route
-	offlineTimers map[string]*time.Timer
-	invites       *blindInviteStore
-	rooms         *RoomStore
+	mu             sync.RWMutex
+	daemons        map[string]*hubDaemon
+	clients        map[*hubClient]struct{}
+	sessions       map[string]*hubSession // sessionId -> route
+	offlineTimers  map[string]*time.Timer
+	invites        *blindInviteStore
+	rooms          *RoomStore
+	telemetry      *TelemetryStore
+	telemetryLimit *telemetryLimiter
 
 	roomReplayMu sync.Mutex
 	roomReplays  map[string]time.Time
@@ -124,17 +126,18 @@ type hubSession struct {
 // NewHub creates a stateless blind relay hub. webFS may be nil in headless tests.
 func NewHub(token string, webFS fs.FS, version string) *Hub {
 	return &Hub{
-		token:         strings.TrimSpace(token),
-		webFS:         webFS,
-		version:       version,
-		startedAt:     time.Now(),
-		offlineGrace:  defaultOfflineGrace,
-		daemons:       make(map[string]*hubDaemon),
-		clients:       make(map[*hubClient]struct{}),
-		sessions:      make(map[string]*hubSession),
-		offlineTimers: make(map[string]*time.Timer),
-		invites:       newBlindInviteStore(),
-		roomReplays:   make(map[string]time.Time),
+		token:          strings.TrimSpace(token),
+		webFS:          webFS,
+		version:        version,
+		startedAt:      time.Now(),
+		offlineGrace:   defaultOfflineGrace,
+		daemons:        make(map[string]*hubDaemon),
+		clients:        make(map[*hubClient]struct{}),
+		sessions:       make(map[string]*hubSession),
+		offlineTimers:  make(map[string]*time.Timer),
+		invites:        newBlindInviteStore(),
+		roomReplays:    make(map[string]time.Time),
+		telemetryLimit: newTelemetryLimiter(telemetryRateMaxPerIP, telemetryRateWindow),
 	}
 }
 
@@ -162,7 +165,7 @@ func (h *Hub) EnableRooms(dir string, opts ...RoomStoreOptions) error {
 	return nil
 }
 
-// Close stops any pending offline-grace timers and closes the room store if enabled.
+// Close stops any pending offline-grace timers and closes attached stores if enabled.
 func (h *Hub) Close() {
 	h.mu.Lock()
 	for id, t := range h.offlineTimers {
@@ -175,6 +178,7 @@ func (h *Hub) Close() {
 	if rs != nil {
 		_ = rs.Close()
 	}
+	h.closeTelemetry()
 }
 
 // Handler returns the HTTP handler for `clowder relay`.
@@ -187,6 +191,7 @@ func (h *Hub) Handler() http.Handler {
 	mux.HandleFunc("PUT /relay/invites/{id}", h.handlePutBlindInvite)
 	mux.HandleFunc("GET /relay/invites/{id}", h.handleGetBlindInvite)
 	mux.HandleFunc("DELETE /relay/invites/{id}", h.handleDeleteBlindInvite)
+	mux.HandleFunc("POST /relay/telemetry", h.handleTelemetryIngest)
 	h.registerRoomRoutes(mux)
 	if h.webFS != nil {
 		mux.Handle("/", h.staticWebHandler())
@@ -211,19 +216,21 @@ func (h *Hub) handleHealth(w http.ResponseWriter, r *http.Request) {
 	onlineDevices := len(h.daemons)
 	activeClients := len(h.clients)
 	activeSessions := len(h.sessions)
+	telemetryEnabled := h.telemetry != nil
 	h.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":         "ok",
-		"mode":           "relay",
-		"version":        h.version,
-		"onlineDevices":  onlineDevices,
-		"activeClients":  activeClients,
-		"activeSessions": activeSessions,
-		"uptimeSec":      int64(time.Since(h.startedAt).Seconds()),
-		"tokenRequired":  h.token != "",
+		"status":           "ok",
+		"mode":             "relay",
+		"version":          h.version,
+		"onlineDevices":    onlineDevices,
+		"activeClients":    activeClients,
+		"activeSessions":   activeSessions,
+		"uptimeSec":        int64(time.Since(h.startedAt).Seconds()),
+		"tokenRequired":    h.token != "",
+		"telemetryEnabled": telemetryEnabled,
 	})
 }
 
