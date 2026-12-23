@@ -27,6 +27,7 @@ import {
   ANCHOR_SETTLE_MS,
   SMOOTH_TO_BOTTOM_MS,
   createInitialScrollMachine,
+  hasTailMessageAppended,
   recordProgrammaticScroll,
   resolveResizeAction,
   resolveRestoredScrollOutcome,
@@ -36,6 +37,7 @@ import {
   transitionOnScroll,
   transitionPinBottom,
   transitionUserIntent,
+  type TailMessageMarker,
   type TimelineScrollMachine,
 } from "../../lib/timelineScrollState";
 import { sortTimelineMessages } from "../../lib/topicStream";
@@ -59,6 +61,7 @@ interface ScrollRuntime {
   historyGateRef: MutableRefObject<HTMLDivElement | null>;
   machine: TimelineScrollMachine;
   lastScrollTop: number | null;
+  lastDistanceFromBottom: number | null;
   restoredTopicId: string | null;
   pendingPrepend: {
     topicId: string;
@@ -76,9 +79,8 @@ interface ScrollRuntime {
   } | null;
   highlightTimer: number | null;
   persistScrollTimer: number | null;
-  prevMessageCount: number;
   prevTimelineInfo: { topicId: string; len: number };
-  prevTail: { topicId: string; id: string | null };
+  prevTail: TailMessageMarker;
   timelineItems: TimelineItem[];
   activeWindowCount: number;
   hasMoreOnServer: boolean;
@@ -91,12 +93,22 @@ interface ScrollRuntime {
   setWindowState: Dispatch<SetStateAction<{ topicId: string; count: number }>>;
 }
 
+function syncScrollGeometry(rt: ScrollRuntime, el: HTMLElement | null) {
+  if (!el) {
+    rt.lastScrollTop = null;
+    rt.lastDistanceFromBottom = null;
+    return;
+  }
+  rt.lastScrollTop = el.scrollTop;
+  rt.lastDistanceFromBottom = distanceFromBottom(el);
+}
+
 function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: MutableRefObject<string>) {
   const pinToBottomInstant = useCallback(() => {
     const el = rt.timelineRef.current;
     if (!el) return;
     const appliedTop = writeProgrammaticScrollTop(el, el.scrollHeight);
-    rt.lastScrollTop = el.scrollTop;
+    syncScrollGeometry(rt, el);
     rt.machine = recordProgrammaticScroll(rt.machine, appliedTop);
   }, [rt]);
 
@@ -144,7 +156,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
         const jumpTopicId = topicIdRef.current;
         rt.cancelPendingSmoothJump?.();
         rt.cancelPendingSmoothJump = null;
-        rt.lastScrollTop = beforeTop;
+        syncScrollGeometry(rt, timelineEl);
         rt.machine = transitionFree(rt.machine);
         el.scrollIntoView({ behavior, block });
 
@@ -164,7 +176,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
 
         if (behavior === "auto" && timelineEl) {
           const afterTop = timelineEl.scrollTop;
-          rt.lastScrollTop = afterTop;
+          syncScrollGeometry(rt, timelineEl);
           if (Math.abs(afterTop - beforeTop) >= 0.5) {
             rt.machine = recordProgrammaticScroll(rt.machine, afterTop);
           }
@@ -248,7 +260,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
       const el = rt.timelineRef.current;
       if (el) {
         el.scrollTo({ top: el.scrollTop, behavior: "instant" });
-        rt.lastScrollTop = el.scrollTop;
+        syncScrollGeometry(rt, el);
       }
     }
   }, [rt]);
@@ -257,12 +269,16 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
     const el = rt.timelineRef.current;
     if (!el || rt.restoredTopicId !== topicId) return;
     const prevScrollTop = rt.lastScrollTop ?? undefined;
+    const prevDistanceFromBottom = rt.lastDistanceFromBottom ?? undefined;
+    const dist = distanceFromBottom(el);
     rt.lastScrollTop = el.scrollTop;
+    rt.lastDistanceFromBottom = dist;
     const outcome = transitionOnScroll(rt.machine, {
       scrollTop: el.scrollTop,
-      distanceFromBottom: distanceFromBottom(el),
+      distanceFromBottom: dist,
       now: performance.now(),
       prevScrollTop,
+      prevDistanceFromBottom,
     });
     rt.machine = outcome.machine;
     if (outcome.ignored) return;
@@ -302,7 +318,7 @@ function useScrollObserversAndWindow(
       rt.prevTimelineInfo = { topicId, len: timelineLength };
       return;
     }
-    if (messagesLoaded && prev.len > 0 && timelineLength > prev.len && rt.activeWindowCount < prev.len) {
+    if (messagesLoaded && prev.len > 0 && timelineLength > prev.len && timelineLength > rt.activeWindowCount) {
       const delta = timelineLength - prev.len;
       rt.setWindowState((curr) => ({
         topicId,
@@ -321,7 +337,7 @@ function useScrollObserversAndWindow(
     const delta = el.scrollHeight - prepend.prevScrollHeight;
     if (delta > 0) {
       const appliedTop = writeProgrammaticScrollTop(el, prepend.prevScrollTop + delta);
-      rt.lastScrollTop = el.scrollTop;
+      syncScrollGeometry(rt, el);
       rt.machine = recordProgrammaticScroll(rt.machine, appliedTop);
     }
   }, [rt, topicId, visibleLength]);
@@ -376,6 +392,7 @@ function useScrollObserversAndWindow(
       rt.cancelPendingSmoothJump = null;
       rt.restoredTopicId = null;
       rt.lastScrollTop = null;
+      rt.lastDistanceFromBottom = null;
       rt.pendingPrepend = null;
       rt.wasLoadingOlder = false;
       rt.pendingJump = null;
@@ -403,7 +420,8 @@ function useScrollObserversAndWindow(
 
   useEffect(() => {
     const inner = rt.timelineInnerRef.current;
-    if (!inner || typeof ResizeObserver === "undefined") return;
+    const scroller = rt.timelineRef.current;
+    if ((!inner && !scroller) || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       const el = rt.timelineRef.current;
       if (!el || rt.restoredTopicId !== topicId) return;
@@ -412,12 +430,13 @@ function useScrollObserversAndWindow(
       if (resolved.action.kind === "pin-bottom") {
         actions.pinToBottomInstant();
       } else if (resolved.action.kind === "reapply-anchor") {
-        const applied = applyTimelineAnchor(el, inner, resolved.action.anchorId, resolved.action.anchorOffset);
-        rt.lastScrollTop = el.scrollTop;
+        const applied = applyTimelineAnchor(el, rt.timelineInnerRef.current, resolved.action.anchorId, resolved.action.anchorOffset);
+        syncScrollGeometry(rt, el);
         rt.machine = recordProgrammaticScroll(rt.machine, applied.appliedScrollTop);
       }
     });
-    ro.observe(inner);
+    if (scroller) ro.observe(scroller);
+    if (inner) ro.observe(inner);
     return () => ro.disconnect();
   }, [rt, topicId, actions.pinToBottomInstant]);
 }
@@ -453,20 +472,27 @@ function useScrollRestoreAndFollow(
       }
     }
     rt.restoredTopicId = topicId;
-    rt.prevMessageCount = orderedMessages.length;
+    rt.prevTail = {
+      topicId,
+      id: lastMsg?.id ?? null,
+      seq: lastMsg?.seq ?? 0,
+      count: orderedMessages.length,
+    };
     if (focusMessageId) {
       rt.machine = transitionFree(rt.machine);
       return;
     }
     const { anchored, appliedScrollTop } = applyRestoredDomScroll(el, rt.timelineInnerRef.current, saved);
+    const dist = distanceFromBottom(el);
     rt.lastScrollTop = el.scrollTop;
+    rt.lastDistanceFromBottom = dist;
     const restored = resolveRestoredScrollOutcome({
-      topicId, saved, anchored, appliedScrollTop, distanceFromBottom: distanceFromBottom(el), now: performance.now(),
+      topicId, saved, anchored, appliedScrollTop, distanceFromBottom: dist, now: performance.now(),
     });
     rt.machine = restored.machine;
     rt.setShowJumpToBottom(restored.showJumpToBottom);
     rt.setHasUnreadBelow(false);
-  }, [rt, topicId, messagesLoaded, focusMessageId, orderedMessages.length, timelineItems, visibleStartIndex, activeWindowCount]);
+  }, [rt, topicId, messagesLoaded, focusMessageId, orderedMessages.length, lastMsg?.id, lastMsg?.seq, timelineItems, visibleStartIndex, activeWindowCount]);
 
   useEffect(() => {
     if (!focusMessageId || !messagesLoaded) return;
@@ -490,21 +516,24 @@ function useScrollRestoreAndFollow(
     return () => { cancelled = true; window.cancelAnimationFrame(raf); };
   }, [rt, focusMessageId, focusMessageSeq, messagesLoaded, orderedMessages, redirects, actions.handleJumpToMessage, onFocusMessageHandled, timelineItems, activeWindowCount, topicId]);
 
-  useEffect(() => {
-    const tailId = lastMsg?.id ?? null;
+  useLayoutEffect(() => {
+    const nextTail: TailMessageMarker = {
+      topicId,
+      id: lastMsg?.id ?? null,
+      seq: lastMsg?.seq ?? 0,
+      count: orderedMessages.length,
+    };
     if (!messagesLoaded || rt.restoredTopicId !== topicId) {
-      rt.prevTail = { topicId, id: tailId };
+      rt.prevTail = nextTail;
       return;
     }
-    const appendedAtTail = rt.prevTail.topicId === topicId && tailId !== null && tailId !== rt.prevTail.id;
-    if (orderedMessages.length > rt.prevMessageCount && appendedAtTail) {
+    if (hasTailMessageAppended(rt.prevTail, nextTail)) {
       const action = resolveTailAppendAction(rt.machine, lastMsg?.channel);
       if (action === "pin-bottom") actions.pinToBottomInstant();
       else if (action === "mark-unread") rt.setHasUnreadBelow(true);
     }
-    rt.prevMessageCount = orderedMessages.length;
-    rt.prevTail = { topicId, id: tailId };
-  }, [rt, orderedMessages.length, lastMsg?.id, lastMsg?.channel, topicId, messagesLoaded, actions.pinToBottomInstant]);
+    rt.prevTail = nextTail;
+  }, [rt, orderedMessages.length, lastMsg?.id, lastMsg?.seq, lastMsg?.channel, topicId, messagesLoaded, actions.pinToBottomInstant]);
 }
 
 export function useChatTimelineScroll({
@@ -562,6 +591,7 @@ export function useChatTimelineScroll({
       historyGateRef: { current: null },
       machine: createInitialScrollMachine(),
       lastScrollTop: null,
+      lastDistanceFromBottom: null,
       restoredTopicId: null,
       pendingPrepend: null,
       wasLoadingOlder: loadingOlderMessages,
@@ -569,9 +599,13 @@ export function useChatTimelineScroll({
       pendingJump: null,
       highlightTimer: null,
       persistScrollTimer: null,
-      prevMessageCount: 0,
       prevTimelineInfo: { topicId, len: 0 },
-      prevTail: { topicId, id: orderedMessages[orderedMessages.length - 1]?.id ?? null },
+      prevTail: {
+        topicId,
+        id: orderedMessages[orderedMessages.length - 1]?.id ?? null,
+        seq: orderedMessages[orderedMessages.length - 1]?.seq ?? 0,
+        count: orderedMessages.length,
+      },
       timelineItems,
       activeWindowCount,
       hasMoreOnServer,

@@ -1,6 +1,7 @@
 import type { TopicScrollSnapshot } from "./scrollMemory.ts";
 
 export const BOTTOM_PIN_THRESHOLD = 48;
+export const AT_BOTTOM_CLAMP_EPSILON = 1;
 export const JUMP_BTN_THRESHOLD = 160;
 export const ANCHOR_SETTLE_MS = 800;
 export const SMOOTH_TO_BOTTOM_MS = 1500;
@@ -29,6 +30,8 @@ export interface ScrollEventMetrics {
   now: number;
   /** Previous scrollTop before this event; prevents snapping into pinned-bottom while actively scrolling upward from free mode. */
   prevScrollTop?: number;
+  /** Previous distanceFromBottom before this event; distinguishes genuine upward user scroll from layout shrink clamping scrollTop at bottom. */
+  prevDistanceFromBottom?: number;
 }
 
 export interface ScrollEventOutcome {
@@ -136,7 +139,11 @@ export function transitionOnScroll(
   }
 
   const scrollingUp =
-    metrics.prevScrollTop !== undefined && metrics.scrollTop < metrics.prevScrollTop - 0.5;
+    metrics.prevScrollTop !== undefined &&
+    metrics.scrollTop < metrics.prevScrollTop - 0.5 &&
+    metrics.distanceFromBottom > AT_BOTTOM_CLAMP_EPSILON &&
+    (metrics.prevDistanceFromBottom === undefined ||
+      metrics.distanceFromBottom > metrics.prevDistanceFromBottom + 0.5);
   const shouldPinBottom = nearBottom && !scrollingUp;
 
   return {
@@ -177,6 +184,23 @@ export function resolveResizeAction(
     return { machine: { ...machine, state: { mode: "free" } }, action: { kind: "none" } };
   }
   return { machine, action: { kind: "none" } };
+}
+
+export interface TailMessageMarker {
+  topicId: string;
+  id: string | null;
+  seq: number;
+  count: number;
+}
+
+export function hasTailMessageAppended(
+  prev: TailMessageMarker,
+  next: TailMessageMarker,
+): boolean {
+  if (prev.topicId !== next.topicId || next.id === null || next.id === prev.id) {
+    return false;
+  }
+  return next.count > prev.count || next.seq > prev.seq;
 }
 
 export function resolveTailAppendAction(

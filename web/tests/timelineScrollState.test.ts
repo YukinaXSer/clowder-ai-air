@@ -6,6 +6,7 @@ import {
   JUMP_BTN_THRESHOLD,
   SMOOTH_TO_BOTTOM_MS,
   createInitialScrollMachine,
+  hasTailMessageAppended,
   recordProgrammaticScroll,
   resolveResizeAction,
   resolveRestoredScrollOutcome,
@@ -286,10 +287,113 @@ test("releasing bottom pin (e.g. reply fold toggle) and smooth upward jumps do n
     distanceFromBottom: 0,
     now: 2050,
     prevScrollTop: 980,
+    prevDistanceFromBottom: 20,
   });
   assert.equal(downStep.ignored, false);
   assert.deepEqual(downStep.machine.state, { mode: "pinned-bottom" });
   assert.equal(downStep.clearUnreadBelow, true);
+});
+
+test("layout shrink clamping scrollTop downward at bottom keeps pinned-bottom intact (reply fold / composer clear)", () => {
+  // Exact repro: restore or pinBottomForSend wrote scrollTop=1900 (dist=0), then a long reply
+  // collapses or composer shrinks so maxScrollTop drops to 1340 and the browser clamps scrollTop
+  // downward to 1340 (still dist=0) before dispatching the async scroll event.
+  let machine = recordProgrammaticScroll(createInitialScrollMachine(), 1900);
+  const clampedAfterProgrammatic = transitionOnScroll(machine, {
+    scrollTop: 1340,
+    distanceFromBottom: 0,
+    now: 1100,
+    prevScrollTop: 1900,
+    prevDistanceFromBottom: 0,
+  });
+  assert.equal(clampedAfterProgrammatic.ignored, false);
+  assert.deepEqual(clampedAfterProgrammatic.machine.state, { mode: "pinned-bottom" });
+  assert.equal(clampedAfterProgrammatic.showJumpToBottom, false);
+
+  // Even without a pending programmaticScrollTop (e.g. steady-state pinned-bottom when an earlier
+  // long reply auto-folds on send or the window grows taller), a bottom-clamped decrease stays pinned.
+  machine = createInitialScrollMachine();
+  const clampedSteady = transitionOnScroll(machine, {
+    scrollTop: 920,
+    distanceFromBottom: 0.5,
+    now: 1200,
+    prevScrollTop: 1340,
+    prevDistanceFromBottom: 0,
+  });
+  assert.equal(clampedSteady.ignored, false);
+  assert.deepEqual(clampedSteady.machine.state, { mode: "pinned-bottom" });
+
+  // Near-bottom shrink where distanceFromBottom decreases (20 -> 5) also stays pinned.
+  const shrunkNearBottom = transitionOnScroll(machine, {
+    scrollTop: 960,
+    distanceFromBottom: 5,
+    now: 1250,
+    prevScrollTop: 980,
+    prevDistanceFromBottom: 20,
+  });
+  assert.equal(shrunkNearBottom.ignored, false);
+  assert.deepEqual(shrunkNearBottom.machine.state, { mode: "pinned-bottom" });
+
+  // By contrast, a genuine small upward user scroll moves away from bottom (dist 0 -> 12) and immediately releases pin.
+  const genuineUp = transitionOnScroll(machine, {
+    scrollTop: 908,
+    distanceFromBottom: 12,
+    now: 1300,
+    prevScrollTop: 920,
+    prevDistanceFromBottom: 0,
+  });
+  assert.equal(genuineUp.ignored, false);
+  assert.deepEqual(genuineUp.machine.state, { mode: "free" });
+});
+
+test("hasTailMessageAppended detects normal appends, first message, and same-length seq advances without false positives", () => {
+  // Normal append in same topic.
+  assert.equal(
+    hasTailMessageAppended(
+      { topicId: "t1", id: "m1", seq: 1, count: 1 },
+      { topicId: "t1", id: "m2", seq: 2, count: 2 },
+    ),
+    true,
+  );
+  // First message arriving in an empty topic.
+  assert.equal(
+    hasTailMessageAppended(
+      { topicId: "t1", id: null, seq: 0, count: 0 },
+      { topicId: "t1", id: "m1", seq: 1, count: 1 },
+    ),
+    true,
+  );
+  // Same-length reconcile where an older row was removed and a newer seq arrived at the tail.
+  assert.equal(
+    hasTailMessageAppended(
+      { topicId: "t1", id: "m2", seq: 2, count: 2 },
+      { topicId: "t1", id: "m3", seq: 3, count: 2 },
+    ),
+    true,
+  );
+  // Empty-streaming reorder where tail id changes to an earlier seq with same length is NOT an append.
+  assert.equal(
+    hasTailMessageAppended(
+      { topicId: "t1", id: "m3", seq: 3, count: 3 },
+      { topicId: "t1", id: "m2", seq: 2, count: 3 },
+    ),
+    false,
+  );
+  // Topic switch or unchanged tail is NOT an append.
+  assert.equal(
+    hasTailMessageAppended(
+      { topicId: "t1", id: "m2", seq: 2, count: 2 },
+      { topicId: "t2", id: "m9", seq: 9, count: 9 },
+    ),
+    false,
+  );
+  assert.equal(
+    hasTailMessageAppended(
+      { topicId: "t1", id: "m2", seq: 2, count: 2 },
+      { topicId: "t1", id: "m2", seq: 2, count: 3 },
+    ),
+    false,
+  );
 });
 
 test("anchor measurement & restoration compensate active CSS translateY on timeline inner during topic-switch glide", () => {

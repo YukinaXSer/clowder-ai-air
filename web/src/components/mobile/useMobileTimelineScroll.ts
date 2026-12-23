@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Message } from "../../lib/api";
+import { SMOOTH_TO_BOTTOM_MS } from "../../lib/timelineScrollState.ts";
 
 const BOTTOM_PIN_THRESHOLD = 56;
 const JUMP_BTN_THRESHOLD = 140;
@@ -37,6 +38,14 @@ export function historyPosition(anchor: Anchor | null, scrollHeight: number, new
 
 export function hasNewTimelineMessage(previousId: string, tail: Pick<Message, "id" | "channel"> | undefined, pinned: boolean) {
   return !pinned && !!tail?.id && tail.id !== previousId && tail.channel !== "dm";
+}
+
+export function shouldIgnoreSmoothScrollFlight(
+  distanceFromBottom: number,
+  now: number,
+  smoothUntil: number,
+): boolean {
+  return smoothUntil > 0 && now < smoothUntil && distanceFromBottom > BOTTOM_PIN_THRESHOLD;
 }
 
 export function observeTimeline(el: HTMLElement, inner: HTMLElement | null, onResize: () => void) {
@@ -284,6 +293,7 @@ export function useMobileTimelineScroll({
   const scrolledTopicRef = useRef("");
   const lastTailIdRef = useRef("");
   const isPinnedBottomRef = useRef(true);
+  const smoothUntilRef = useRef(0);
   const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
@@ -300,7 +310,15 @@ export function useMobileTimelineScroll({
   }, []);
 
   const pinToBottomNext = useCallback(() => {
+    smoothUntilRef.current = 0;
     isPinnedBottomRef.current = true;
+    setShowJumpToBottom(false);
+    setHasUnreadBelow(false);
+    const el = timelineRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      prevViewportRef.current = snapshot(el);
+    }
   }, []);
 
   const resetScrollForTopic = useCallback(() => {
@@ -308,12 +326,14 @@ export function useMobileTimelineScroll({
     prependAnchorRef.current = null;
     scrolledTopicRef.current = "";
     lastTailIdRef.current = "";
+    smoothUntilRef.current = 0;
     isPinnedBottomRef.current = true;
     setShowJumpToBottom(false);
     setHasUnreadBelow(false);
   }, []);
 
   const applyContainerResize = useCallback((el: HTMLElement, observing: boolean) => {
+    if (observing && isPinnedBottomRef.current) smoothUntilRef.current = 0;
     const next = timelinePosition(prevViewportRef.current, el, isPinnedBottomRef.current, observing);
     if (!next) {
       prevViewportRef.current = null;
@@ -326,14 +346,30 @@ export function useMobileTimelineScroll({
     if (next.pinned) setHasUnreadBelow(false);
   }, []);
 
+  const handleUserScrollIntent = useCallback(() => {
+    if (smoothUntilRef.current > 0) {
+      smoothUntilRef.current = 0;
+      isPinnedBottomRef.current = false;
+    }
+  }, []);
+
   const handleTimelineScroll = useCallback(() => {
-    if (timelineRef.current) applyContainerResize(timelineRef.current, false);
+    const el = timelineRef.current;
+    if (!el) return;
+    const distance = Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
+    if (shouldIgnoreSmoothScrollFlight(distance, performance.now(), smoothUntilRef.current)) {
+      prevViewportRef.current = snapshot(el);
+      return;
+    }
+    smoothUntilRef.current = 0;
+    applyContainerResize(el, false);
   }, [applyContainerResize]);
 
   const jumpToBottom = useCallback((smooth = true) => {
     const el = timelineRef.current;
     if (!el) return;
     isPinnedBottomRef.current = true;
+    smoothUntilRef.current = smooth ? performance.now() + SMOOTH_TO_BOTTOM_MS : 0;
     setShowJumpToBottom(false);
     setHasUnreadBelow(false);
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
@@ -357,7 +393,7 @@ export function useMobileTimelineScroll({
 
   return {
     timelineRef, timelineInnerRef, topSentinelRef, showJumpToBottom, hasUnreadBelow,
-    handleTimelineScroll, jumpToBottom, capturePrependAnchor, clearPrependAnchor,
+    handleTimelineScroll, handleUserScrollIntent, jumpToBottom, capturePrependAnchor, clearPrependAnchor,
     pinToBottomNext, resetScrollForTopic,
   };
 }

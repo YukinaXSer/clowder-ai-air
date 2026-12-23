@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasNewTimelineMessage, historyPosition, observeTimeline, timelinePosition } from "../src/components/mobile/useMobileTimelineScroll.ts";
+import {
+  hasNewTimelineMessage,
+  historyPosition,
+  observeTimeline,
+  shouldIgnoreSmoothScrollFlight,
+  timelinePosition,
+} from "../src/components/mobile/useMobileTimelineScroll.ts";
 
 function viewport(clientHeight: number, scrollTop: number) {
   return { clientWidth: 390, clientHeight, scrollTop, scrollHeight: 2000 };
@@ -72,4 +78,14 @@ test("observe the empty stage, then its content, release both on cleanup", () =>
   } finally {
     globalThis.ResizeObserver = original;
   }
+});
+
+test("smooth jump-to-bottom ignores mid-flight scroll frames until near bottom or timeout", () => {
+  // Mid-flight well above bottom threshold -> ignored so pinned state is preserved.
+  assert.equal(shouldIgnoreSmoothScrollFlight(400, 1200, 2500), true);
+  // Arrived within bottom threshold -> no longer ignored, settles cleanly.
+  assert.equal(shouldIgnoreSmoothScrollFlight(24, 1400, 2500), false);
+  // Past smooth deadline or cancelled (0) -> no longer ignored.
+  assert.equal(shouldIgnoreSmoothScrollFlight(400, 2500, 2500), false);
+  assert.equal(shouldIgnoreSmoothScrollFlight(400, 1200, 0), false);
 });

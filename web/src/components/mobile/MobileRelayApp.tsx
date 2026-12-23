@@ -470,7 +470,9 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             isWorking={status.isWorking} topicQueue={session.topicQueue}
             externalFillRequest={externalFillRequest} timelineRef={scroll.timelineRef}
             timelineInnerRef={scroll.timelineInnerRef} topSentinelRef={scroll.topSentinelRef} L={L}
-            onScroll={scroll.handleTimelineScroll} onJumpToBottom={() => scroll.jumpToBottom(true)}
+            onScroll={scroll.handleTimelineScroll}
+            onUserScrollIntent={scroll.handleUserScrollIntent}
+            onJumpToBottom={() => scroll.jumpToBottom(true)}
             onLoadOlder={() => void session.handleLoadOlderMessages()}
             onOpenDevices={() => setSheet("devices")} onOpenTopics={() => setSheet("topics")}
             onOpenInbox={() => setSheet("inbox")} onOpenNewTopic={() => setSheet("newTopic")}

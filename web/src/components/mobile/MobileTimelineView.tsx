@@ -62,6 +62,7 @@ export interface MobileTimelineViewProps {
   topSentinelRef: React.RefObject<HTMLDivElement | null>;
   L: (zh: string, en: string) => string;
   onScroll: () => void;
+  onUserScrollIntent?: () => void;
   onJumpToBottom: () => void;
   onLoadOlder: () => void;
   onOpenDevices: () => void;
@@ -439,7 +440,14 @@ export function MobileTimelineView(props: MobileTimelineViewProps) {
   return (
     <>
       <div className="m-timeline-stage">
-        <main className="m-timeline" ref={props.timelineRef} onScroll={props.onScroll}>
+        <main
+          className="m-timeline"
+          ref={props.timelineRef}
+          onScroll={props.onScroll}
+          onWheel={props.onUserScrollIntent}
+          onTouchStart={props.onUserScrollIntent}
+          onPointerDown={props.onUserScrollIntent}
+        >
           {showEmpty ? (
             <MobileTimelineEmptyState
               activeHost={props.activeHost} activeTopic={props.activeTopic}
