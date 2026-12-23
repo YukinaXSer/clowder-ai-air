@@ -415,3 +415,93 @@ func TestFriendsHTTPDirectHumanValidationAndDelivery(t *testing.T) {
 		t.Fatalf("expected human direct sender label without local cat name, got %q", msgsB[0].SenderName)
 	}
 }
+
+func TestFriendsHTTPLookupIDFirstAndAmbiguousReturns400(t *testing.T) {
+	t.Parallel()
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	srvA, _, rmA, _ := setupFriendsTestServer(t, hubSrv.URL, "小A")
+	srvB, _, rmB, _ := setupFriendsTestServer(t, hubSrv.URL, "小B")
+	srvC, _, rmC, _ := setupFriendsTestServer(t, hubSrv.URL, "小C")
+
+	recCard := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recCard, httptest.NewRequest(http.MethodGet, "/api/v1/friends/card", nil))
+	var card friends.FriendCard
+	if err := json.Unmarshal(recCard.Body.Bytes(), &card); err != nil {
+		t.Fatalf("decode card: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && (!rmA.Status().Connected || !rmB.Status().Connected || !rmC.Status().Connected) {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	devA := rmA.Identity().DeviceID()
+	devC := rmC.Identity().DeviceID()
+
+	// 1) A sends request to B.
+	addBody, _ := json.Marshal(map[string]string{"code": card.FriendID})
+	recAddA := httptest.NewRecorder()
+	srvA.Handler().ServeHTTP(recAddA, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAddA.Code != http.StatusOK {
+		t.Fatalf("A add B failed: %d %s", recAddA.Code, recAddA.Body.String())
+	}
+
+	// 2) C changes displayName to A's deviceId and sends request to B.
+	patchC, _ := json.Marshal(map[string]string{"displayName": devA})
+	recPatchC := httptest.NewRecorder()
+	srvC.Handler().ServeHTTP(recPatchC, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/profile", bytes.NewReader(patchC)))
+	if recPatchC.Code != http.StatusOK {
+		t.Fatalf("C patch displayName failed: %d %s", recPatchC.Code, recPatchC.Body.String())
+	}
+	recAddC := httptest.NewRecorder()
+	srvC.Handler().ServeHTTP(recAddC, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
+	if recAddC.Code != http.StatusOK {
+		t.Fatalf("C add B failed: %d %s", recAddC.Code, recAddC.Body.String())
+	}
+
+	// 3) B accepts A by devA over HTTP -> must accept A, leaving C pending.
+	recAcc := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recAcc, httptest.NewRequest(http.MethodPost, "/api/v1/friends/requests/"+devA+"/accept", strings.NewReader("{}")))
+	if recAcc.Code != http.StatusOK {
+		t.Fatalf("accept devA failed: %d %s", recAcc.Code, recAcc.Body.String())
+	}
+	var accResp struct {
+		Friend   friends.FriendView   `json:"friend"`
+		Snapshot friends.SnapshotView `json:"snapshot"`
+	}
+	if err := json.Unmarshal(recAcc.Body.Bytes(), &accResp); err != nil {
+		t.Fatal(err)
+	}
+	if accResp.Friend.DeviceID != devA {
+		t.Fatalf("HTTP accept devA accepted wrong peer %s instead of %s", accResp.Friend.DeviceID, devA)
+	}
+	if len(accResp.Snapshot.IncomingRequests) != 1 || accResp.Snapshot.IncomingRequests[0].DeviceID != devC {
+		t.Fatalf("expected C to stay pending, got %+v", accResp.Snapshot.IncomingRequests)
+	}
+
+	// 4) Accept C as well, give both the same alias, and verify probe/send return 400 (ambiguous) instead of picking the first.
+	recAccC := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recAccC, httptest.NewRequest(http.MethodPost, "/api/v1/friends/requests/"+devC+"/accept", strings.NewReader(`{"alias":"同名"}`)))
+	if recAccC.Code != http.StatusOK {
+		t.Fatalf("accept C failed: %d %s", recAccC.Code, recAccC.Body.String())
+	}
+	recRenameA := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recRenameA, httptest.NewRequest(http.MethodPatch, "/api/v1/friends/"+devA, strings.NewReader(`{"name":"同名"}`)))
+	if recRenameA.Code != http.StatusOK {
+		t.Fatalf("rename A failed: %d %s", recRenameA.Code, recRenameA.Body.String())
+	}
+
+	recProbe := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recProbe, httptest.NewRequest(http.MethodPost, "/api/v1/friends/%E5%90%8C%E5%90%8D/probe", strings.NewReader("{}")))
+	if recProbe.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for ambiguous probe, got %d %s", recProbe.Code, recProbe.Body.String())
+	}
+	sendBody, _ := json.Marshal(map[string]string{"friend": "同名", "text": "hello"})
+	recSend := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recSend, httptest.NewRequest(http.MethodPost, "/api/v1/friends/send", bytes.NewReader(sendBody)))
+	if recSend.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for ambiguous send, got %d %s", recSend.Code, recSend.Body.String())
+	}
+}

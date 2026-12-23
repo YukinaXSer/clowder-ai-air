@@ -305,3 +305,168 @@ func TestOfflineAcceptAutoSyncOnReconnect(t *testing.T) {
 	}
 	t.Fatalf("expected A2 outgoing request to auto-promote after reconnect, got snap=%+v", fmA2.Snapshot(ctx))
 }
+
+func TestLookupIDFirstAndAmbiguityRejection(t *testing.T) {
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	cats := []store.Agent{
+		{ID: "banban", Name: "斑斑", DisplayName: "斑斑", Color: "#3186FF", Available: true},
+	}
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "小A", false, cats)
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "小B", false, cats)
+	rmC, fmC := setupTestHost(t, hubSrv.URL, "小C", false, cats)
+	ctx := context.Background()
+
+	waitConnected(t, rmA)
+	waitConnected(t, rmB)
+	waitConnected(t, rmC)
+
+	devA := rmA.Identity().DeviceID()
+	devC := rmC.Identity().DeviceID()
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) A sends request to B first.
+	if res, err := fmA.AddByInput(ctx, cardB.FriendID, "", "我是A"); err != nil || res.Status != "pending" {
+		t.Fatalf("A add B: res=%+v err=%v", res, err)
+	}
+
+	// 2) C spoofs its displayName to A's DeviceID and sends a request to B (prepended ahead of A).
+	spoofName := devA
+	if _, err := fmC.UpdateProfile(ctx, &spoofName, nil, nil, nil, nil, nil, nil); err != nil {
+		t.Fatalf("update C displayName: %v", err)
+	}
+	if res, err := fmC.AddByInput(ctx, cardB.FriendID, "", "我是C"); err != nil || res.Status != "pending" {
+		t.Fatalf("C add B: res=%+v err=%v", res, err)
+	}
+	inReqs := fmB.Snapshot(ctx).IncomingRequests
+	if len(inReqs) != 2 || inReqs[0].DeviceID != devC || inReqs[0].Name != devA {
+		t.Fatalf("expected C ahead of A with spoofed name=%s, got %+v", devA, inReqs)
+	}
+
+	// 3) B accepts using A's DeviceID -> MUST match A, never C.
+	fv, synced, err := fmB.AcceptRequest(ctx, devA, "")
+	if err != nil || !synced {
+		t.Fatalf("accept A by deviceId failed: fv=%+v synced=%v err=%v", fv, synced, err)
+	}
+	if fv.DeviceID != devA {
+		t.Fatalf("expected accepted friend to be A (%s), got %s (%s)", devA, fv.DeviceID, fv.Name)
+	}
+	snapB := fmB.Snapshot(ctx)
+	if len(snapB.IncomingRequests) != 1 || snapB.IncomingRequests[0].DeviceID != devC {
+		t.Fatalf("expected C to remain pending on B, got %+v", snapB.IncomingRequests)
+	}
+
+	// 4) A is no longer in incomingRequests, while C still has Name == devA.
+	// Looking up by A's deviceId / formatted FriendID MUST return ErrRequestNotFound, never C.
+	if _, _, err := fmB.AcceptRequest(ctx, devA, ""); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("expected ErrRequestNotFound for already-handled deviceId, got %v", err)
+	}
+	if _, err := fmB.RejectRequest(ctx, FormatFriendID(devA)); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("expected ErrRequestNotFound for formatted deviceId, got %v", err)
+	}
+	if _, err := fmB.CancelRequest(ctx, devA); !errors.Is(err, ErrRequestNotFound) {
+		t.Fatalf("expected ErrRequestNotFound on cancel with deviceId, got %v", err)
+	}
+
+	// 5) Re-test RejectRequest and CancelRequest with C still ahead of a real request from D.
+	rmD, fmD := setupTestHost(t, hubSrv.URL, "小D", false, cats)
+	waitConnected(t, rmD)
+	devD := rmD.Identity().DeviceID()
+	if res, err := fmD.AddByInput(ctx, cardB.FriendID, "", "我是D"); err != nil || res.Status != "pending" {
+		t.Fatalf("D add B: res=%+v err=%v", res, err)
+	}
+	// Update C's displayName to devD and resend so C sits ahead of D in incomingRequests.
+	spoofD := devD
+	if _, err := fmC.UpdateProfile(ctx, &spoofD, nil, nil, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.RejectRequest(ctx, devC); err != nil {
+		t.Fatalf("clear old C request: %v", err)
+	}
+	if res, err := fmC.AddByInput(ctx, cardB.FriendID, "", "假冒D"); err != nil || res.Status != "pending" {
+		t.Fatalf("C resend as D: res=%+v err=%v", res, err)
+	}
+	if _, err := fmB.RejectRequest(ctx, devD); err != nil {
+		t.Fatalf("reject D by deviceId: %v", err)
+	}
+	rem := fmB.Snapshot(ctx).IncomingRequests
+	if len(rem) != 1 || rem[0].DeviceID != devC {
+		t.Fatalf("rejecting devD must remove D and leave C, got %+v", rem)
+	}
+
+	// 6) Friend list ID-first + Probe/SendMessage isolation:
+	// Accept C (whose Name is devD), then rename C's alias to devA and verify Probe/SendMessage(devA) hits A, not C.
+	if _, _, err := fmB.AcceptRequest(ctx, devC, devA); err != nil {
+		t.Fatalf("accept C with alias=devA: %v", err)
+	}
+	var gotA, gotC int
+	fmA.SetIncomingHandler(func(ctx context.Context, msg IncomingMessage) (IncomingResult, error) {
+		gotA++
+		return IncomingResult{LocalTopicID: "t-a", LocalAgentID: "banban", TargetCat: "斑斑"}, nil
+	})
+	fmC.SetIncomingHandler(func(ctx context.Context, msg IncomingMessage) (IncomingResult, error) {
+		gotC++
+		return IncomingResult{LocalTopicID: "t-c", LocalAgentID: "banban", TargetCat: "斑斑"}, nil
+	})
+
+	probed, err := fmB.Probe(ctx, devA)
+	if err != nil || probed.DeviceID != devA {
+		t.Fatalf("Probe(devA) must hit A (%s), got %+v err=%v", devA, probed, err)
+	}
+	sent, err := fmB.SendMessage(ctx, SendRequest{FriendQuery: devA, Text: "发给真正的A"})
+	if err != nil || sent.FriendDeviceID != devA || gotA != 1 || gotC != 0 {
+		t.Fatalf("SendMessage(devA) must hit A only: sent=%+v gotA=%d gotC=%d err=%v", sent, gotA, gotC, err)
+	}
+
+	// 7) Ambiguous name rejection for friends and requests.
+	sameName := "重名好友"
+	if _, err := fmB.UpdateFriend(ctx, devA, &sameName, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.UpdateFriend(ctx, devC, &sameName, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.ResolveFriend(sameName); !errors.Is(err, ErrAmbiguousFriend) {
+		t.Fatalf("expected ErrAmbiguousFriend for duplicate friend name, got %v", err)
+	}
+	if _, err := fmB.Probe(ctx, sameName); !errors.Is(err, ErrAmbiguousFriend) {
+		t.Fatalf("expected Probe to return ErrAmbiguousFriend, got %v", err)
+	}
+	if _, err := fmB.SendMessage(ctx, SendRequest{FriendQuery: sameName, Text: "hi"}); !errors.Is(err, ErrAmbiguousFriend) {
+		t.Fatalf("expected SendMessage to return ErrAmbiguousFriend, got %v", err)
+	}
+
+	// Duplicate incoming request names must also fail with ErrAmbiguousRequest.
+	if err := fmB.store.upsertIncomingRequest(FriendRequest{DeviceID: "1111222233334444", SignPub: "p1", Name: "重名申请"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fmB.store.upsertIncomingRequest(FriendRequest{DeviceID: "5555666677778888", SignPub: "p2", Name: "重名申请"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := fmB.AcceptRequest(ctx, "重名申请", ""); !errors.Is(err, ErrAmbiguousRequest) {
+		t.Fatalf("expected AcceptRequest to return ErrAmbiguousRequest, got %v", err)
+	}
+	if _, err := fmB.RejectRequest(ctx, "重名申请"); !errors.Is(err, ErrAmbiguousRequest) {
+		t.Fatalf("expected RejectRequest to return ErrAmbiguousRequest, got %v", err)
+	}
+	if _, err := fmB.CancelRequest(ctx, "重名申请"); !errors.Is(err, ErrAmbiguousRequest) {
+		t.Fatalf("expected CancelRequest to return ErrAmbiguousRequest, got %v", err)
+	}
+
+	// Outgoing request with spoofed Name == incoming request's DeviceID must not hijack CancelRequest(incomingDevID).
+	if err := fmB.store.upsertOutgoingRequest(FriendRequest{DeviceID: "aaaabbbbccccdddd", SignPub: "p3", Name: "1111222233334444"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmB.CancelRequest(ctx, "1111222233334444"); err != nil {
+		t.Fatalf("cancel incoming by exact deviceId failed: %v", err)
+	}
+	snapAfterCancel := fmB.Snapshot(ctx)
+	if len(snapAfterCancel.OutgoingRequests) != 1 || snapAfterCancel.OutgoingRequests[0].DeviceID != "aaaabbbbccccdddd" {
+		t.Fatalf("spoofed outgoing request must not be touched when cancelling incoming by exact deviceId: %+v", snapAfterCancel.OutgoingRequests)
+	}
+}

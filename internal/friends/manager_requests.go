@@ -362,9 +362,9 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 	if err != nil {
 		return FriendView{}, false, err
 	}
-	req, ok := m.store.findIncomingRequest(query)
-	if !ok {
-		return FriendView{}, false, ErrRequestNotFound
+	req, err := m.store.findIncomingRequest(query)
+	if err != nil {
+		return FriendView{}, false, err
 	}
 	peerPubRaw, err := relay.DecodeB64U(req.SignPub)
 	if err != nil {
@@ -449,9 +449,9 @@ func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (Frien
 
 // RejectRequest declines and removes a pending incoming friend request and best-effort notifies the requester.
 func (m *Manager) RejectRequest(ctx context.Context, query string) (SnapshotView, error) {
-	req, ok := m.store.findIncomingRequest(query)
-	if !ok {
-		return SnapshotView{}, ErrRequestNotFound
+	req, err := m.store.findIncomingRequest(query)
+	if err != nil {
+		return SnapshotView{}, err
 	}
 	if _, _, err := m.store.removeIncomingRequest(req.DeviceID); err != nil {
 		return SnapshotView{}, err
@@ -482,7 +482,8 @@ func (m *Manager) RejectRequest(ctx context.Context, query string) (SnapshotView
 
 // CancelRequest withdraws a pending outgoing request (or removes a matching incoming request).
 func (m *Manager) CancelRequest(ctx context.Context, query string) (SnapshotView, error) {
-	if req, ok := m.store.findOutgoingRequest(query); ok {
+	req, err := m.store.findOutgoingRequest(query)
+	if err == nil {
 		if _, _, err := m.store.removeOutgoingRequest(req.DeviceID); err != nil {
 			return SnapshotView{}, err
 		}
@@ -491,10 +492,14 @@ func (m *Manager) CancelRequest(ctx context.Context, query string) (SnapshotView
 		m.notifyUpdated()
 		return snap, nil
 	}
-	if req, ok := m.store.findIncomingRequest(query); ok {
-		return m.RejectRequest(ctx, req.DeviceID)
+	if !errors.Is(err, ErrRequestNotFound) {
+		return SnapshotView{}, err
 	}
-	return SnapshotView{}, ErrRequestNotFound
+	inReq, err := m.store.findIncomingRequest(query)
+	if err != nil {
+		return SnapshotView{}, err
+	}
+	return m.RejectRequest(ctx, inReq.DeviceID)
 }
 
 // UpdateFriend updates a friend's local alias or manual LAN addresses.
@@ -594,9 +599,9 @@ func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
 	if err != nil {
 		return FriendView{}, err
 	}
-	f, ok := m.store.findFriend(query)
-	if !ok {
-		return FriendView{}, ErrFriendNotFound
+	f, err := m.store.findFriendErr(query)
+	if err != nil {
+		return FriendView{}, err
 	}
 	peerPubRaw, err := relay.DecodeB64U(f.SignPub)
 	if err != nil {

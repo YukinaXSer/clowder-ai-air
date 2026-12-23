@@ -475,9 +475,17 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	f, ok := s.remoteState.friends.FindFriend(body.Friend)
-	if !ok {
-		writeErr(w, http.StatusNotFound, friends.ErrFriendNotFound)
+	f, err := s.remoteState.friends.ResolveFriend(body.Friend)
+	if err != nil {
+		if errors.Is(err, friends.ErrFriendNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if body.DirectHuman && f.DeviceID != topicFriendDeviceID {
+		writeErr(w, http.StatusBadRequest, errors.New("目标好友与当前好友话题不匹配"))
 		return
 	}
 	p := friendSendPayload{

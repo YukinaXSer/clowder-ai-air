@@ -24,14 +24,20 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 		return SendResult{}, errors.New("消息内容不能为空")
 	}
 	var f Friend
-	var ok bool
 	if req.FriendDeviceID != "" {
+		var ok bool
 		f, ok = m.store.getFriend(req.FriendDeviceID)
+		if !ok {
+			return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendDeviceID)
+		}
 	} else {
-		f, ok = m.store.findFriend(req.FriendQuery)
-	}
-	if !ok {
-		return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
+		f, err = m.store.findFriendErr(req.FriendQuery)
+		if err != nil {
+			if errors.Is(err, ErrFriendNotFound) {
+				return SendResult{}, fmt.Errorf("%w: %s", ErrFriendNotFound, req.FriendQuery)
+			}
+			return SendResult{}, err
+		}
 	}
 	myCats, _ := m.ExposedCatsForFriend(ctx, f.DeviceID)
 	if len(f.ExposedCatIDs) > 0 && len(myCats) == 0 {

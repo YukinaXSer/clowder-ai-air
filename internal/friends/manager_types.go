@@ -13,12 +13,14 @@ import (
 
 var (
 	ErrFriendNotFound      = errors.New("friend not found")
+	ErrAmbiguousFriend     = errors.New("ambiguous friend query")
 	ErrFriendOffline       = errors.New("friend is offline")
 	ErrHopLimitReached     = errors.New("friend conversation hop limit reached")
 	ErrSelfFriend          = errors.New("cannot add this device as a friend")
 	ErrRelayNotReady       = errors.New("relay manager unavailable")
 	ErrInvalidReply        = errors.New("unauthenticated or invalid peer reply")
 	ErrRequestNotFound     = errors.New("friend request not found")
+	ErrAmbiguousRequest    = errors.New("ambiguous friend request query")
 	ErrRequestsDisabled    = errors.New("对方暂未开启接收好友申请")
 	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
 	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
