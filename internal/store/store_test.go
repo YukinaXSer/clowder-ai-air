@@ -1954,6 +1954,77 @@ func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
 	}
 }
 
+func TestListRecentPublicMessagesSinceExcludesFriendAndGroupTopics(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "recent-public-exclude.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	normal, err := s.CreateTopic(ctx, Topic{Title: "普通话题", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	friendTopic, err := s.CreateTopic(ctx, Topic{Title: "好友私聊", ExternalKey: FriendTopicExternalKey("friend-dev-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupTopic, err := s.CreateTopic(ctx, Topic{Title: "猫猫群", ExternalKey: GroupTopicExternalKey("group-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(topicID, content string, sender SenderType) Message {
+		t.Helper()
+		time.Sleep(time.Millisecond)
+		m, err := s.CreateMessage(ctx, Message{TopicID: topicID, SenderType: sender, Content: content, Status: StatusComplete})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	w1 := create(normal.ID, "本地用户公开发言一", SenderUser)
+	_ = create(friendTopic.ID, "好友私聊内容", SenderUser)
+	_ = create(friendTopic.ID, "好友私聊回复", SenderAgent)
+	_ = create(groupTopic.ID, "猫猫群内容", SenderUser)
+	_ = create(groupTopic.ID, "猫猫群回复", SenderAgent)
+	w2 := create(normal.ID, "本地用户公开发言二", SenderUser)
+
+	// Non-zero since: friend/group topics excluded from incremental scans.
+	incremental, err := s.ListRecentPublicMessagesSince(ctx, w1.CreatedAt, 10)
+	if err != nil {
+		t.Fatalf("incremental: %v", err)
+	}
+	if len(incremental) != 1 || incremental[0].MessageID != w2.ID {
+		t.Fatalf("incremental scan leaked non-normal topics or dropped normal one: %+v", incremental)
+	}
+	// Zero since: latest lookback also excludes friend/group topics.
+	latest, err := s.ListRecentPublicMessagesSince(ctx, time.Time{}, 10)
+	if err != nil {
+		t.Fatalf("latest: %v", err)
+	}
+	if len(latest) != 2 || latest[0].MessageID != w1.ID || latest[1].MessageID != w2.ID {
+		t.Fatalf("latest lookback must only include normal topic messages, got %+v", latest)
+	}
+	for _, item := range append(append([]RecentCrossTopicMessage{}, incremental...), latest...) {
+		if item.TopicID == friendTopic.ID || item.TopicID == groupTopic.ID {
+			t.Fatalf("friend/group message leaked into cross-topic read: %+v", item)
+		}
+	}
+	// Targeted per-topic lookup (companion pending follow-ups) must enforce the same
+	// friend/group exclusion as the cross-topic scan.
+	if got, err := s.ListLatestPublicMessagesForTopic(ctx, friendTopic.ID, 2); err != nil || len(got) != 0 {
+		t.Fatalf("friend topic must yield no loop-topic messages, got %+v err=%v", got, err)
+	}
+	if got, err := s.ListLatestPublicMessagesForTopic(ctx, groupTopic.ID, 2); err != nil || len(got) != 0 {
+		t.Fatalf("group topic must yield no loop-topic messages, got %+v err=%v", got, err)
+	}
+	if got, err := s.ListLatestPublicMessagesForTopic(ctx, normal.ID, 2); err != nil || len(got) != 2 || got[0].MessageID != w1.ID || got[1].MessageID != w2.ID {
+		t.Fatalf("normal topic must still yield its latest messages, got %+v err=%v", got, err)
+	}
+}
+
 func TestGetTopicPublicCompletionActivity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2158,5 +2229,88 @@ func TestTopicStatusEnumValidation(t *testing.T) {
 	after, err := s.GetTopic(ctx, tp.ID)
 	if err != nil || after.Status != TopicIdle {
 		t.Fatalf("expected topic status unchanged at idle, got %q err=%v", after.Status, err)
+	}
+}
+
+func TestTopicTitlesByIDsBatchAndScopeFilter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-titles.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	normal, err := s.CreateTopic(ctx, Topic{Title: "普通公开话题", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	friend, err := s.CreateTopic(ctx, Topic{Title: "好友私密标题", ExternalKey: FriendTopicExternalKey("dev-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := s.CreateTopic(ctx, Topic{Title: "群私密标题", ExternalKey: GroupTopicExternalKey("grp-1"), Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Blank/duplicate input and missing IDs are ignored cleanly.
+	got, err := s.TopicTitlesByIDs(ctx, []string{"", "   ", normal.ID, normal.ID})
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs: %v", err)
+	}
+	if len(got) != 1 || got[normal.ID] != "普通公开话题" {
+		t.Fatalf("normal topic title mismatch: %+v", got)
+	}
+	// Friend/group topics are outside the allowed scope and absent from the result.
+	got, err = s.TopicTitlesByIDs(ctx, []string{normal.ID, friend.ID, group.ID, "deleted-topic-id"})
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs mixed: %v", err)
+	}
+	if len(got) != 1 || got[normal.ID] != "普通公开话题" {
+		t.Fatalf("friend/group/missing titles must be excluded: %+v", got)
+	}
+	if _, ok := got[friend.ID]; ok {
+		t.Fatal("friend topic title leaked")
+	}
+	if _, ok := got[group.ID]; ok {
+		t.Fatal("group topic title leaked")
+	}
+	// Empty input returns empty map.
+	if empty, err := s.TopicTitlesByIDs(ctx, nil); err != nil || len(empty) != 0 {
+		t.Fatalf("empty input: %+v %v", empty, err)
+	}
+}
+
+// Batching: more IDs than one batch must stay correct (no row dropped or cross-batch mixup).
+func TestTopicTitlesByIDsBatchingAcrossBatches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-titles-batch.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	var ids []string
+	want := map[string]string{}
+	for i := 0; i < topicActivityQueryBatchSize+3; i++ {
+		tp, err := s.CreateTopic(ctx, Topic{Title: fmt.Sprintf("批量话题-%d", i), Status: TopicIdle}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, tp.ID)
+		want[tp.ID] = tp.Title
+	}
+	got, err := s.TopicTitlesByIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("TopicTitlesByIDs: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d titles, want %d", len(got), len(want))
+	}
+	for id, title := range want {
+		if got[id] != title {
+			t.Fatalf("title mismatch for %s: %q != %q", id, got[id], title)
+		}
 	}
 }

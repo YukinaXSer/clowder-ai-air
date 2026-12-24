@@ -118,6 +118,11 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if err != nil {
 		return PostResult{}, err
 	}
+	if !in.SystemGenerated {
+		// One persisted local user public message notifies the memory extractor exactly
+		// once, before any dispatch, steering or no-member early return can drop it.
+		e.recordPublicUserMessage(tp, userMsg)
+	}
 
 	loc := e.resolvedLocale(ctx)
 	e.updateTopicOnUserPost(ctx, tp, userMsg, content, in.Attachments, len(history) == 0, loc)

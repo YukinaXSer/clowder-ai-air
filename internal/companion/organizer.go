@@ -440,6 +440,76 @@ func (m *Manager) collectLoopTopicMessages(ctx context.Context, loops []OpenLoop
 	return loopTopicMsgs
 }
 
+// organizerLoopSelection mirrors the loops that organizerContext renders: every pending
+// (non-done) loop plus the most recently closed ones after the last organize pass (≤20).
+// Only those loops enter the organizer prompt, so only their source topics need a lookup.
+func organizerLoopSelection(loops []OpenLoop, lastOrganizedAt string) []OpenLoop {
+	since, _ := time.Parse(time.RFC3339, lastOrganizedAt)
+	type closedLoop struct {
+		loop OpenLoop
+		at   time.Time
+	}
+	var closed []closedLoop
+	for _, lp := range loops {
+		if lp.Status != "done" {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, lp.UpdatedAt); err == nil && !at.Before(since) {
+			closed = append(closed, closedLoop{lp, at})
+		}
+	}
+	sort.SliceStable(closed, func(i, j int) bool { return closed[i].at.After(closed[j].at) })
+	selected := make([]OpenLoop, 0, len(loops))
+	for _, lp := range loops {
+		if lp.Status != "done" {
+			selected = append(selected, lp)
+		}
+	}
+	for _, item := range closed[:min(20, len(closed))] {
+		selected = append(selected, item.loop)
+	}
+	return selected
+}
+
+// promptSafeLoops returns a copy of loops with source topic titles replaced by the live
+// title of an ordinary local topic (friend/group/deleted topics and lookup failures clear
+// any stored title). The copy is shared by organizerContext and buildOrganizerPrompts so a
+// stored snapshot can never leak a title from a topic outside the allowed scope.
+func (m *Manager) promptSafeLoops(ctx context.Context, loops []OpenLoop, lastOrganizedAt string) []OpenLoop {
+	if len(loops) == 0 {
+		return loops
+	}
+	selected := organizerLoopSelection(loops, lastOrganizedAt)
+	ids := make([]string, 0, len(selected))
+	seen := make(map[string]struct{}, len(selected))
+	for _, lp := range selected {
+		tid := strings.TrimSpace(lp.SourceTopicID)
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		ids = append(ids, tid)
+	}
+	trusted, err := m.store.TopicTitlesByIDs(ctx, ids)
+	out := make([]OpenLoop, len(loops))
+	copy(out, loops)
+	for i := range out {
+		if strings.TrimSpace(out[i].SourceTopicTitle) == "" {
+			continue
+		}
+		// Only a title proven by a successful batch read may render; on error clear all.
+		title := ""
+		if err == nil {
+			title = trusted[strings.TrimSpace(out[i].SourceTopicID)]
+		}
+		out[i].SourceTopicTitle = title
+	}
+	return out
+}
+
 func summarizeOrganizeInputs(deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage) (int, time.Time) {
 	topicSeen := map[string]bool{}
 	var latestEffective time.Time
@@ -473,8 +543,11 @@ func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st orga
 
 	allAgents, _ := m.store.ListResolvedAgents(ctx)
 	lessonsSnap, _ := store.ReadCommonsLessonsSnapshot(ctx, m.store.Path(), maxLessonRecurring, maxLessonRecent)
-	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, st.loops, allAgents, deltaMsgs, loopTopicMsgs, lessonsSnap)
-	userPrompt = organizerContext(loc, st.version, st.startedAt, st.cfg.LastOrganizedAt, st.loops) + userPrompt
+	// Redact source titles that belong to friend/group topics before building prompts
+	// (pending lists, closed-loop context and per-loop sections all render stored titles).
+	promptLoops := m.promptSafeLoops(ctx, st.loops, st.cfg.LastOrganizedAt)
+	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, promptLoops, allAgents, deltaMsgs, loopTopicMsgs, lessonsSnap)
+	userPrompt = organizerContext(loc, st.version, st.startedAt, st.cfg.LastOrganizedAt, promptLoops) + userPrompt
 
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)
 	defer cancel()

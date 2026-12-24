@@ -25,6 +25,19 @@ type RecentCrossTopicMessage struct {
 
 const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.created_at)`
 
+// nonDMTopicScopeFilter rejects friend and cat-group conversation topics from
+// cross-topic reads (long-term memory ingestion / companion organizer) whose
+// contents belong to DM-like scopes. Shared by all such queries so the scope
+// rule has one source of truth.
+const nonDMTopicScopeFilter = ` AND COALESCE(t.external_key, '') NOT LIKE ? AND COALESCE(t.external_key, '') NOT LIKE ?`
+
+func topicScopeFilterArgs() []any {
+	return []any{
+		FriendTopicExternalKeyPrefix + "%",
+		GroupTopicExternalKeyPrefix + "%",
+	}
+}
+
 // MessagePageOptions configures SQL-level pagination and channel filtering for topic messages.
 type MessagePageOptions struct {
 	AfterSeq      int64
@@ -272,6 +285,8 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 	if limit <= 0 {
 		limit = 40
 	}
+	// Long-term memory / companion cross-topic reads must never ingest friend or
+	// group conversation topics (their contents belong to DM-like scopes).
 	var rows *sql.Rows
 	var err error
 	reverseResult := false
@@ -285,9 +300,9 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
-			  AND TRIM(m.content) != ''
+			  AND TRIM(m.content) != ''`+nonDMTopicScopeFilter+`
 			ORDER BY effective_ts DESC, m.id DESC
-			LIMIT ?`, limit)
+			LIMIT ?`, append(topicScopeFilterArgs(), limit)...)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT m.id, m.topic_id, COALESCE(t.title, ''), m.seq, m.sender_type, m.sender_name, m.agent_id, m.content,
@@ -297,10 +312,10 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 			WHERE (m.channel = '' OR m.channel = 'public')
 			  AND m.status != 'streaming'
 			  AND m.sender_type IN ('user', 'agent')
-			  AND TRIM(m.content) != ''
+			  AND TRIM(m.content) != ''`+nonDMTopicScopeFilter+`
 			  AND `+publicMessageEffectiveTSExpr+` > ?
 			ORDER BY effective_ts ASC, m.id ASC
-			LIMIT ?`, formatSortableTimestamp(since), limit)
+			LIMIT ?`, append(topicScopeFilterArgs(), formatSortableTimestamp(since), limit)...)
 	}
 	if err != nil {
 		return nil, err
@@ -315,6 +330,63 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 		for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
 			out[l], out[r] = out[r], out[l]
 		}
+	}
+	return out, nil
+}
+
+// TopicTitlesByIDs returns the live title for each requested topic ID that is an ordinary
+// local topic (not a friend or cat-group conversation). Missing/other IDs are absent from the
+// result so callers can treat a missing title as "do not show a stored title". One batched
+// query per 200 IDs; no full topic hydration.
+func (s *Store) TopicTitlesByIDs(ctx context.Context, topicIDs []string) (map[string]string, error) {
+	dedup := make([]string, 0, len(topicIDs))
+	seen := make(map[string]struct{}, len(topicIDs))
+	for _, raw := range topicIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		dedup = append(dedup, tid)
+	}
+	out := make(map[string]string, len(dedup))
+	if len(dedup) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(dedup); start += topicActivityQueryBatchSize {
+		end := min(start+topicActivityQueryBatchSize, len(dedup))
+		batch := dedup[start:end]
+		placeholders := strings.Repeat("?,", len(batch))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, 0, len(batch)+2)
+		for _, tid := range batch {
+			args = append(args, tid)
+		}
+		args = append(args, topicScopeFilterArgs()...)
+		// perf:allow chunked IN-clause batch query (max topicActivityQueryBatchSize IDs per query)
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT t.id, COALESCE(t.title, '')
+			FROM topics t
+			WHERE t.id IN (`+placeholders+`)`+nonDMTopicScopeFilter, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, title string
+			if err := rows.Scan(&id, &title); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = title
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
 	return out, nil
 }
@@ -426,9 +498,9 @@ func (s *Store) ListLatestPublicMessagesForTopic(ctx context.Context, topicID st
 		  AND (m.channel = '' OR m.channel = 'public')
 		  AND m.status != 'streaming'
 		  AND m.sender_type IN ('user', 'agent')
-		  AND TRIM(m.content) != ''
+		  AND TRIM(m.content) != ''`+nonDMTopicScopeFilter+`
 		ORDER BY effective_ts DESC, m.seq DESC
-		LIMIT ?`, topicID, limit)
+		LIMIT ?`, append([]any{topicID}, append(topicScopeFilterArgs(), limit)...)...)
 	if err != nil {
 		return nil, err
 	}

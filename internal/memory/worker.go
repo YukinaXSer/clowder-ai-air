@@ -67,18 +67,38 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 		return nil
 	}
 	actor, err := normalizeActor(Actor{Agent: ev.AgentID, Project: ev.Project})
-	if err != nil || (actor.Project == "" && actor.Agent == "") {
+	if err != nil {
 		return err
+	}
+	// A local user public message in a topic with no bound project (or an event without an
+	// agent) arrives with both fields empty. Attribute it to the memory organizer agent
+	// instead of silently dropping it; project-bound events keep their existing project owner.
+	if actor.Project == "" && actor.Agent == "" {
+		actor.Agent = cfg.AgentID
 	}
 	ev = sanitizeEvent(ev)
 	extractCtx, cancel := withBudget(ctx, s.extractTimeout)
 	defer cancel()
-	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, s.resolvedLocale(ctx), ev)
+	loc := s.resolvedLocale(ctx)
+	analysis, err := extractWith(extractCtx, comp, cfg.AgentID, loc, ev)
 	if err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	scope, owner := scopeOf(actor)
 	return st.write(ctx, func(tx *sql.Tx) error {
+		// Re-check inside the write transaction (same tx conn) so disabling the
+		// service or switching its agent while the model call is in flight cannot
+		// commit stale extraction results.
+		cur, err := readConfigFrom(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !cur.Enabled || cur.AgentID != cfg.AgentID {
+			return nil
+		}
 		for _, f := range analysis.Facts {
 			if _, err := st.saveTx(ctx, tx, actor, Memory{Scope: scope, Owner: owner, Kind: f.Kind, Text: f.Text, Key: f.Key}); err != nil && !errors.Is(err, ErrInvalid) {
 				return err

@@ -29,6 +29,10 @@ type PostInput struct {
 	Content     string             `json:"content"`
 	Attachments []store.Attachment `json:"attachments,omitempty"`
 	Delivery    DeliveryMode       `json:"delivery,omitempty"` // auto (default) | queue | steer | interrupt
+	// SystemGenerated marks a submission whose content was produced by the host itself
+	// (e.g. the migration wizard prompt) rather than typed by the local user. It only
+	// feeds the memory ingestion gate; dispatch and queueing treat it as a normal post.
+	SystemGenerated bool `json:"-"`
 }
 
 type PostResult struct {

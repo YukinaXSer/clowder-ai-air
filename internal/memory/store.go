@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 	"os"
@@ -75,6 +74,11 @@ type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
+// rowQuerier is the subset needed by config reading, satisfied by both *sql.DB and *sql.Tx.
+type rowQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 func queryMemories(ctx context.Context, q querier, sql string, args ...any) ([]Memory, error) {
 	rows, err := q.QueryContext(ctx, sql, args...)
 	if err != nil {
@@ -115,9 +119,12 @@ func normalizeConfig(c Config, strict bool) (Config, error) {
 	}
 	return c, nil
 }
-func (s *Store) config(ctx context.Context) (Config, error) {
+
+// readConfigFrom loads the current config through the given row querier so both the
+// standalone store and an in-flight write transaction share one parsing/normalizing contract.
+func readConfigFrom(ctx context.Context, q rowQuerier) (Config, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='config'").Scan(&raw)
+	err := q.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='config'").Scan(&raw)
 	if err == sql.ErrNoRows {
 		return DefaultConfig(), nil
 	}
@@ -129,6 +136,10 @@ func (s *Store) config(ctx context.Context) (Config, error) {
 		return DefaultConfig(), nil
 	}
 	return normalizeConfig(c, false)
+}
+
+func (s *Store) config(ctx context.Context) (Config, error) {
+	return readConfigFrom(ctx, s.db)
 }
 func (s *Store) setConfig(ctx context.Context, c Config) (Config, error) {
 	c, err := normalizeConfig(c, true)
@@ -223,32 +234,10 @@ func (s *Store) saveTx(ctx context.Context, tx *sql.Tx, a Actor, m Memory) (Memo
 		old.Updated = s.now().UnixMilli()
 		return old, s.put(ctx, tx, &old)
 	}
-	if m.Key != "" {
-		olds, err = queryMemories(ctx, tx, "SELECT payload FROM memories WHERE scope=? AND owner=? AND kind=? AND archived='' AND json_extract(payload,'$.key')=?", m.Scope, m.Owner, m.Kind, m.Key)
-		if err != nil {
-			return Memory{}, err
-		}
-		if len(olds) > 0 {
-			m.ID, m.Updated = uuid.NewString(), s.now().UnixMilli()
-			related := m
-			hydrate(&related)
-			related.Version = m.Version + 1
-			changes := make([]dreamChange, 0, len(olds))
-			for _, old := range olds {
-				before := old
-				old.Archived, old.Updated = "superseded", s.now().UnixMilli()
-				if err := s.put(ctx, tx, &old); err != nil {
-					return Memory{}, err
-				}
-				rel := related
-				changes = append(changes, dreamChange{Before: before, After: old, Related: &rel, Action: "superseded"})
-			}
-			if _, err := s.recordDream(ctx, tx, m.Scope, m.Owner, "correction", fmt.Sprintf("冲突消解 %d 条", len(changes)), changes); err != nil {
-				return Memory{}, err
-			}
-			return m, s.put(ctx, tx, &m)
-		}
-	}
+	// A differing text under the same stable key is kept as a second active row.
+	// Overwriting/archiving the older row (and writing a correction history entry)
+	// is deferred to the user-reviewed merge draft flow; only exact-text dedup above
+	// collapses rows here.
 	m.ID, m.Updated = uuid.NewString(), s.now().UnixMilli()
 	return m, s.put(ctx, tx, &m)
 }
