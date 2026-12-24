@@ -275,13 +275,20 @@ function useWorkspaceSecondaryResources(
 
   const schedulesActiveCount = useMemo(() => schedules.filter((s) => s.enabled).length, [schedules]);
   const schedulesRunning = useMemo(() => schedules.some((s) => s.lastStatus === "running"), [schedules]);
+  const schedulesErrorCount = useMemo(
+    () =>
+      schedules.filter(
+        (s) => s.enabled && (s.lastStatus === "error" || s.lastCheckStatus === "error"),
+      ).length,
+    [schedules],
+  );
   const activeScheduleTopicIds = useMemo(() => collectActiveScheduleTopicIds(schedules), [schedules]);
 
   return {
     works, refreshWorks, upsertWork, removeWork,
     pendingApprovals, pendingApprovalsRef, handledApprovals, refreshInbox, upsertApproval, removeTopicApprovals,
     schedules, paseoAvailable, schedulesRevision, setSchedulesRevision,
-    refreshSchedules, schedulesActiveCount, schedulesRunning, activeScheduleTopicIds,
+    refreshSchedules, schedulesActiveCount, schedulesRunning, schedulesErrorCount, activeScheduleTopicIds,
   };
 }
 

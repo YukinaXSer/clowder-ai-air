@@ -57,3 +57,44 @@ export function buildFriendsNavTitle(
           ? `猫猫好友 · ${friendsCount}`
           : "猫猫好友（跨机互联与联系人清单）";
 }
+
+export interface SchedulesNavStatus {
+  schedulesCount?: number;
+  schedulesRunning?: boolean;
+  schedulesErrorCount?: number;
+}
+
+export function shouldShowSchedulesErrorDot(
+  status: Pick<SchedulesNavStatus, "schedulesRunning" | "schedulesErrorCount">,
+): boolean {
+  return !status.schedulesRunning && (status.schedulesErrorCount ?? 0) > 0;
+}
+
+export function buildSchedulesNavTitle(
+  status: SchedulesNavStatus,
+  isEn: boolean,
+): string {
+  const count = status.schedulesCount ?? 0;
+  const running = Boolean(status.schedulesRunning);
+  const errorCount = status.schedulesErrorCount ?? 0;
+
+  return isEn
+    ? running
+      ? errorCount > 0
+        ? `Schedules · ${count || 1} running · ${errorCount} error${errorCount > 1 ? "s" : ""}`
+        : `Schedules · ${count || 1} running`
+      : errorCount > 0
+        ? `Schedules · ${errorCount} error${errorCount > 1 ? "s" : ""}`
+        : count > 0
+          ? `Schedules · ${count}`
+          : "Schedules"
+    : running
+      ? errorCount > 0
+        ? `定时任务 · ${count || 1} 运行中 · ${errorCount} 项异常`
+        : `定时任务 · ${count || 1} 运行中`
+      : errorCount > 0
+        ? `定时任务 · ${errorCount} 项异常`
+        : count > 0
+          ? `定时任务 · ${count}`
+          : "定时任务（自动唤醒话题与执行记录）";
+}

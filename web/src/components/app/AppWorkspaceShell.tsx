@@ -418,6 +418,7 @@ function AppNavRailSlot({
       schedulesActive={nav.schedulesOpen}
       schedulesCount={workspace.schedulesActiveCount}
       schedulesRunning={workspace.schedulesRunning}
+      schedulesErrorCount={workspace.schedulesErrorCount}
       friendsActive={nav.friendsOpen}
       friendsCount={extras.friendsSnapshot?.friends.length ?? 0}
       friendsOnlineCount={extras.friendsOnlineCount}

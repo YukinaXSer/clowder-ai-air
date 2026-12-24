@@ -675,3 +675,208 @@ func TestSchedulerCancelDuringCheckBlocksWakeForTickAndManual(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCheckBrokenScriptClassifiedAsError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	wd := t.TempDir()
+
+	// 1. Missing command must be CheckStatusError on both Windows (PowerShell exit 1) and Unix (exit 127).
+	resMissing := RunCheck(ctx, store.Schedule{
+		Name:            "missing-cmd",
+		CheckCmd:        "clowder_nonexistent_cmd_xyz_98765",
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{wd},
+	})
+	if resMissing.Status != CheckStatusError {
+		t.Fatalf("expected missing command to be CheckStatusError, got %+v", resMissing)
+	}
+
+	// 2. Broken syntax must be CheckStatusError and strip PowerShell location framing in summary.
+	brokenSyntax := "if [ ; then"
+	if goruntime.GOOS == "windows" {
+		brokenSyntax = "if (1 -eq 1 { Write-Output hi }"
+	}
+	resSyntax := RunCheck(ctx, store.Schedule{
+		Name:            "syntax-err",
+		CheckCmd:        brokenSyntax,
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{wd},
+	})
+	if resSyntax.Status != CheckStatusError {
+		t.Fatalf("expected syntax error to be CheckStatusError, got %+v", resSyntax)
+	}
+	if goruntime.GOOS == "windows" && strings.Contains(strings.ToLower(resSyntax.Summary), "at line:") {
+		t.Fatalf("expected summary to skip PowerShell location line, got %q", resSyntax.Summary)
+	}
+
+	// 3. Explicit exit 1 with plain stderr message stays skipped (no false positive).
+	resPlainSkip := RunCheck(ctx, store.Schedule{
+		Name:            "plain-skip",
+		CheckCmd:        shellStderrExit("still waiting for build", 1),
+		CheckTimeoutSec: 10,
+		ProjectPaths:    []string{wd},
+	})
+	if resPlainSkip.Status != CheckStatusSkipped || resPlainSkip.ExitCode != 1 {
+		t.Fatalf("expected intentional exit 1 to stay skipped, got %+v", resPlainSkip)
+	}
+
+	// 4. Cross-platform unit coverage of exit-1 classification helper.
+	if !isShellExecutionFailureOnExitOne("", "Error: Cannot find module '/tmp/missing.js'\n") {
+		t.Fatalf("expected missing node module on exit 1 to classify as execution failure")
+	}
+	if !isShellExecutionFailureOnExitOne("", "At line:1 char:5\n+ foo\n+ ~~~\nUnexpected token\n    + CategoryInfo          : ParserError\n    + FullyQualifiedErrorId : UnexpectedToken") {
+		t.Fatalf("expected PowerShell ErrorRecord on exit 1 to classify as execution failure")
+	}
+	if isShellExecutionFailureOnExitOne("no updates", "warning: deprecated flag") {
+		t.Fatalf("expected benign warning with stdout on exit 1 to remain skipped")
+	}
+	gotLine := firstMeaningfulCheckErrorLine("At line:1 char:109\n+ ... if [ -f foo\n+        ~\nMissing '(' after 'if' in if statement.\n", 120)
+	if gotLine != "Missing '(' after 'if' in if statement." {
+		t.Fatalf("unexpected meaningful error line: %q", gotLine)
+	}
+}
+
+func TestScheduleCheckFailureNotifiesBoundTopicWithDedupAndRecovery(t *testing.T) {
+	t.Parallel()
+	st, eng, sched := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "子话题定时巡检", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:            "broken-precheck",
+		CronExpr:        "*/5 * * * *",
+		Timezone:        "UTC",
+		Prompt:          "排查异常",
+		CheckCmd:        "clowder_nonexistent_cmd_xyz_98765",
+		CheckTimeoutSec: 10,
+		AgentIDs:        []string{"mock"},
+		TopicMode:       store.ScheduleTopicReuse,
+		TopicID:         tp.ID,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. First failure: surfaces system error message in bound topic and marks topic as error (Inbox-visible).
+	out1, err := sched.RunNowWithOptions(ctx, sc.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out1.Triggered || out1.CheckResult == nil || out1.CheckResult.Status != CheckStatusError {
+		t.Fatalf("expected CheckStatusError on first run, got %+v", out1)
+	}
+	msgs1, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs1) != 1 || msgs1[0].SenderType != store.SenderSystem || msgs1[0].Status != store.StatusError {
+		t.Fatalf("expected 1 system error message in bound topic, got %+v", msgs1)
+	}
+	if !strings.Contains(msgs1[0].Content, "broken-precheck") {
+		t.Fatalf("expected schedule name in notice content, got %q", msgs1[0].Content)
+	}
+	tp1, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tp1.Status != store.TopicError || tp1.AttentionMessageID != msgs1[0].ID {
+		t.Fatalf("expected bound topic TopicError with AttentionMessageID=%s, got status=%s attention=%s", msgs1[0].ID, tp1.Status, tp1.AttentionMessageID)
+	}
+
+	// 2. Repeating identical failure is deduplicated (no spam).
+	out2, err := sched.RunNowWithOptions(ctx, sc.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2.CheckResult == nil || out2.CheckResult.Status != CheckStatusError {
+		t.Fatalf("expected CheckStatusError on repeat run, got %+v", out2)
+	}
+	msgs2, _ := st.ListMessages(ctx, tp.ID, 0)
+	if len(msgs2) != 1 {
+		t.Fatalf("expected identical repeat error to be deduplicated (1 message), got %d", len(msgs2))
+	}
+
+	// 3. New distinct error notifies again.
+	latest, _ := st.GetSchedule(ctx, sc.ID)
+	latest.CheckCmd = shellStderrExit("different failure reason", 2)
+	if _, err := st.UpdateSchedule(ctx, latest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sched.RunNowWithOptions(ctx, sc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	msgs3, _ := st.ListMessages(ctx, tp.ID, 0)
+	if len(msgs3) != 2 || !strings.Contains(msgs3[1].Content, "different failure reason") {
+		t.Fatalf("expected 2nd notice on changed error, got %+v", msgs3)
+	}
+
+	// 4. Recovery (healthy skipped check) clears the schedule-owned TopicError back to TopicIdle.
+	latest, _ = st.GetSchedule(ctx, sc.ID)
+	latest.CheckCmd = shellEchoExit("all clear", 1)
+	if _, err := st.UpdateSchedule(ctx, latest); err != nil {
+		t.Fatal(err)
+	}
+	out4, err := sched.RunNowWithOptions(ctx, sc.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out4.CheckResult == nil || out4.CheckResult.Status != CheckStatusSkipped {
+		t.Fatalf("expected CheckStatusSkipped on recovery, got %+v", out4)
+	}
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Status != store.TopicIdle {
+		t.Fatalf("expected bound topic to auto-clear back to TopicIdle on recovery, got %s (%q)", tpAfter.Status, tpAfter.StatusNote)
+	}
+
+	// 5. Does not clobber pending TopicNeedsReply when notifying a check failure.
+	if _, err := st.UpdateTopicStatus(ctx, tp.ID, store.TopicNeedsReply, "等你拍板", "等你拍板"); err != nil {
+		t.Fatal(err)
+	}
+	latest, _ = st.GetSchedule(ctx, sc.ID)
+	latest.CheckCmd = shellStderrExit("failed while waiting", 2)
+	if _, err := st.UpdateSchedule(ctx, latest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sched.RunNowWithOptions(ctx, sc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	tpNeedsReply, _ := st.GetTopic(ctx, tp.ID)
+	if tpNeedsReply.Status != store.TopicNeedsReply {
+		t.Fatalf("expected TopicNeedsReply to remain intact, got %s", tpNeedsReply.Status)
+	}
+	msgs5, _ := st.ListMessages(ctx, tp.ID, 0)
+	if len(msgs5) != 3 {
+		t.Fatalf("expected 3rd system notice posted even while TopicNeedsReply, got %d", len(msgs5))
+	}
+
+	// 6. ScheduleTopicNew must not create stray topics on check error.
+	topicsBefore, _ := st.ListTopics(ctx)
+	newModeSched, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:            "new-mode-err",
+		CronExpr:        "*/5 * * * *",
+		Timezone:        "UTC",
+		Prompt:          "排查异常",
+		CheckCmd:        shellStderrExit("oops", 2),
+		CheckTimeoutSec: 10,
+		AgentIDs:        []string{"mock"},
+		TopicMode:       store.ScheduleTopicNew,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sched.RunNowWithOptions(ctx, newModeSched.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	topicsAfter, _ := st.ListTopics(ctx)
+	if len(topicsAfter) != len(topicsBefore) {
+		t.Fatalf("expected ScheduleTopicNew error not to spawn stray topics, before=%d after=%d", len(topicsBefore), len(topicsAfter))
+	}
+}

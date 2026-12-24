@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildFriendsNavTitle,
+  buildSchedulesNavTitle,
   shouldShowDataNav,
   shouldShowFriendsNavDot,
+  shouldShowSchedulesErrorDot,
 } from "../src/lib/navRail.ts";
 
 test("shouldShowDataNav hides Shared DB entry when empty unless DataView is currently active", () => {
@@ -58,5 +60,28 @@ test("Issue #249: Cat Friends nav dot only shows for pending requests, not persi
   assert.equal(
     buildFriendsNavTitle({ friendsCount: 0, friendsOnlineCount: 0, friendsPendingCount: 0 }, true),
     "Cat Friends",
+  );
+});
+
+test("Schedules nav dot surfaces active schedule errors when not running", () => {
+  assert.equal(shouldShowSchedulesErrorDot({ schedulesRunning: false, schedulesErrorCount: 0 }), false);
+  assert.equal(shouldShowSchedulesErrorDot({ schedulesRunning: false, schedulesErrorCount: 1 }), true);
+  assert.equal(shouldShowSchedulesErrorDot({ schedulesRunning: true, schedulesErrorCount: 2 }), false);
+
+  assert.equal(
+    buildSchedulesNavTitle({ schedulesCount: 2, schedulesRunning: false, schedulesErrorCount: 1 }, false),
+    "定时任务 · 1 项异常",
+  );
+  assert.equal(
+    buildSchedulesNavTitle({ schedulesCount: 2, schedulesRunning: false, schedulesErrorCount: 2 }, true),
+    "Schedules · 2 errors",
+  );
+  assert.equal(
+    buildSchedulesNavTitle({ schedulesCount: 2, schedulesRunning: true, schedulesErrorCount: 1 }, false),
+    "定时任务 · 2 运行中 · 1 项异常",
+  );
+  assert.equal(
+    buildSchedulesNavTitle({ schedulesCount: 2, schedulesRunning: false, schedulesErrorCount: 0 }, false),
+    "定时任务 · 2",
   );
 });

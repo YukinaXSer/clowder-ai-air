@@ -324,3 +324,172 @@ func (e *Engine) dispatchScheduleQueuedTargets(
 	}
 	return nil
 }
+
+// ScheduleFailureStage categorizes where a scheduled run failed before or during trigger.
+type ScheduleFailureStage string
+
+const (
+	ScheduleFailureStageCheck ScheduleFailureStage = "check"
+	ScheduleFailureStageDir   ScheduleFailureStage = "dir"
+	ScheduleFailureStageRun   ScheduleFailureStage = "run"
+)
+
+const maxScheduleFailureDetailRunes = 600
+
+// NotifyScheduleFailure posts a visible system error notice into a bound reuse topic
+// and transitions an idle topic to TopicError (surfacing in Inbox) without clobbering
+// active work or pending needs_reply attention. Archived or missing topics are skipped.
+func (e *Engine) NotifyScheduleFailure(
+	ctx context.Context,
+	topicID string,
+	sched store.Schedule,
+	stage ScheduleFailureStage,
+	summary string,
+	detail string,
+) (store.Message, bool) {
+	topicID = strings.TrimSpace(topicID)
+	if topicID == "" {
+		return store.Message{}, false
+	}
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil || tp.Archived {
+		return store.Message{}, false
+	}
+
+	loc := e.resolvedLocale(ctx)
+	name := strings.TrimSpace(sched.Name)
+	if name == "" {
+		name = i18n.Pick(loc, "定时任务", "Scheduled Task")
+	}
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		summary = i18n.Pick(loc, "执行失败", "Execution failed")
+	}
+
+	stageHeadline := scheduleFailureHeadline(loc, name, stage)
+	var b strings.Builder
+	b.WriteString("**")
+	b.WriteString(stageHeadline)
+	b.WriteString("**\n\n")
+	b.WriteString(summary)
+
+	trimmedDetail := strings.TrimSpace(detail)
+	if trimmedDetail != "" && trimmedDetail != summary {
+		clipped := clipRunesWithEllipsis(trimmedDetail, maxScheduleFailureDetailRunes)
+		fence := "```"
+		if strings.Contains(clipped, "```") {
+			fence = "````"
+		}
+		b.WriteString("\n\n")
+		b.WriteString(fence)
+		b.WriteString("text\n")
+		b.WriteString(clipped)
+		b.WriteString("\n")
+		b.WriteString(fence)
+	}
+	b.WriteString("\n\n")
+	b.WriteString(i18n.Pick(
+		loc,
+		"本次未唤醒成员；相同错误不再重复提醒，请前往「定时任务」排查或暂停。",
+		"No members were woken. Identical errors will not repeat; inspect or pause this schedule in Schedules.",
+	))
+
+	senderName := i18n.Pick(loc, "定时任务 · ", "Schedule · ") + name
+	msg, err := e.store.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderSystem,
+		SenderName: senderName,
+		Content:    b.String(),
+		ErrorText:  summary,
+		Status:     store.StatusError,
+	})
+	if err != nil {
+		return store.Message{}, false
+	}
+	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: msg})
+
+	if len(e.ActiveAgents(tp.ID)) == 0 && (tp.Status == store.TopicIdle || tp.Status == store.TopicError) {
+		note := formatScheduleFailureTopicNote(loc, name, summary)
+		if updated, uErr := e.store.UpdateTopicStatus(ctx, tp.ID, store.TopicError, note, ""); uErr == nil {
+			e.publishTopicUpdated(updated)
+			return msg, true
+		}
+	}
+	if fresh, fErr := e.store.GetTopic(ctx, tp.ID); fErr == nil {
+		e.publishTopicUpdated(fresh)
+	}
+	return msg, true
+}
+
+// ClearScheduleFailureStatus resets a bound topic from TopicError back to TopicIdle
+// when the same schedule recovers, leaving unrelated errors untouched.
+func (e *Engine) ClearScheduleFailureStatus(ctx context.Context, topicID string, sched store.Schedule) {
+	topicID = strings.TrimSpace(topicID)
+	if topicID == "" {
+		return
+	}
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil || tp.Archived || tp.Status != store.TopicError || len(e.ActiveAgents(tp.ID)) > 0 {
+		return
+	}
+	name := strings.TrimSpace(sched.Name)
+	if !isScheduleFailureTopicNote(tp.StatusNote, name) {
+		return
+	}
+	if updated, uErr := e.store.UpdateTopicStatus(ctx, tp.ID, store.TopicIdle, "", ""); uErr == nil {
+		e.publishTopicUpdated(updated)
+	}
+}
+
+func scheduleFailureHeadline(loc i18n.Locale, name string, stage ScheduleFailureStage) string {
+	switch stage {
+	case ScheduleFailureStageCheck:
+		return i18n.Pick(
+			loc,
+			fmt.Sprintf("定时任务「%s」前置条件脚本执行失败", name),
+			fmt.Sprintf("Schedule %q pre-flight check failed", name),
+		)
+	case ScheduleFailureStageDir:
+		return i18n.Pick(
+			loc,
+			fmt.Sprintf("定时任务「%s」工作目录校验失败", name),
+			fmt.Sprintf("Schedule %q working directory invalid", name),
+		)
+	default:
+		return i18n.Pick(
+			loc,
+			fmt.Sprintf("定时任务「%s」触发失败", name),
+			fmt.Sprintf("Schedule %q failed to trigger", name),
+		)
+	}
+}
+
+func formatScheduleFailureTopicNote(loc i18n.Locale, name, summary string) string {
+	prefix := i18n.Pick(
+		loc,
+		fmt.Sprintf("定时任务「%s」异常：", name),
+		fmt.Sprintf("Schedule %q error: ", name),
+	)
+	return clipRunesWithEllipsis(prefix+summary, 180)
+}
+
+func isScheduleFailureTopicNote(note, schedName string) bool {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return false
+	}
+	if schedName == "" {
+		return strings.HasPrefix(note, "定时任务「") || strings.HasPrefix(note, "Schedule \"")
+	}
+	return strings.HasPrefix(note, fmt.Sprintf("定时任务「%s」异常：", schedName)) ||
+		strings.HasPrefix(note, fmt.Sprintf("Schedule %q error: ", schedName))
+}
+
+func clipRunesWithEllipsis(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return string(runes[:maxRunes]) + "…"
+}

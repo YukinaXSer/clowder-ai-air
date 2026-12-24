@@ -14,8 +14,10 @@ import { WorkingIndicator } from "../ui/WorkingIndicator";
 import { useI18n } from "../lib/i18n";
 import {
   buildFriendsNavTitle,
+  buildSchedulesNavTitle,
   shouldShowDataNav,
   shouldShowFriendsNavDot,
+  shouldShowSchedulesErrorDot,
 } from "../lib/navRail";
 import "./NavRail.css";
 
@@ -33,6 +35,7 @@ interface NavRailProps {
   schedulesActive: boolean;
   schedulesCount?: number;
   schedulesRunning?: boolean;
+  schedulesErrorCount?: number;
   friendsActive?: boolean;
   friendsCount?: number;
   friendsOnlineCount?: number;
@@ -61,6 +64,7 @@ function buildNavRailTitles(props: NavRailProps, isEn: boolean) {
     dataLivePulse = false,
     schedulesCount = 0,
     schedulesRunning = false,
+    schedulesErrorCount = 0,
     friendsCount = 0,
     friendsOnlineCount = 0,
     friendsPendingCount = 0,
@@ -96,17 +100,10 @@ function buildNavRailTitles(props: NavRailProps, isEn: boolean) {
       : dataCount > 0
         ? `共享数据 · ${dataCount} 张表${dataLivePulse ? "（刚有写入）" : ""}`
         : "猫猫共享 SQLite 数据（只读）",
-    schedulesTitle: isEn
-      ? schedulesRunning
-        ? `Schedules · ${schedulesCount || 1} running`
-        : schedulesCount > 0
-          ? `Schedules · ${schedulesCount}`
-          : "Schedules"
-      : schedulesRunning
-        ? `定时任务 · ${schedulesCount || 1} 运行中`
-        : schedulesCount > 0
-          ? `定时任务 · ${schedulesCount}`
-          : "定时任务（自动唤醒话题与执行记录）",
+    schedulesTitle: buildSchedulesNavTitle(
+      { schedulesCount, schedulesRunning, schedulesErrorCount },
+      isEn,
+    ),
     friendsTitle: buildFriendsNavTitle(
       { friendsCount, friendsOnlineCount, friendsPendingCount },
       isEn,
@@ -219,6 +216,9 @@ function NavRailTools({
       >
         <Clock size={16} strokeWidth={1.85} />
         {props.schedulesRunning && <WorkingIndicator size={10} className="nav-rail-working" />}
+        {shouldShowSchedulesErrorDot(props) && (
+          <span className="nav-rail-dot is-error" aria-hidden="true" />
+        )}
       </button>
       {props.onOpenFriends && (
         <button

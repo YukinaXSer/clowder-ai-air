@@ -206,7 +206,7 @@ func classifyCheckResult(res CheckResult, ctxErr, runErr error, timeoutSec int) 
 	if errors.As(runErr, &exitErr) {
 		code := exitErr.ExitCode()
 		res.ExitCode = code
-		if code == 1 {
+		if code == 1 && !isShellExecutionFailureOnExitOne(res.Stdout, res.Stderr) {
 			res.Status = CheckStatusSkipped
 			if line := firstCheckLine(res.Stdout, 120); line != "" {
 				res.Summary = line
@@ -218,14 +218,18 @@ func classifyCheckResult(res CheckResult, ctxErr, runErr error, timeoutSec int) 
 			return res
 		}
 		res.Status = CheckStatusError
-		detail := firstCheckLine(res.Stderr, 120)
+		detail := firstMeaningfulCheckErrorLine(res.Stderr, 120)
 		if detail == "" {
 			detail = firstCheckLine(res.Stdout, 120)
 		}
+		prefix := fmt.Sprintf("脚本异常（退出码 %d）", code)
+		if code == 1 {
+			prefix = "脚本执行失败（退出码 1）"
+		}
 		if detail != "" {
-			res.Summary = fmt.Sprintf("脚本异常（退出码 %d）：%s", code, detail)
+			res.Summary = fmt.Sprintf("%s：%s", prefix, detail)
 		} else {
-			res.Summary = fmt.Sprintf("脚本异常（退出码 %d）", code)
+			res.Summary = prefix
 		}
 		return res
 	}
@@ -233,6 +237,91 @@ func classifyCheckResult(res CheckResult, ctxErr, runErr error, timeoutSec int) 
 	res.ExitCode = -1
 	res.Summary = fmt.Sprintf("启动检查脚本失败：%s", firstCheckLine(runErr.Error(), 120))
 	return res
+}
+
+// isShellExecutionFailureOnExitOne distinguishes a broken check script (syntax error,
+// missing command/script, unhandled PowerShell/interpreter exception) from an intentional
+// condition-not-met `exit 1`. Windows PowerShell reports parser/runtime/command-not-found
+// failures with exit code 1 rather than POSIX 2/126/127.
+func isShellExecutionFailureOnExitOne(stdout, stderr string) bool {
+	errTrim := strings.TrimSpace(stderr)
+	if errTrim == "" {
+		return false
+	}
+	lower := strings.ToLower(errTrim)
+
+	// PowerShell ErrorRecord markers are emitted on parser errors, missing commands/scripts,
+	// parameter binding failures, and unhandled `throw` / terminating errors.
+	psFailureMarkers := []string{
+		"fullyqualifiederrorid",
+		"categoryinfo",
+		"commandnotfoundexception",
+		"parentcontainserrorrecordexception",
+		"parsererror",
+		"is not recognized as the name of a cmdlet",
+		"项识别为 cmdlet",
+	}
+	for _, marker := range psFailureMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+
+	// Cross-platform interpreter / missing entrypoint failures when stdout is empty.
+	if strings.TrimSpace(stdout) == "" {
+		interpreterFailureMarkers := []string{
+			"command not found",
+			"is not recognized as an internal or external command",
+			"不是内部或外部命令",
+			"no such file or directory",
+			"cannot find module",
+			"cannot open file",
+			"syntaxerror:",
+			"traceback (most recent call last):",
+			"permission denied",
+		}
+		for _, marker := range interpreterFailureMarkers {
+			if strings.Contains(lower, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// firstMeaningfulCheckErrorLine picks the first human-readable error line from stderr,
+// skipping PowerShell source-location framing lines (`At line:...`, `+ ...`, `+ ~~~`).
+func firstMeaningfulCheckErrorLine(text string, maxRunes int) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if isPowerShellLocationNoiseLine(line) {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > maxRunes {
+			return string(runes[:maxRunes]) + "…"
+		}
+		return line
+	}
+	return firstCheckLine(text, maxRunes)
+}
+
+func isPowerShellLocationNoiseLine(line string) bool {
+	lower := strings.ToLower(line)
+	if strings.HasPrefix(lower, "at line:") || strings.HasPrefix(line, "所在位置 ") || strings.HasPrefix(line, "所在位置:") {
+		return true
+	}
+	if strings.HasPrefix(line, "+ ") {
+		return true
+	}
+	return false
 }
 
 func firstCheckLine(text string, maxRunes int) string {

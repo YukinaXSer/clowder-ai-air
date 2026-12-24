@@ -114,6 +114,10 @@
   background: var(--green);
 }
 
+.nav-rail-dot.is-error {
+  background: var(--danger);
+}
+
 .nav-rail-working {
   position: absolute;
   top: 3px;

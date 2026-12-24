@@ -373,10 +373,36 @@ func (s *Scheduler) finishCanceledCheck(ctx context.Context, sc store.Schedule, 
 	return RunOutcome{Triggered: false, CheckResult: &res}
 }
 
+func resolveScheduleFailureTopicID(sc store.Schedule) string {
+	if sc.TopicMode != store.ScheduleTopicReuse {
+		return ""
+	}
+	if id := strings.TrimSpace(sc.TopicID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(sc.LastTopicID)
+}
+
+func shouldNotifyScheduleFailure(prevStatus, prevSummary, nextSummary string) bool {
+	if prevStatus != "error" {
+		return true
+	}
+	return strings.TrimSpace(prevSummary) != strings.TrimSpace(nextSummary)
+}
+
+func checkFailureDetail(res CheckResult) string {
+	if s := strings.TrimSpace(res.Stderr); s != "" {
+		return s
+	}
+	return strings.TrimSpace(res.Stdout)
+}
+
 func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual bool, skipCheck bool, triggerAt time.Time) (RunOutcome, error) {
 	runAt := triggerAt.UTC()
 	var checkOut string
 	var checkResPtr *CheckResult
+	prevRunStatus := sc.LastStatus
+	prevRunError := sc.LastError
 
 	validPaths, dirErr := ValidateProjectPaths(sc.ProjectPaths)
 	if dirErr != nil {
@@ -392,6 +418,9 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 			_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, res.Status, res.Summary)
 		}
 		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", msg, sc.LastTopicID, "")
+		if s.engine != nil && shouldNotifyScheduleFailure(prevRunStatus, prevRunError, msg) {
+			s.engine.NotifyScheduleFailure(ctx, resolveScheduleFailureTopicID(sc), sc, engine.ScheduleFailureStageDir, msg, "")
+		}
 		s.publishChanged()
 		return RunOutcome{Triggered: false, CheckResult: checkResPtr}, dirErr
 	}
@@ -455,6 +484,11 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 			sc = latest
 		}
 
+		prevCheckStatus := sc.LastCheckStatus
+		prevCheckSummary := sc.LastCheckSummary
+		prevRunStatus = sc.LastStatus
+		prevRunError = sc.LastError
+
 		checkResPtr = &res
 		_ = s.store.UpdateScheduleCheckState(ctx, sc.ID, runAt, res.Status, res.Summary)
 		s.publishChanged()
@@ -462,8 +496,14 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 		if res.Status != CheckStatusMatched {
 			if res.Status == CheckStatusError {
 				applog.Warn("scheduler", "check.error", "id", applog.ShortID(sc.ID), "name", sc.Name, "exit", res.ExitCode, "summary", res.Summary)
+				if s.engine != nil && shouldNotifyScheduleFailure(prevCheckStatus, prevCheckSummary, res.Summary) {
+					s.engine.NotifyScheduleFailure(ctx, resolveScheduleFailureTopicID(sc), sc, engine.ScheduleFailureStageCheck, res.Summary, checkFailureDetail(res))
+				}
 			} else {
 				applog.Info("scheduler", "check.skipped", "id", applog.ShortID(sc.ID), "name", sc.Name, "exit", res.ExitCode, "durMs", res.DurationMS)
+				if prevCheckStatus == CheckStatusError && s.engine != nil {
+					s.engine.ClearScheduleFailureStatus(ctx, resolveScheduleFailureTopicID(sc), sc)
+				}
 			}
 			return RunOutcome{Triggered: false, CheckResult: checkResPtr}, nil
 		}
@@ -479,6 +519,8 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 		}
 		if latest.ID != "" {
 			sc = latest
+			prevRunStatus = sc.LastStatus
+			prevRunError = sc.LastError
 		}
 	}
 
@@ -493,6 +535,13 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 			lastTopicID = sc.LastTopicID
 		}
 		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", err.Error(), lastTopicID, "")
+		if s.engine != nil && shouldNotifyScheduleFailure(prevRunStatus, prevRunError, err.Error()) {
+			targetTopicID := strings.TrimSpace(tp.ID)
+			if targetTopicID == "" {
+				targetTopicID = resolveScheduleFailureTopicID(sc)
+			}
+			s.engine.NotifyScheduleFailure(ctx, targetTopicID, sc, engine.ScheduleFailureStageRun, err.Error(), "")
+		}
 		s.publishChanged()
 		return RunOutcome{Triggered: false, CheckResult: checkResPtr, Topic: tp, Message: msg}, err
 	}
