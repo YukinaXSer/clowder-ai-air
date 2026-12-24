@@ -78,11 +78,15 @@ func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
 func (t *browserTab) live() bool { return t.host.tabs[t.TabID] == t }
 
 func (t *browserTab) emit() {
-	if t.live() {
-		t.ManagedCount = t.host.managedCount()
-		t.host.bridge.emitSSE("browser_state", t.browserState)
-		t.changed()
+	if !t.live() {
+		return
 	}
+	t.Rev = t.host.nextRev()
+	t.ManagedCount = t.host.managedCount()
+	if t.host.bridge != nil {
+		t.host.bridge.emitSSE("browser_state", t.browserState)
+	}
+	t.changed()
 }
 
 func (t *browserTab) fail(err error) {
@@ -309,28 +313,29 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		if t == nil {
 			if h.userCount() >= 3 {
-				s := browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
-				h.bridge.emitSSE("browser_state", s)
-				return s, nil
+				return browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}, nil
 			}
 			t = &browserTab{host: h, browserState: browserState{TabID: c.TabID, TopicID: c.TopicID}, used: time.Now()}
 			h.addTab(t)
 		}
 		t.pinned = c.Pinned
 		if t.web != nil && c.Action == "create" {
-			return t.browserState, nil
+			return t.snapshot(), nil
 		}
 		t.URL = u
 		t.Loading = true
 		t.Error = ""
-		t.emit()
 		if t.web != nil {
 			err = t.navigate()
 		} else if err = h.start(); err == nil {
 			err = t.create()
 		}
-		t.fail(err)
-		return t.browserState, err
+		if err != nil {
+			t.fail(err)
+			return t.browserState, err
+		}
+		t.emit()
+		return t.browserState, nil
 	case "hide", "present":
 		if c.Seq <= h.view.Seq {
 			return empty, nil
@@ -339,16 +344,23 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		return empty, h.layout()
 	case "pause", "resume", "keep":
 		return h.control(t, c.Action)
-	case "list":
-		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
-	case "clean_managed":
-		h.reap(browserRequest{Type: "clean_all"})
-		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+	case "list", "clean_managed":
+		if c.Action == "clean_managed" {
+			h.reap(browserRequest{Type: "clean_all"})
+		}
+		return browserState{Rev: h.rev, ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
 	case "stop":
 		if t == nil || t.web == nil {
 			return empty, nil
 		}
-		return t.browserState, t.web.call(43)
+		if err := t.web.call(43); err != nil {
+			return empty, err
+		}
+		if t.Loading {
+			t.Loading = false
+			t.emit()
+		}
+		return t.snapshot(), nil
 	case "destroy":
 		if t != nil {
 			if t == h.active {
@@ -362,13 +374,16 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return empty, nil
 		}
 		t.pinned = c.Pinned
-		return t.browserState, nil
+		return t.snapshot(), nil
 	}
 	slot, ok := map[string]int{"reload": 31, "back": 40, "forward": 41}[c.Action]
 	if !ok || t == nil || t.web == nil {
 		return empty, fmt.Errorf("invalid browser command or missing tab")
 	}
-	return t.browserState, t.web.call(slot)
+	if err := t.web.call(slot); err != nil {
+		return empty, err
+	}
+	return t.snapshot(), nil
 }
 
 func (t *browserTab) navigate() error {

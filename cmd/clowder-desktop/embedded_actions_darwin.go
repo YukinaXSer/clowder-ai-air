@@ -37,7 +37,8 @@ func (t *browserTab) wakePlatform() error {
 }
 func (t *browserTab) finishPlatform() {}
 func (t *browserTab) fail(err error) {
-	if err != nil {
+	if err != nil && t.live() {
+		t.Loading = false
 		t.Error = err.Error()
 		t.emit()
 	}

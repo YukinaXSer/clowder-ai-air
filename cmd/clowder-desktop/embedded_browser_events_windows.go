@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -143,13 +144,15 @@ func (t *browserTab) startNavigation(a *wvObject) error {
 	}
 	u, err := t.host.target(raw)
 	if err != nil {
-		t.Loading = false
-		t.fail(err)
-		return a.call(8, 1)
+		cancelErr := a.call(8, 1)
+		t.fail(errors.Join(err, cancelErr))
+		return nil
 	}
-	if err = a.call(9, uintptr(unsafe.Pointer(&t.NavigationID))); err != nil {
+	var navID uint64
+	if err = a.call(9, uintptr(unsafe.Pointer(&navID))); err != nil {
 		return err
 	}
+	t.NavigationID = navID
 	t.URL = u
 	t.Loading = true
 	t.Error = ""

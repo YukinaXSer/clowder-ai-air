@@ -115,6 +115,13 @@ function BrowserTabContent({
       topicId={topicId}
       agents={agents}
       windowFixed={windowFixed}
+      onPendingUrl={(url) =>
+        applyTopicWorkbench(
+          topicId,
+          (curr) => ({ ...curr, tabs: curr.tabs.map((t) => (t.id === tab.id ? { ...t, url, title: url } : t)) }),
+          false,
+        )
+      }
       onReleased={(id) => {
         for (const [topic, state] of Object.entries(workbenchByTopicRef.current)) {
           const matched = state.tabs.find((t) => t.id === id);

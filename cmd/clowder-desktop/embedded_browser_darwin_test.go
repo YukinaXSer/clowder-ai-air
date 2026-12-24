@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 	"unsafe"
@@ -326,6 +327,145 @@ func TestDarwinConsoleReadsNativeStore(t *testing.T) {
 	}
 	if out["text"] != `[{"type":"error","text":"err1"}]` {
 		t.Fatalf("unexpected console logs: %v", out["text"])
+	}
+}
+
+func TestDarwinMonotonicRevAndSyncControl(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	h := &browserHost{
+		native:    fn,
+		tabs:      map[string]*browserTab{},
+		relayHost: relayHost{collaboration: true, selected: map[string]int{}},
+	}
+	defer h.shutdown()
+
+	// Empty list returns rev: 0 and managedCount: 0 explicitly.
+	emptyList, err := h.command(browserCommand{Action: "list"})
+	if err != nil || emptyList.Rev != 0 || emptyList.ManagedCount != 0 || len(emptyList.Tabs) != 0 {
+		t.Fatalf("unexpected empty list: %+v err=%v", emptyList, err)
+	}
+	raw, err := json.Marshal(emptyList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if string(decoded["rev"]) != "0" || string(decoded["managedCount"]) != "0" || string(decoded["tabs"]) != "[]" {
+		t.Fatalf("unexpected empty list json: %s", raw)
+	}
+
+	// Create user tab and verify monotonic rev across stop/reload/control/clean_managed.
+	u1, err := h.command(browserCommand{Action: "create", TabID: "u1", URL: "https://example.org/", TopicID: "t1"})
+	if err != nil || u1.Rev == 0 || !u1.Loading {
+		t.Fatalf("unexpected create state: %+v err=%v", u1, err)
+	}
+	stopped, err := h.command(browserCommand{Action: "stop", TabID: "u1"})
+	if err != nil || stopped.Loading || stopped.Rev <= u1.Rev {
+		t.Fatalf("stop must advance rev when loading changes: prev=%+v stopped=%+v err=%v", u1, stopped, err)
+	}
+	stoppedAgain, err := h.command(browserCommand{Action: "stop", TabID: "u1"})
+	if err != nil || stoppedAgain.Rev != stopped.Rev || stoppedAgain.Loading != stopped.Loading {
+		t.Fatalf("idempotent stop changed rev/state: first=%+v second=%+v", stopped, stoppedAgain)
+	}
+	reloaded, err := h.command(browserCommand{Action: "reload", TabID: "u1"})
+	if err != nil || !reloaded.Loading || reloaded.Rev <= stopped.Rev {
+		t.Fatalf("reload must advance rev with loading=true: prev=%+v reloaded=%+v err=%v", stopped, reloaded, err)
+	}
+
+	// Control emits synchronously and returns the same rev as tab state.
+	paused, err := h.command(browserCommand{Action: "pause", TabID: "u1"})
+	if err != nil || !paused.Paused || paused.Rev != h.tabs["u1"].Rev || paused.Rev <= reloaded.Rev {
+		t.Fatalf("control pause must return emitted rev: got=%+v tab=%+v err=%v", paused, h.tabs["u1"].browserState, err)
+	}
+
+	// Managed tab creation + clean_managed advances rev and serializes managedCount: 0.
+	mReq := browserRequest{Type: "call", SessionID: "s1", TopicID: "t1", Tool: "browser_navigate"}
+	mReq.Args.URL = "https://managed.example/"
+	mt, err := h.newManaged(mReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.selected["s1"] = mt.BrowserID
+	// Reading u1 state after managed tab exists must not reuse u1's old rev with a new managedCount.
+	u1StateWithManaged, err := h.command(browserCommand{Action: "state", TabID: "u1"})
+	if err != nil || u1StateWithManaged.ManagedCount != 1 || u1StateWithManaged.Rev <= paused.Rev {
+		t.Fatalf("state after managed count change must carry newer rev: prev=%+v got=%+v", paused, u1StateWithManaged)
+	}
+
+	cleaned, err := h.command(browserCommand{Action: "clean_managed"})
+	if err != nil || cleaned.ManagedCount != 0 || cleaned.Rev <= u1StateWithManaged.Rev {
+		t.Fatalf("clean_managed did not advance rev or clear managedCount: %+v err=%v", cleaned, err)
+	}
+	if len(cleaned.Tabs) != 1 || cleaned.Tabs[0].Rev != cleaned.Rev || cleaned.Tabs[0].ManagedCount != 0 {
+		t.Fatalf("snapshot tab rev/managedCount mismatch after clean_managed: %+v", cleaned.Tabs)
+	}
+
+	// clean_managed that only clears h.selected still advances rev.
+	h.selected["s2"] = h.tabs["u1"].BrowserID
+	revBeforeSelectedClean := h.rev
+	cleanedSel, err := h.command(browserCommand{Action: "clean_managed"})
+	if err != nil || len(h.selected) != 0 || cleanedSel.Rev <= revBeforeSelectedClean {
+		t.Fatalf("clean_managed clearing selected only must advance rev: before=%d got=%+v err=%v", revBeforeSelectedClean, cleanedSel, err)
+	}
+
+	// Create failure does not leave Loading=true or omit Error.
+	fn.failCreate = true
+	failed, err := h.command(browserCommand{Action: "create", TabID: "u2", URL: "https://fail.example/"})
+	if err == nil || failed.Loading || failed.Error == "" || failed.Rev <= cleanedSel.Rev {
+		t.Fatalf("expected failed create with Loading=false and newer rev, got state=%+v err=%v", failed, err)
+	}
+}
+
+func TestDarwinOneShotFrontAndKeepLimitDoNotDivergeOnSameRev(t *testing.T) {
+	ch := make(chan bridgeSSEEvent, 16)
+	h := &browserHost{
+		native: newFakeDarwinBrowserNative(),
+		tabs:   map[string]*browserTab{},
+		bridge: &desktopBridge{clients: map[chan bridgeSSEEvent]struct{}{ch: {}}},
+	}
+	defer h.shutdown()
+
+	r := browserRequest{SessionID: "one", TopicID: "t"}
+	r.Args.URL = "https://example.org/"
+	r.Args.Front = true
+	tab, err := h.newManaged(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evState := <-ch
+	if evState.Name != "browser_state" {
+		t.Fatalf("expected browser_state first, got %s", evState.Name)
+	}
+	stSSE := evState.Data.(browserState)
+	evFront := <-ch
+	if evFront.Name != "browser_front" {
+		t.Fatalf("expected one-shot browser_front event, got %s", evFront.Name)
+	}
+	st, err := h.command(browserCommand{Action: "state", TabID: tab.TabID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stSSE.Rev != st.Rev || stSSE.Front != st.Front || st.Front {
+		t.Fatalf("same rev diverged on front: sse=%+v state=%+v", stSSE, st)
+	}
+
+	for _, id := range []string{"u1", "u2", "u3"} {
+		if _, err := h.command(browserCommand{Action: "create", TabID: id, URL: r.Args.URL}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep, err := h.command(browserCommand{Action: "keep", TabID: tab.TabID})
+	if err != nil || len(keep.Limit) == 0 {
+		t.Fatalf("expected full keep limit response: keep=%+v err=%v", keep, err)
+	}
+	stAfter, err := h.command(browserCommand{Action: "state", TabID: tab.TabID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keep.Rev == stAfter.Rev && len(keep.Limit) != len(stAfter.Limit) {
+		t.Fatalf("same rev diverged on limit: keep=%+v state=%+v", keep, stAfter)
 	}
 }
 

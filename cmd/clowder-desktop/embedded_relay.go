@@ -26,12 +26,26 @@ type relayHost struct {
 	collaboration bool
 	lifetime      context.Context
 	seq           int
+	rev           uint64
 	selected      map[string]int
 	stop          context.CancelFunc
 	dispatch      func(func())
 	status        chan struct{}
 	backend       func() string
 }
+
+func (h *browserHost) nextRev() uint64 {
+	h.rev++
+	return h.rev
+}
+
+func (t *browserTab) snapshot() browserState {
+	s := t.browserState
+	s.Rev = t.host.rev
+	s.ManagedCount = t.host.managedCount()
+	return s
+}
+
 type browserMap = map[string]any
 
 func (h *browserHost) connect(s *desktopShell) {
@@ -226,12 +240,9 @@ func (h *browserHost) managedCount() int {
 	return len(h.tabs) - h.userCount()
 }
 func (h *browserHost) snapshotTabs() []browserState {
-	mc := h.managedCount()
 	out := make([]browserState, 0, len(h.tabs))
 	for _, t := range h.tabs {
-		s := t.browserState
-		s.ManagedCount = mc
-		out = append(out, s)
+		out = append(out, t.snapshot())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].BrowserID < out[j].BrowserID })
 	return out
@@ -242,10 +253,13 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 	}
 	if action == "keep" && t.Owner != "" {
 		if h.userCount() >= 3 {
-			s := t.browserState
-			s.ManagedCount = h.managedCount()
-			s.Limit = h.choices()
-			return s, nil
+			return browserState{
+				TabID:        t.TabID,
+				Owner:        t.Owner,
+				URL:          t.URL,
+				ManagedCount: h.managedCount(),
+				Limit:        h.choices(),
+			}, nil
 		}
 		t.Owner = ""
 		t.scheduleSuspend()
@@ -254,7 +268,6 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 	if t.Paused || action == "keep" {
 		t.stopCollabHold()
 	}
-	defer t.emit()
 	if t.Paused && t.cancel != nil {
 		t.cancel()
 	}
@@ -267,7 +280,7 @@ func (h *browserHost) control(t *browserTab, action string) (browserState, error
 		t.Operator = ""
 		t.endCapture()
 	}
-	t.ManagedCount = h.managedCount()
+	t.emit()
 	return t.browserState, err
 }
 
@@ -342,6 +355,8 @@ func (t *browserTab) detachRelay() {
 			delete(t.host.selected, sid)
 		}
 	}
+	t.Rev = t.host.nextRev()
+	t.ManagedCount = t.host.managedCount()
 	if t.host.bridge != nil {
 		t.host.bridge.emitSSE("browser_closed", t.browserState)
 	}

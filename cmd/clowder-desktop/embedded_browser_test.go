@@ -1,6 +1,31 @@
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestBrowserStateZeroValueSerialization(t *testing.T) {
+	raw, err := json.Marshal(browserState{Tabs: []browserState{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key, want string
+	}{
+		{"rev", "0"},
+		{"managedCount", "0"},
+		{"tabs", "[]"},
+	} {
+		if string(m[tc.key]) != tc.want {
+			t.Fatalf("field %q = %s, want %s (full=%s)", tc.key, m[tc.key], tc.want, raw)
+		}
+	}
+}
 
 func TestBrowserOnlyHTTP(t *testing.T) {
 	for _, u := range []string{"https://example.org/?a=1", "http://127.0.0.1:1234", "http://intranet/"} {

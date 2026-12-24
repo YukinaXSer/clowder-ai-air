@@ -256,7 +256,7 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 		t.Fatalf("unexpected clean_managed result: %+v userCount=%d err=%v", cleaned, h.userCount(), err)
 	}
 
-	// Empty host snapshot serializes "tabs":[] instead of omitting the field.
+	// Empty host snapshot serializes "tabs":[], "rev":0, and "managedCount":0 explicitly.
 	emptyHost := &browserHost{tabs: map[string]*browserTab{}}
 	emptyList, err := emptyHost.command(browserCommand{Action: "list"})
 	if err != nil {
@@ -273,8 +273,21 @@ func TestEmbeddedBrowserTopicCollabHoldAndKeepLimit(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if string(decoded["tabs"]) != "[]" {
-		t.Fatalf("expected empty list to serialize tabs as [], got %s", decoded["tabs"])
+	if string(decoded["tabs"]) != "[]" || string(decoded["rev"]) != "0" || string(decoded["managedCount"]) != "0" {
+		t.Fatalf("expected empty list to serialize tabs=[], rev=0, managedCount=0, got %s", raw)
+	}
+
+	// control() emits synchronously and returns the same rev as tab state.
+	paused, err := h.control(user, "pause")
+	if err != nil || paused.Rev == 0 || paused.Rev != user.Rev {
+		t.Fatalf("control pause must return emitted rev: got=%+v tab=%+v err=%v", paused, user.browserState, err)
+	}
+	// clean_managed clearing only selected still advances rev.
+	h.selected["stale-session"] = user.BrowserID
+	revBefore := h.rev
+	cleanedSel, err := h.command(browserCommand{Action: "clean_managed"})
+	if err != nil || len(h.selected) != 0 || cleanedSel.Rev <= revBefore || cleanedSel.ManagedCount != 0 {
+		t.Fatalf("clean_managed clearing selected only must advance rev: before=%d got=%+v err=%v", revBefore, cleanedSel, err)
 	}
 }
 

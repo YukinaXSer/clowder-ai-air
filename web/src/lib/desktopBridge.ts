@@ -116,6 +116,16 @@ function isLoopbackBridgeURL(raw: string): boolean {
   }
 }
 
+const BRIDGE_BOOL_FLAGS = [
+  "supportsUpdate",
+  "supportsFileDrop",
+  "supportsBadge",
+  "supportsQuickBrowser",
+  "supportsSystemControls",
+  "supportsPluginAuth",
+  "customTitlebar",
+] as const;
+
 function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -123,32 +133,12 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   const token = typeof obj.token === "string" ? obj.token.trim() : "";
   const platform = typeof obj.platform === "string" ? obj.platform : "";
   const canOpenSettings = Boolean(obj.canOpenSettings);
-  if (!bridgeUrl || !token || !isLoopbackBridgeURL(bridgeUrl)) {
-    return null;
-  }
+  if (!bridgeUrl || !token || !isLoopbackBridgeURL(bridgeUrl)) return null;
   const out: DesktopBridgeInfo = { bridgeUrl, token, platform, canOpenSettings };
   if (obj.freshReset === true) out.freshReset = true;
-  if (typeof obj.supportsUpdate === "boolean") {
-    out.supportsUpdate = obj.supportsUpdate;
-  }
-  if (typeof obj.supportsFileDrop === "boolean") {
-    out.supportsFileDrop = obj.supportsFileDrop;
-  }
-  if (typeof obj.supportsBadge === "boolean") {
-    out.supportsBadge = obj.supportsBadge;
-  }
   if (obj.supportsEmbeddedBrowser === true) out.supportsEmbeddedBrowser = true;
-  if (typeof obj.supportsQuickBrowser === "boolean") {
-    out.supportsQuickBrowser = obj.supportsQuickBrowser;
-  }
-  if (typeof obj.supportsSystemControls === "boolean") {
-    out.supportsSystemControls = obj.supportsSystemControls;
-  }
-  if (typeof obj.supportsPluginAuth === "boolean") {
-    out.supportsPluginAuth = obj.supportsPluginAuth;
-  }
-  if (typeof obj.customTitlebar === "boolean") {
-    out.customTitlebar = obj.customTitlebar;
+  for (const key of BRIDGE_BOOL_FLAGS) {
+    if (typeof obj[key] === "boolean") out[key] = obj[key];
   }
   return out;
 }
@@ -237,75 +227,36 @@ export function getDesktopBridgeInfo(): DesktopBridgeInfo | null {
   return cachedBridge;
 }
 
-export function isDesktopApp(): boolean {
-  return getDesktopBridgeInfo() !== null;
-}
+export const isDesktopApp = (): boolean => getDesktopBridgeInfo() !== null;
+export const hasCustomDesktopTitlebar = (): boolean => Boolean(getDesktopBridgeInfo()?.customTitlebar);
+export const supportsDesktopFileDrop = (): boolean => Boolean(getDesktopBridgeInfo()?.supportsFileDrop);
+export const supportsDesktopQuickBrowser = (): boolean => Boolean(getDesktopBridgeInfo()?.supportsQuickBrowser);
+export const supportsDesktopSystemControls = (): boolean => Boolean(getDesktopBridgeInfo()?.supportsSystemControls);
+export const supportsDesktopPluginAuth = (): boolean => Boolean(getDesktopBridgeInfo()?.supportsPluginAuth);
+export const getDesktopPlatform = (): string => getDesktopBridgeInfo()?.platform ?? "";
 
-export function hasCustomDesktopTitlebar(): boolean {
-  return Boolean(getDesktopBridgeInfo()?.customTitlebar);
-}
-
-export function supportsDesktopFileDrop(): boolean {
-  return Boolean(getDesktopBridgeInfo()?.supportsFileDrop);
-}
-
-export function supportsDesktopQuickBrowser(): boolean {
-  return Boolean(getDesktopBridgeInfo()?.supportsQuickBrowser);
-}
-
-export function supportsDesktopSystemControls(): boolean {
-  return Boolean(getDesktopBridgeInfo()?.supportsSystemControls);
-}
-
-export function supportsDesktopPluginAuth(): boolean {
-  return Boolean(getDesktopBridgeInfo()?.supportsPluginAuth);
-}
-
-export interface DesktopPluginAuthResult {
-  ok: boolean;
-  cancelled?: boolean;
-  capturedAt?: string;
-}
+export interface DesktopPluginAuthResult { ok: boolean; cancelled?: boolean; capturedAt?: string; }
 
 async function captureDesktopPluginAuthRequest(body: Record<string, unknown>): Promise<DesktopPluginAuthResult> {
-  const res = await bridgeFetch("/plugin-auth/capture", {
-    method: "POST",
-    body,
-  });
-  if (!res) {
-    throw new Error(tr("当前环境不支持内置浏览器登录", "Built-in browser sign-in is unavailable here"));
-  }
+  const res = await bridgeFetch("/plugin-auth/capture", { method: "POST", body });
+  if (!res) throw new Error(tr("当前环境不支持内置浏览器登录", "Built-in browser sign-in is unavailable here"));
   const data = (await res.json().catch(() => ({}))) as Partial<DesktopPluginAuthResult> & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || tr("登录失败", "Sign-in failed"));
-  }
-  return {
-    ok: Boolean(data.ok),
-    cancelled: Boolean(data.cancelled),
-    capturedAt: typeof data.capturedAt === "string" ? data.capturedAt : undefined,
-  };
+  if (!res.ok) throw new Error(data.error || tr("登录失败", "Sign-in failed"));
+  return { ok: Boolean(data.ok), cancelled: Boolean(data.cancelled), capturedAt: typeof data.capturedAt === "string" ? data.capturedAt : undefined };
 }
 
-export function captureDesktopPluginSourceAuth(
-  pluginId: string,
-  sourceId: string,
-): Promise<DesktopPluginAuthResult> {
-  return captureDesktopPluginAuthRequest({ kind: "plugin_source", pluginId, sourceId });
-}
+export const captureDesktopPluginSourceAuth = (pluginId: string, sourceId: string): Promise<DesktopPluginAuthResult> =>
+  captureDesktopPluginAuthRequest({ kind: "plugin_source", pluginId, sourceId });
 
-export function captureDesktopFeedbackAuth(pluginId: string): Promise<DesktopPluginAuthResult> {
-  return captureDesktopPluginAuthRequest({ kind: "feedback", pluginId });
-}
-
-export function getDesktopPlatform(): string {
-  return getDesktopBridgeInfo()?.platform ?? "";
-}
+export const captureDesktopFeedbackAuth = (pluginId: string): Promise<DesktopPluginAuthResult> =>
+  captureDesktopPluginAuthRequest({ kind: "feedback", pluginId });
 
 /** Test-only override hook for simulating desktop bridge in unit tests. */
 export function setDesktopBridgeForTest(info: DesktopBridgeInfo | null): void {
   cachedBridge = info;
   applyDesktopChromeDataset(info);
   closeSharedDesktopBridgeES();
+  browserRevLedger.reset();
 }
 
 export async function desktopBridgeFetch(
@@ -340,90 +291,64 @@ async function bridgeFetch(
   }
 }
 
-export async function fetchDesktopNotificationPermission(): Promise<NativePermissionState> {
-  const res = await bridgeFetch("/permission", { method: "GET" });
-  if (!res || !res.ok) return "unsupported";
-  try {
-    const data = (await res.json()) as { state?: unknown };
-    return normalizePermissionState(data?.state);
-  } catch {
-    return "unsupported";
-  }
-}
-
-export async function requestDesktopNativePermission(): Promise<NativePermissionState> {
-  const res = await bridgeFetch("/permission/request", { method: "POST" });
-  if (!res || !res.ok) return "unsupported";
-  try {
-    const data = (await res.json()) as { state?: unknown };
-    return normalizePermissionState(data?.state);
-  } catch {
-    return "unsupported";
-  }
-}
-
-export async function sendDesktopNativeNotification(
-  payload: DesktopNotificationPayload,
-): Promise<boolean> {
-  const res = await bridgeFetch("/notify", { method: "POST", body: payload });
+async function bridgeOk(path: string, body?: unknown): Promise<boolean> {
+  const res = await bridgeFetch(path, { method: "POST", body });
   return Boolean(res && res.ok);
 }
+
+async function bridgeJson<T>(
+  path: string,
+  init: { method?: "GET" | "POST"; body?: unknown } = {},
+): Promise<T | null> {
+  const res = await bridgeFetch(path, init);
+  if (!res || !res.ok) return null;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPermissionEndpoint(path: string, method: "GET" | "POST"): Promise<NativePermissionState> {
+  const data = await bridgeJson<{ state?: unknown }>(path, { method });
+  return normalizePermissionState(data?.state);
+}
+
+export const fetchDesktopNotificationPermission = (): Promise<NativePermissionState> =>
+  fetchPermissionEndpoint("/permission", "GET");
+
+export const requestDesktopNativePermission = (): Promise<NativePermissionState> =>
+  fetchPermissionEndpoint("/permission/request", "POST");
+
+export const sendDesktopNativeNotification = (payload: DesktopNotificationPayload): Promise<boolean> =>
+  bridgeOk("/notify", payload);
 
 export async function clearDesktopNativeNotification(tag: string): Promise<void> {
-  if (!tag) return;
-  await bridgeFetch("/notify/clear", { method: "POST", body: { tag } });
+  if (tag) await bridgeFetch("/notify/clear", { method: "POST", body: { tag } });
 }
 
-export async function setDesktopBadgeCount(count: number): Promise<boolean> {
+export function setDesktopBadgeCount(count: number): Promise<boolean> {
   const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-  const res = await bridgeFetch("/badge", {
-    method: "POST",
-    body: { count: normalized },
-  });
-  return Boolean(res && res.ok);
+  return bridgeOk("/badge", { count: normalized });
 }
 
-export async function openDesktopNotificationSettings(): Promise<boolean> {
-  const res = await bridgeFetch("/settings", { method: "POST" });
-  return Boolean(res && res.ok);
-}
+export const openDesktopNotificationSettings = (): Promise<boolean> => bridgeOk("/settings");
 
-export async function recoverDesktopBackend(): Promise<DesktopBackendRecoveryResult | null> {
-  const res = await bridgeFetch("/backend/recover", { method: "POST" });
-  if (!res || !res.ok) return null;
-  try {
-    return (await res.json()) as DesktopBackendRecoveryResult;
-  } catch {
-    return null;
-  }
-}
+export const recoverDesktopBackend = (): Promise<DesktopBackendRecoveryResult | null> =>
+  bridgeJson<DesktopBackendRecoveryResult>("/backend/recover", { method: "POST" });
 
-export async function fetchDesktopUpdateStatus(): Promise<UpdateStatus | null> {
-  const res = await bridgeFetch("/update/status", { method: "GET" });
-  if (!res || !res.ok) return null;
-  try {
-    return (await res.json()) as UpdateStatus;
-  } catch {
-    return null;
-  }
-}
+export const fetchDesktopUpdateStatus = (): Promise<UpdateStatus | null> =>
+  bridgeJson<UpdateStatus>("/update/status", { method: "GET" });
 
-export async function checkDesktopUpdate(automatic = false): Promise<UpdateStatus | null> {
-  const path = automatic ? "/update/check?automatic=1" : "/update/check";
+export const checkDesktopUpdate = (automatic = false): Promise<UpdateStatus | null> =>
+  bridgeJson<UpdateStatus>(automatic ? "/update/check?automatic=1" : "/update/check", { method: "POST" });
+
+async function postDesktopUpdateAction(
+  path: string,
+  connectError: string,
+): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
   const res = await bridgeFetch(path, { method: "POST" });
-  if (!res || !res.ok) return null;
-  try {
-    return (await res.json()) as UpdateStatus;
-  } catch {
-    return null;
-  }
-}
-
-export async function applyDesktopUpdate(): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
-  const res = await bridgeFetch("/update/apply", { method: "POST" });
-  if (!res) {
-    return { ok: false, error: tr("无法连接桌面端更新服务", "Cannot connect to desktop update service") };
-  }
+  if (!res) return { ok: false, error: connectError };
   const data = (await res.json().catch(() => null)) as (UpdateStatus & { error?: string; status?: UpdateStatus }) | null;
   if (!res.ok) {
     return {
@@ -435,26 +360,13 @@ export async function applyDesktopUpdate(): Promise<{ ok: boolean; status?: Upda
   return { ok: true, status: data ?? undefined };
 }
 
-export async function restartDesktopUpdate(): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
-  const res = await bridgeFetch("/update/restart", { method: "POST" });
-  if (!res) {
-    return { ok: false, error: tr("无法连接桌面端重启服务", "Cannot connect to desktop restart service") };
-  }
-  const data = (await res.json().catch(() => null)) as (UpdateStatus & { error?: string; status?: UpdateStatus }) | null;
-  if (!res.ok) {
-    return {
-      ok: false,
-      status: data?.status,
-      error: data?.error || tr(`请求失败（HTTP ${res.status}）`, `Request failed (HTTP ${res.status})`),
-    };
-  }
-  return { ok: true, status: data ?? undefined };
-}
+export const applyDesktopUpdate = () =>
+  postDesktopUpdateAction("/update/apply", tr("无法连接桌面端更新服务", "Cannot connect to desktop update service"));
 
-export async function openDesktopReleasePage(): Promise<boolean> {
-  const res = await bridgeFetch("/update/open-release", { method: "POST" });
-  return Boolean(res && res.ok);
-}
+export const restartDesktopUpdate = () =>
+  postDesktopUpdateAction("/update/restart", tr("无法连接桌面端重启服务", "Cannot connect to desktop restart service"));
+
+export const openDesktopReleasePage = (): Promise<boolean> => bridgeOk("/update/open-release");
 
 export async function openDesktopExternalURL(url: string): Promise<{ ok: boolean; code?: string; error?: string } | null> {
   const res = await bridgeFetch("/open-url", { method: "POST", body: { url } });
@@ -464,54 +376,24 @@ export async function openDesktopExternalURL(url: string): Promise<{ ok: boolean
   return { ok: false, code: data?.code, error: data?.error };
 }
 
-export async function openDesktopQuickBrowser(url?: string): Promise<boolean> {
-  const res = await bridgeFetch("/quick-browser/open", {
-    method: "POST",
-    body: { url: typeof url === "string" ? url : "" },
-  });
-  return Boolean(res && res.ok);
-}
+export const openDesktopQuickBrowser = (url?: string): Promise<boolean> =>
+  bridgeOk("/quick-browser/open", { url: typeof url === "string" ? url : "" });
 
 export async function fetchDesktopWindowState(): Promise<DesktopWindowState | null> {
-  const res = await bridgeFetch("/window/state", { method: "GET" });
-  if (!res || !res.ok) return null;
-  try {
-    const raw = (await res.json()) as Partial<DesktopWindowState>;
-    return {
-      maximised: Boolean(raw?.maximised),
-      fullscreen: Boolean(raw?.fullscreen),
-      focused: raw?.focused !== false,
-    };
-  } catch {
-    return null;
-  }
+  const raw = await bridgeJson<Partial<DesktopWindowState>>("/window/state", { method: "GET" });
+  if (!raw) return null;
+  return { maximised: Boolean(raw.maximised), fullscreen: Boolean(raw.fullscreen), focused: raw.focused !== false };
 }
 
-export async function minimiseDesktopWindow(): Promise<boolean> {
-  const res = await bridgeFetch("/window/minimise", { method: "POST" });
-  return Boolean(res && res.ok);
-}
+export const minimiseDesktopWindow = (): Promise<boolean> => bridgeOk("/window/minimise");
 
-export async function toggleMaximiseDesktopWindow(): Promise<boolean> {
-  const res = await bridgeFetch("/window/toggle-maximise", { method: "POST" });
-  return Boolean(res && res.ok);
-}
+export const toggleMaximiseDesktopWindow = (): Promise<boolean> => bridgeOk("/window/toggle-maximise");
 
-export async function closeDesktopWindow(): Promise<boolean> {
-  const res = await bridgeFetch("/window/close", { method: "POST" });
-  return Boolean(res && res.ok);
-}
+export const closeDesktopWindow = (): Promise<boolean> => bridgeOk("/window/close");
 
-export async function syncDesktopWindowAppearance(
-  dark: boolean,
-  backgroundColor: string,
-): Promise<boolean> {
-  if (!hasCustomDesktopTitlebar()) return false;
-  const res = await bridgeFetch("/window/appearance", {
-    method: "POST",
-    body: { dark, backgroundColor },
-  });
-  return Boolean(res && res.ok);
+export function syncDesktopWindowAppearance(dark: boolean, backgroundColor: string): Promise<boolean> {
+  if (!hasCustomDesktopTitlebar()) return Promise.resolve(false);
+  return bridgeOk("/window/appearance", { dark, backgroundColor });
 }
 
 function postNativeWailsMessage(message: string): boolean {
@@ -535,34 +417,21 @@ function postNativeWailsMessage(message: string): boolean {
   return false;
 }
 
-export function triggerNativeResize(edge: "e" | "s" | "se") {
-  return postNativeWailsMessage(`wails:resize:${edge}-resize`);
-}
+export const triggerNativeResize = (edge: "e" | "s" | "se") => postNativeWailsMessage(`wails:resize:${edge}-resize`);
+export const triggerNativeWindowDrag = (): boolean => postNativeWailsMessage("wails:drag");
+export const triggerNativeTitlebarDoubleClick = (): boolean => postNativeWailsMessage("wails:drag:doubleclick");
 
-export function triggerNativeWindowDrag(): boolean {
-  return postNativeWailsMessage("wails:drag");
-}
+export type { BrowserDownloadEvent, BrowserEvents, BrowserFrontEvent, BrowserState } from "./desktopBrowserBridge.ts";
+import { browserRevLedger, type BrowserEvents, type BrowserState } from "./desktopBrowserBridge.ts";
 
-export function triggerNativeTitlebarDoubleClick(): boolean {
-  return postNativeWailsMessage("wails:drag:doubleclick");
-}
-
-export type { BrowserDownloadEvent, BrowserEvents, BrowserState } from "./desktopBrowserBridge.ts";
-import type { BrowserEvents, BrowserState } from "./desktopBrowserBridge.ts";
-
-export function supportsEmbeddedBrowser() {
-  return getDesktopBridgeInfo()?.supportsEmbeddedBrowser === true;
-}
+export const supportsEmbeddedBrowser = () => getDesktopBridgeInfo()?.supportsEmbeddedBrowser === true;
 
 // All close paths (including topic removal) share this local bridge.
 const capacityWaiters = new Set<() => void>();
 
 export function retryLimitedPage(state: BrowserState | undefined, retry: (next: BrowserState) => void) {
   if (!state?.limit || !state.url) return;
-  const resume = () => {
-    capacityWaiters.delete(resume);
-    retry({ ...state, limit: undefined, loading: true });
-  };
+  const resume = () => { capacityWaiters.delete(resume); retry({ ...state, limit: undefined, loading: true }); };
   capacityWaiters.add(resume);
   return () => { capacityWaiters.delete(resume); };
 }
@@ -570,21 +439,14 @@ export function retryLimitedPage(state: BrowserState | undefined, retry: (next: 
 export async function browserCommand(action: string, tabId: string, data = {}): Promise<BrowserState> {
   const res = await bridgeFetch("/quick-browser/command", { method: "POST", body: { action, tabId, ...data } });
   if (!res?.ok) throw new Error((await res?.json().catch(() => null))?.error || "Desktop bridge unavailable");
-  if (action === "destroy") capacityWaiters.forEach(resume => resume());
+  if (action === "destroy") capacityWaiters.forEach((resume) => resume());
   return res.json();
 }
 
-export function browserControl(action: "pause" | "resume" | "keep", tabId: string): Promise<BrowserState> {
-  return browserCommand(action, tabId);
-}
-
-export function subscribeBrowser(events: BrowserEvents) {
-  return subscribeDesktopBridge(events);
-}
-
-export function emitBrowserSynced(): void {
-  emitDesktopBridge((sub) => sub.synced?.());
-}
+export const browserControl = (action: "pause" | "resume" | "keep", tabId: string): Promise<BrowserState> =>
+  browserCommand(action, tabId);
+export const subscribeBrowser = (events: BrowserEvents) => subscribeDesktopBridge(events);
+export const emitBrowserSynced = (tabs?: readonly BrowserState[]): void => emitDesktopBridge((sub) => sub.synced?.(tabs));
 
 export function reconnectDesktopBridge(): void {
   const info = getDesktopBridgeInfo();
@@ -666,13 +528,24 @@ function ensureSharedDesktopBridgeES(url: string): void {
     for (const sub of desktopBridgeSubs) sub.reconnect?.();
   });
   es.addEventListener("error", () => {
+    browserRevLedger.reset();
     for (const sub of desktopBridgeSubs) sub.disconnect?.();
   });
-  for (const name of ["browser_state", "browser_closed", "browser_download", "browser_key", "browser_open"] as const) {
+  for (const name of ["browser_state", "browser_closed", "browser_front", "browser_download", "browser_key", "browser_open"] as const) {
     es.addEventListener(name, (event) => {
       try {
         const data = JSON.parse((event as MessageEvent<string>).data);
         if (!data || typeof data.tabId !== "string") return;
+        if (name === "browser_state") {
+          if (!browserRevLedger.acceptState(data)) {
+            if (data.front) {
+              for (const sub of desktopBridgeSubs) sub.browser_front?.({ tabId: data.tabId, topicId: data.topicId, rev: data.rev });
+            }
+            return;
+          }
+        } else if (name === "browser_closed") {
+          if (!browserRevLedger.acceptClosed(data)) return;
+        }
         for (const sub of desktopBridgeSubs) sub[name]?.(data);
       } catch (err) {
         console.warn("Invalid desktop browser event", err);
@@ -754,45 +627,20 @@ export function subscribeDesktopUpdateEvents(handlers: {
   });
 }
 
-export function subscribeDesktopNotificationClicks(
-  onClick: (ev: DesktopNotificationClickEvent) => void,
-): () => void {
-  return subscribeDesktopBridge({
-    onNotificationClick: onClick,
-  });
-}
+export const subscribeDesktopNotificationClicks = (onNotificationClick: (ev: DesktopNotificationClickEvent) => void) =>
+  subscribeDesktopBridge({ onNotificationClick });
 
-export function subscribeDesktopWindowState(
-  onWindowState: (st: DesktopWindowState) => void,
-): () => void {
-  return subscribeDesktopBridge({
-    onWindowState,
-  });
-}
+export const subscribeDesktopWindowState = (onWindowState: (st: DesktopWindowState) => void) =>
+  subscribeDesktopBridge({ onWindowState });
 
-export function subscribeDesktopFilesDropped(
-  onFilesDropped: (ev: DesktopFilesDroppedEvent) => void,
-): () => void {
-  return subscribeDesktopBridge({
-    onFilesDropped,
-  });
-}
+export const subscribeDesktopFilesDropped = (onFilesDropped: (ev: DesktopFilesDroppedEvent) => void) =>
+  subscribeDesktopBridge({ onFilesDropped });
 
-export function subscribeDesktopQuickBrowserQuote(
-  onQuickBrowserQuote: (ev: DesktopQuickBrowserQuoteEvent) => void,
-): () => void {
-  return subscribeDesktopBridge({
-    onQuickBrowserQuote,
-  });
-}
+export const subscribeDesktopQuickBrowserQuote = (onQuickBrowserQuote: (ev: DesktopQuickBrowserQuoteEvent) => void) =>
+  subscribeDesktopBridge({ onQuickBrowserQuote });
 
-export function subscribeDesktopSystemState(
-  onSystemState: (st: DesktopSystemState) => void,
-): () => void {
-  return subscribeDesktopBridge({
-    onSystemState,
-  });
-}
+export const subscribeDesktopSystemState = (onSystemState: (st: DesktopSystemState) => void) =>
+  subscribeDesktopBridge({ onSystemState });
 
 // Eagerly capture & scrub `#__clowder_desktop=...` before React router or UI reads the URL.
 if (typeof window !== "undefined") {

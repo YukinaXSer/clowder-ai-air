@@ -10,7 +10,7 @@ import {
   subscribeDesktopQuickBrowserQuote,
   supportsEmbeddedBrowser,
 } from "../lib/desktopBridge";
-import { partitionReconcileSnapshot } from "../lib/desktopBrowserBridge";
+import { browserRevLedger } from "../lib/desktopBrowserBridge";
 import { insertDraftInlineTokens, updateTopicDraft } from "../lib/draftStore";
 import { formatQuickBrowserQuote } from "../lib/externalLink";
 import { tr } from "../lib/i18n";
@@ -129,6 +129,67 @@ function useWorkbenchStoreActions() {
   };
 }
 
+function upsertManagedBrowserTab(
+  ev: {
+    tabId: string;
+    topicId?: string;
+    title?: string;
+    url?: string;
+    owner?: string;
+    operator?: string;
+    operation?: string;
+    paused?: boolean;
+    front?: boolean;
+  },
+  workbenchByTopic: Record<string, TopicWorkbench>,
+  fallbackTopicId: string | undefined,
+  applyTopicWorkbench: (topicId: string, updater: (curr: TopicWorkbench) => TopicWorkbench, persist?: boolean) => void,
+  openWorkbenchTab: (topicId: string, tab: WorkbenchTab) => void,
+) {
+  const { tabId, topicId, title, url, owner, operator, operation, paused, front } = ev;
+  for (const [id, state] of Object.entries(workbenchByTopic)) {
+    const tab = state.tabs.find((t) => t.id === tabId);
+    if (tab?.kind !== "browser") continue;
+    const nextUrl = url || tab.url;
+    const nextTitle = url ? title || url : tab.title;
+    const nextTab: BrowserTab = { ...tab, url: nextUrl, title: nextTitle, owner, operator, operation, paused };
+    const unchanged =
+      tab.url === nextUrl &&
+      tab.title === nextTitle &&
+      tab.owner === owner &&
+      tab.operator === operator &&
+      tab.operation === operation &&
+      Boolean(tab.paused) === Boolean(paused);
+    if (!unchanged) {
+      applyTopicWorkbench(id, (curr) => ({ ...curr, tabs: curr.tabs.map((t) => (t.id === tabId ? nextTab : t)) }), false);
+    }
+    if (front) openWorkbenchTab(id, nextTab);
+    return;
+  }
+  if (!owner) return;
+  const targetTopicId = topicId || fallbackTopicId;
+  if (!targetTopicId) return;
+  const created: BrowserTab = {
+    id: tabId,
+    kind: "browser",
+    url: url || "",
+    title: title || url || tr("托管标签页", "Managed tab"),
+    owner,
+    operator,
+    operation,
+    paused,
+  };
+  if (front) {
+    openWorkbenchTab(targetTopicId, created);
+  } else {
+    applyTopicWorkbench(
+      targetTopicId,
+      (curr) => (curr.tabs.some((t) => t.id === tabId) ? curr : { ...curr, tabs: [...curr.tabs, created] }),
+      false,
+    );
+  }
+}
+
 function useWorkbenchBrowserBridge(params: {
   activeTopic: Topic | null;
   activeWorkbenchTabId?: string;
@@ -187,82 +248,32 @@ function useWorkbenchBrowserBridge(params: {
     if (!supportsEmbeddedBrowser()) return;
     let alive = true;
     let syncReqSeq = 0;
-    let eventSeq = 0;
-    const tabEventSeq = new Map<string, number>();
-    const upsertManagedTab = (ev: {
-      tabId: string;
-      topicId?: string;
-      title?: string;
-      url?: string;
-      owner?: string;
-      operator?: string;
-      operation?: string;
-      paused?: boolean;
-      front?: boolean;
-    }) => {
-      const { tabId, topicId, title, url, owner, operator, operation, paused, front } = ev;
+    const upsertManagedTab = (ev: Parameters<typeof upsertManagedBrowserTab>[0]) =>
+      upsertManagedBrowserTab(ev, workbenchByTopicRef.current, activeTopicIdRef.current, applyTopicWorkbench, openWorkbenchTab);
+    const focusLiveBrowserTab = (tabId: string) => {
       for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
         const tab = state.tabs.find((t) => t.id === tabId);
-        if (tab?.kind !== "browser") continue;
-        const nextUrl = url || tab.url;
-        const nextTitle = url ? title || url : tab.title;
-        const nextTab: BrowserTab = { ...tab, url: nextUrl, title: nextTitle, owner, operator, operation, paused };
-        const unchanged =
-          tab.url === nextUrl &&
-          tab.title === nextTitle &&
-          tab.owner === owner &&
-          tab.operator === operator &&
-          tab.operation === operation &&
-          Boolean(tab.paused) === Boolean(paused);
-        if (!unchanged) {
-          applyTopicWorkbench(
-            id,
-            (curr) => ({
-              ...curr,
-              tabs: curr.tabs.map((t) => (t.id === tabId ? nextTab : t)),
-            }),
-            false,
-          );
+        if (tab?.kind === "browser") {
+          openWorkbenchTab(id, tab);
+          return;
         }
-        if (front) openWorkbenchTab(id, nextTab);
-        return;
-      }
-      if (!owner) return;
-      const targetTopicId = topicId || activeTopicIdRef.current;
-      if (!targetTopicId) return;
-      const created: BrowserTab = {
-        id: tabId,
-        kind: "browser",
-        url: url || "",
-        title: title || url || tr("托管标签页", "Managed tab"),
-        owner,
-        operator,
-        operation,
-        paused,
-      };
-      if (front) {
-        openWorkbenchTab(targetTopicId, created);
-      } else {
-        applyTopicWorkbench(
-          targetTopicId,
-          (curr) => (curr.tabs.some((t) => t.id === tabId) ? curr : { ...curr, tabs: [...curr.tabs, created] }),
-          false,
-        );
       }
     };
     const syncHostTabs = () => {
       const reqSeq = ++syncReqSeq;
-      const startEventSeq = eventSeq;
+      const listToken = browserRevLedger.beginList();
       void browserCommand("list", "")
         .then((res) => {
-          if (!alive || reqSeq !== syncReqSeq) return;
+          if (!alive || reqSeq !== syncReqSeq) {
+            browserRevLedger.cancelList(listToken);
+            return;
+          }
           const hostTabs = res.tabs;
-          if (!Array.isArray(hostTabs)) return;
-          const { upsertTabs, aliveManaged, isFresh } = partitionReconcileSnapshot(
-            hostTabs,
-            tabEventSeq,
-            startEventSeq,
-          );
+          if (!Array.isArray(hostTabs)) {
+            browserRevLedger.cancelList(listToken);
+            return;
+          }
+          const { upsertTabs, aliveManaged, isFresh } = browserRevLedger.reconcileList(listToken, hostTabs, res.rev);
           for (const ht of upsertTabs) upsertManagedTab({ ...ht, front: false });
           for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
             const stale = state.tabs.filter(
@@ -279,24 +290,26 @@ function useWorkbenchBrowserBridge(params: {
               false,
             );
           }
-          emitBrowserSynced();
+          emitBrowserSynced(upsertTabs);
         })
         .catch(() => {
+          browserRevLedger.cancelList(listToken);
           // ignore transient sync error when bridge is disconnected
         });
     };
     syncHostTabs();
     const off = subscribeBrowser({
       browser_state: (ev) => {
-        tabEventSeq.set(ev.tabId, ++eventSeq);
         upsertManagedTab(ev);
+      },
+      browser_front: ({ tabId }) => {
+        focusLiveBrowserTab(tabId);
       },
       disconnect: () => {
         syncReqSeq++;
       },
       reconnect: syncHostTabs,
       browser_closed: ({ tabId }) => {
-        tabEventSeq.set(tabId, ++eventSeq);
         for (const [id, state] of Object.entries(workbenchByTopicRef.current)) {
           const tab = state.tabs.find((t) => t.id === tabId);
           if (tab?.kind !== "browser") continue;

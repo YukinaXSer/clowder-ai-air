@@ -29,11 +29,19 @@ type browserRequest struct {
 }
 
 func (h *browserHost) reap(req browserRequest) browserMap {
+	reapedSelected := false
 	if req.Type == "reap_session" {
-		delete(h.selected, req.SessionID)
+		if _, ok := h.selected[req.SessionID]; ok {
+			delete(h.selected, req.SessionID)
+			reapedSelected = true
+		}
 	} else if req.Type == "clean_all" {
-		clear(h.selected)
+		if len(h.selected) > 0 {
+			clear(h.selected)
+			reapedSelected = true
+		}
 	}
+	revBefore := h.rev
 	var closed []int
 	for _, t := range h.tabs {
 		if t.Owner == "" && (req.Type == "clean_all" || req.Type == "reap_session" && t.lastSession == req.SessionID) {
@@ -54,6 +62,9 @@ func (h *browserHost) reap(req browserRequest) browserMap {
 			closed = append(closed, t.BrowserID)
 			h.dropTab(t)
 		}
+	}
+	if reapedSelected && h.rev == revBefore {
+		h.nextRev()
 	}
 	return browserMap{"closedTabIds": closed}
 }
@@ -79,13 +90,15 @@ func (h *browserHost) newManaged(req browserRequest) (*browserTab, error) {
 		}
 		h.dropTab(oldest)
 	}
-	t := &browserTab{host: h, used: time.Now(), browserState: browserState{TabID: fmt.Sprintf("agent-%d", h.seq+1), TopicID: req.TopicID, URL: u, Owner: req.SessionID, Loading: true, Front: req.Args.Front}}
+	t := &browserTab{host: h, used: time.Now(), browserState: browserState{TabID: fmt.Sprintf("agent-%d", h.seq+1), TopicID: req.TopicID, URL: u, Owner: req.SessionID, Loading: true}}
 	if h.tabs[t.TabID] != nil {
 		return nil, errors.New("tab id conflict")
 	}
 	h.addTab(t)
 	t.emit()
-	t.Front = false
+	if req.Args.Front && h.bridge != nil {
+		h.bridge.emitSSE("browser_front", map[string]any{"tabId": t.TabID, "topicId": t.TopicID, "rev": t.Rev})
+	}
 	if err = h.start(); err == nil {
 		err = t.create()
 	}

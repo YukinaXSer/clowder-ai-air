@@ -339,13 +339,15 @@ func embeddedBrowserHandleReload() bool {
 func (t *browserTab) live() bool { return t.host != nil && t.host.tabs[t.TabID] == t }
 
 func (t *browserTab) emit() {
-	if t.live() {
-		t.ManagedCount = t.host.managedCount()
-		t.changed()
+	if !t.live() {
+		return
 	}
-	if t.live() && t.host.bridge != nil {
+	t.Rev = t.host.nextRev()
+	t.ManagedCount = t.host.managedCount()
+	if t.host.bridge != nil {
 		t.host.bridge.emitSSE("browser_state", t.browserState)
 	}
+	t.changed()
 }
 
 func (t *browserTab) dispose() {
@@ -635,7 +637,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		if c.Action == "clean_managed" {
 			h.reap(browserRequest{Type: "clean_all"})
 		}
-		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+		return browserState{Rev: h.rev, ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
 	case "pause", "resume", "keep":
 		return h.control(t, c.Action)
 	case "create", "navigate":
@@ -645,11 +647,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		if t == nil {
 			if h.userCount() >= 3 {
-				s := browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
-				if h.bridge != nil {
-					h.bridge.emitSSE("browser_state", s)
-				}
-				return s, nil
+				return browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}, nil
 			}
 			t = &browserTab{
 				host:         h,
@@ -660,24 +658,18 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		t.pinned = c.Pinned
 		if t.created && c.Action == "create" {
-			return t.browserState, nil
+			return t.snapshot(), nil
 		}
 		t.URL = u
 		t.Loading = true
 		t.Error = ""
-		t.emit()
-
 		if err := h.start(); err != nil {
-			t.Loading = false
-			t.Error = err.Error()
-			t.emit()
+			t.fail(err)
 			return t.browserState, err
 		}
 		if !t.created {
 			if err := t.create(); err != nil {
-				t.Loading = false
-				t.Error = err.Error()
-				t.emit()
+				t.fail(err)
 				return t.browserState, err
 			}
 			_ = h.layout()
@@ -685,6 +677,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			t.clearDialog()
 			h.native.Navigate(t.TabID, t.URL)
 		}
+		t.emit()
 		return t.browserState, nil
 	case "hide", "present":
 		if c.Seq <= h.view.Seq {
@@ -697,9 +690,12 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return empty, nil
 		}
 		t.clearDialog()
-		t.Loading = false
 		h.native.Action(t.TabID, darwinEBActionStop)
-		return t.browserState, nil
+		if t.Loading {
+			t.Loading = false
+			t.emit()
+		}
+		return t.snapshot(), nil
 	case "destroy":
 		if t != nil {
 			if t == h.active {
@@ -713,8 +709,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 			return empty, nil
 		}
 		t.pinned = c.Pinned
-		t.ManagedCount = h.managedCount()
-		return t.browserState, nil
+		return t.snapshot(), nil
 	}
 	kind, ok := map[string]int{
 		"reload":  darwinEBActionReload,
@@ -726,6 +721,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 	}
 	t.clearDialog()
 	t.Loading = true
+	t.emit()
 	h.native.Action(t.TabID, kind)
 	return t.browserState, nil
 }
