@@ -66,7 +66,6 @@ interface ChatTimelineViewProps {
   orderedMessages?: readonly Message[];
   replyFoldMode: ReplyFoldMode;
   searchId: string | null;
-  humanIndex: number;
   entryReadState: { hadUnread: boolean; lastReadSeq: number };
   timelineItems: TimelineItem[];
   visibleItems: TimelineItem[];
@@ -212,12 +211,10 @@ function TimelineItemEntry({
     m.agentId && viewProps.topic.leadAgentId && m.agentId === viewProps.topic.leadAgentId,
   );
   const msgApproval = m.approvalId ? viewProps.approvalsById?.get(m.approvalId) : undefined;
-  const isCurrentTurn = absIdx > viewProps.humanIndex;
   const firstUnreadView = isFirstUnreadView({
     hadUnreadOnEntry: viewProps.entryReadState.hadUnread,
     entryLastReadSeq: viewProps.entryReadState.lastReadSeq,
     messageSeq: m.seq,
-    currentTurn: isCurrentTurn,
     hasInteractiveCard: Boolean(msgApproval || m.approvalId),
   });
   const directInfo = m.senderType === "user" ? resolveHumanDirectOutboundInfo(m) : null;
@@ -242,7 +239,6 @@ function TimelineItemEntry({
       isHighlighted={viewProps.highlightedMsgId === m.id}
       isCopied={viewProps.copiedMsgId === m.id}
       searchHit={viewProps.searchId === m.id || viewProps.highlightedMsgId === m.id}
-      currentTurn={isCurrentTurn}
       firstUnreadView={firstUnreadView}
       approval={msgApproval}
       spawnedTopics={viewProps.spawnedByMessage.get(m.id)}

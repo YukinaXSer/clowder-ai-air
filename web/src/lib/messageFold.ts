@@ -75,10 +75,9 @@ export function isFirstUnreadView(opts: {
   hadUnreadOnEntry: boolean;
   entryLastReadSeq: number;
   messageSeq: number;
-  currentTurn: boolean;
   hasInteractiveCard: boolean;
 }): boolean {
-  if (!opts.hadUnreadOnEntry || !opts.currentTurn || opts.hasInteractiveCard) return false;
+  if (!opts.hadUnreadOnEntry || opts.hasInteractiveCard) return false;
   return opts.messageSeq > opts.entryLastReadSeq;
 }
 
@@ -98,11 +97,4 @@ export function messageFold(
   if (!settled || height <= 340) return "plain";
   const defaultOpen = mode === "expanded" || keepOpen;
   return (override ?? defaultOpen) ? "expanded" : "collapsed";
-}
-
-export function lastHumanIndex(items: readonly { kind: string; message?: { senderType: string } }[]) {
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].kind === "message" && items[i].message?.senderType === "user") return i;
-  }
-  return -1;
 }

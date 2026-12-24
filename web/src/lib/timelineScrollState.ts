@@ -1,7 +1,7 @@
 import type { TopicScrollSnapshot } from "./scrollMemory.ts";
 
 export const BOTTOM_PIN_THRESHOLD = 48;
-export const AT_BOTTOM_CLAMP_EPSILON = 1;
+export const SCROLL_UP_EPSILON = 1;
 export const JUMP_BTN_THRESHOLD = 160;
 export const ANCHOR_SETTLE_MS = 800;
 export const SMOOTH_TO_BOTTOM_MS = 1500;
@@ -28,10 +28,8 @@ export interface ScrollEventMetrics {
   scrollTop: number;
   distanceFromBottom: number;
   now: number;
-  /** Previous scrollTop before this event; prevents snapping into pinned-bottom while actively scrolling upward from free mode. */
+  /** Previous scrollTop before this event; distinguishes genuine upward user scroll from layout shrink/growth. */
   prevScrollTop?: number;
-  /** Previous distanceFromBottom before this event; distinguishes genuine upward user scroll from layout shrink clamping scrollTop at bottom. */
-  prevDistanceFromBottom?: number;
 }
 
 export interface ScrollEventOutcome {
@@ -90,7 +88,7 @@ export function transitionAnchor(
 /**
  * Real user input (wheel / touch / pointerdown / keydown) cancels any programmatic echo guard,
  * releases anchored settling, and interrupts smooth jump-to-bottom.
- * Plain pinned-bottom stays pinned until an actual scroll moves away from the bottom threshold.
+ * Plain pinned-bottom stays pinned until an actual scroll moves strictly upward.
  */
 export function transitionUserIntent(machine: TimelineScrollMachine): TimelineScrollMachine {
   if (
@@ -138,33 +136,35 @@ export function transitionOnScroll(
     };
   }
 
-  // If we were already pinned at the bottom and a queued scroll event arrives after content grew
-  // (before ResizeObserver re-pins), scrollTop has not moved upward at all — do not release pin.
-  if (
-    working.state.mode === "pinned-bottom" &&
-    !nearBottom &&
+  // Conservation law for scrollTop vs maxScrollTop (= scrollTop + distanceFromBottom):
+  // - Layout shrink clamps scrollTop to maxScrollTop -> scrollTop >= min(prevScrollTop, maxScrollTop).
+  // - Layout growth increases maxScrollTop without lowering scrollTop -> scrollTop >= min(prevScrollTop, maxScrollTop).
+  // - Only genuine upward user scroll (wheel / touch / key / native scrollbar drag) lowers scrollTop strictly below that floor.
+  const maxScrollTop = metrics.scrollTop + metrics.distanceFromBottom;
+  const userMovedUp =
     metrics.prevScrollTop !== undefined &&
-    metrics.scrollTop >= metrics.prevScrollTop - 0.5 &&
-    metrics.prevDistanceFromBottom !== undefined &&
-    metrics.prevDistanceFromBottom <= BOTTOM_PIN_THRESHOLD
-  ) {
+    metrics.scrollTop < Math.min(metrics.prevScrollTop, maxScrollTop) - SCROLL_UP_EPSILON;
+
+  if (working.state.mode === "pinned-bottom" && working.state.smoothUntil === undefined && !userMovedUp) {
+    if (!nearBottom) {
+      return {
+        machine: working,
+        ignored: true,
+        showJumpToBottom: false,
+        clearUnreadBelow: false,
+        shouldPersistSnapshot: false,
+      };
+    }
     return {
-      machine: working,
-      ignored: true,
+      machine: { state: { mode: "pinned-bottom" }, programmaticScrollTop: null },
+      ignored: false,
       showJumpToBottom: false,
-      clearUnreadBelow: false,
-      shouldPersistSnapshot: false,
+      clearUnreadBelow: true,
+      shouldPersistSnapshot: true,
     };
   }
 
-  const scrollingUp =
-    metrics.prevScrollTop !== undefined &&
-    metrics.scrollTop < metrics.prevScrollTop - 0.5 &&
-    metrics.distanceFromBottom > AT_BOTTOM_CLAMP_EPSILON &&
-    (metrics.prevDistanceFromBottom === undefined ||
-      metrics.distanceFromBottom > metrics.prevDistanceFromBottom + 0.5);
-  const shouldPinBottom = nearBottom && !scrollingUp;
-
+  const shouldPinBottom = nearBottom && !userMovedUp;
   return {
     machine: { state: shouldPinBottom ? { mode: "pinned-bottom" } : { mode: "free" }, programmaticScrollTop: null },
     ignored: false,

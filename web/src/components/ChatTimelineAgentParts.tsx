@@ -152,7 +152,6 @@ interface AgentTimelineBlocksProps {
   drawerModelLine: string;
   silentHint?: string;
   replyFoldMode: ReplyFoldMode;
-  currentTurn: boolean;
   firstUnreadView: boolean;
   searchHit: boolean;
   onToggleBody: () => void;
@@ -304,7 +303,6 @@ export function AgentTimelineBlocks(props: AgentTimelineBlocksProps) {
         foldMode={props.replyFoldMode}
         settled={isSettled(m.status)}
         streaming={m.status === "streaming"}
-        currentTurn={props.currentTurn}
         firstView={props.firstUnreadView}
         searchHit={props.searchHit}
         onToggle={props.onToggleBody}

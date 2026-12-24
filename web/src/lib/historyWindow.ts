@@ -59,15 +59,18 @@ export function reconcilePagedSnapshot<T extends SeqMessageLike>(
 export interface WindowableItem {
   kind: "message" | "dm_group";
   id?: string;
-  message?: { id: string };
-  messages?: readonly { id: string }[];
+  message?: { id: string; seq?: number };
+  messages?: readonly { id: string; seq?: number }[];
 }
 
-export interface TimelineWindowState {
+export interface TimelineWindowAnchor {
   topicId: string;
-  count: number;
-  headId: string | null;
-  knownLen: number;
+  /** ID of the oldest currently visible timeline item; null means initial tail window. */
+  startId: string | null;
+  /** Fallback sequence boundary if startId is removed from the timeline. */
+  startSeq?: number;
+  /** Number of newly prepended older items to reveal once a server page arrives before startId. */
+  revealOlderStep?: number;
 }
 
 export function getTimelineItemId(item: WindowableItem | undefined): string | null {
@@ -75,51 +78,29 @@ export function getTimelineItemId(item: WindowableItem | undefined): string | nu
   return item.kind === "message" ? (item.message?.id ?? null) : (item.id ?? null);
 }
 
-export function makeTimelineWindowState(
-  topicId: string,
-  count: number,
-  items: readonly WindowableItem[],
-): TimelineWindowState {
-  return {
-    topicId,
-    count,
-    headId: getTimelineItemId(items[0]),
-    knownLen: items.length,
-  };
+export function getTimelineItemSeq(item: WindowableItem | undefined): number | undefined {
+  if (!item) return undefined;
+  return item.kind === "message" ? item.message?.seq : item.messages?.[0]?.seq;
 }
 
-export function createInitialTimelineWindowState(topicId: string): TimelineWindowState {
-  return {
-    topicId,
-    count: HISTORY_WINDOW_INITIAL,
-    headId: null,
-    knownLen: 0,
-  };
+export function createInitialWindowAnchor(topicId: string): TimelineWindowAnchor {
+  return { topicId, startId: null };
 }
 
-/**
- * Computes the effective history window count synchronously during render so tail appends
- * never evict and re-mount top visible items for a frame, while front prepends (older
- * history pages) still respect the requested window step.
- */
-export function resolveEffectiveWindowCount(
-  state: TimelineWindowState,
+export function makeWindowAnchorAtIndex(
   topicId: string,
   items: readonly WindowableItem[],
-  messagesLoaded: boolean,
-): number {
-  if (!messagesLoaded || items.length === 0) return HISTORY_WINDOW_INITIAL;
-  if (state.topicId !== topicId || state.knownLen <= 0) return HISTORY_WINDOW_INITIAL;
-  let prependedCount = 0;
-  if (state.headId !== null) {
-    const currentHeadId = getTimelineItemId(items[0]);
-    if (currentHeadId !== state.headId) {
-      const movedIdx = findTimelineItemIndex(items, state.headId);
-      if (movedIdx > 0) prependedCount = movedIdx;
-    }
-  }
-  const tailDelta = Math.max(0, items.length - prependedCount - state.knownLen);
-  return state.count + tailDelta;
+  startIndex: number,
+  revealOlderStep?: number,
+): TimelineWindowAnchor {
+  const clamped = Math.max(0, Math.min(startIndex, items.length - 1));
+  const item = items[clamped];
+  return {
+    topicId,
+    startId: getTimelineItemId(item),
+    startSeq: getTimelineItemSeq(item),
+    ...(revealOlderStep ? { revealOlderStep } : {}),
+  };
 }
 
 export function findTimelineItemIndex(
@@ -140,31 +121,51 @@ export function findTimelineItemIndex(
   return -1;
 }
 
-export function computeWindowBounds(
-  totalCount: number,
-  windowCount: number,
-): { startIndex: number; hiddenCount: number } {
-  const safeTotal = Math.max(0, totalCount);
-  const safeWindow = Math.max(0, windowCount);
-  const startIndex = Math.max(0, safeTotal - safeWindow);
-  return { startIndex, hiddenCount: startIndex };
+/**
+ * Resolves the first visible index from a top-boundary anchor so tail appends and
+ * background front prepends never shift or evict currently mounted top rows.
+ */
+export function resolveWindowStartIndex(
+  anchor: TimelineWindowAnchor,
+  topicId: string,
+  items: readonly WindowableItem[],
+): number {
+  if (items.length === 0) return 0;
+  const defaultStart = Math.max(0, items.length - HISTORY_WINDOW_INITIAL);
+  if (anchor.topicId !== topicId || anchor.startId === null) return defaultStart;
+
+  let idx = findTimelineItemIndex(items, anchor.startId);
+  if (idx < 0 && anchor.startSeq !== undefined) {
+    idx = items.findIndex((item) => {
+      const seq = getTimelineItemSeq(item);
+      return seq !== undefined && seq >= anchor.startSeq!;
+    });
+  }
+  if (idx < 0) return defaultStart;
+  if (anchor.revealOlderStep && idx > 0) {
+    return Math.max(0, idx - anchor.revealOlderStep);
+  }
+  return idx;
 }
 
-export function computeExpandedWindowCount(
-  totalCount: number,
-  currentWindowCount: number,
+export function expandStartIndexForTarget(
+  currentStartIndex: number,
   targetIndex: number,
 ): number | null {
-  if (targetIndex < 0 || targetIndex >= totalCount) return null;
-  const { startIndex } = computeWindowBounds(totalCount, currentWindowCount);
-  if (targetIndex >= startIndex) return null;
-  return totalCount - Math.max(0, targetIndex - HISTORY_WINDOW_CONTEXT);
+  if (targetIndex < 0 || targetIndex >= currentStartIndex) return null;
+  return Math.max(0, targetIndex - HISTORY_WINDOW_CONTEXT);
 }
 
-export function focusWindow(
-  items: readonly WindowableItem[], count: number, id: string, redirects: ReadonlyMap<string, string>,
-) {
+export function focusWindowStartIndex(
+  items: readonly WindowableItem[],
+  currentStartIndex: number,
+  id: string,
+  redirects: ReadonlyMap<string, string>,
+): { target: string; nextStartIndex: number | null } {
   const target = redirects.get(id) ?? id;
   const index = findTimelineItemIndex(items, target);
-  return { target, expandTo: computeExpandedWindowCount(items.length, count, index) };
+  return {
+    target,
+    nextStartIndex: expandStartIndexForTarget(currentStartIndex, index),
+  };
 }

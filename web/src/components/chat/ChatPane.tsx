@@ -36,7 +36,6 @@ import { useI18n } from "../../lib/i18n";
 import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import {
   DEFAULT_REPLY_FOLD_MODE,
-  lastHumanIndex,
   type ReplyFoldMode,
 } from "../../lib/messageFold";
 import {
@@ -394,7 +393,6 @@ interface ChatPaneSectionProps {
   attentionCount: number;
   onJumpAttention?: () => void;
   entryReadState: { hadUnread: boolean; lastReadSeq: number };
-  humanIndex: number;
   searchId: string | null;
   onOpenLightbox: (req: LightboxOpenRequest) => void;
 }
@@ -493,7 +491,6 @@ function ChatPaneTimelineSlot({
   harnesses,
   works,
   entryReadState,
-  humanIndex,
   searchId,
   onOpenLightbox,
   friendTargets,
@@ -555,7 +552,6 @@ function ChatPaneTimelineSlot({
       orderedMessages={scroll.orderedMessages}
       replyFoldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
       searchId={searchId}
-      humanIndex={humanIndex}
       entryReadState={entryReadState}
       timelineItems={scroll.timelineItems}
       visibleItems={scroll.visibleItems}
@@ -656,7 +652,6 @@ export function ChatPane(props: ChatPaneProps) {
     () => (lightboxImg ? resolveLightboxGallery(lightboxImg, derived.topicImages) : null),
     [lightboxImg, derived.topicImages],
   );
-  const humanIndex = lastHumanIndex(scroll.timelineItems);
   const searchId =
     props.searchTarget && props.searchTarget === props.focusMessageId
       ? scroll.redirects.get(props.searchTarget) ?? props.searchTarget
@@ -696,7 +691,6 @@ export function ChatPane(props: ChatPaneProps) {
         harnesses={harnesses}
         works={works}
         entryReadState={entryReadState}
-        humanIndex={humanIndex}
         searchId={searchId}
         onOpenLightbox={setLightboxImg}
         friendTargets={friendDirect.friendTargets}

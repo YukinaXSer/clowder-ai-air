@@ -201,7 +201,6 @@ export interface TimelineMessageRowProps {
   isHighlighted: boolean;
   isCopied: boolean;
   searchHit: boolean;
-  currentTurn: boolean;
   firstUnreadView?: boolean;
   approval?: Approval;
   spawnedTopics?: Topic[];
@@ -386,7 +385,6 @@ function AgentMessageRow({
           drawerModelLine={view.drawerModelLine}
           silentHint={silentHint}
           replyFoldMode={env.replyFoldMode}
-          currentTurn={props.currentTurn}
           firstUnreadView={Boolean(props.firstUnreadView)}
           searchHit={props.searchHit}
           onToggleBody={actions.onToggleBody}
@@ -451,7 +449,6 @@ function GroupSpeakerRow({
       foldMode={env.replyFoldMode}
       settled={isSettled(m.status)}
       streaming={false}
-      currentTurn={props.currentTurn}
       firstView={Boolean(props.firstUnreadView)}
       searchHit={props.searchHit}
       onToggle={actions.onToggleBody}

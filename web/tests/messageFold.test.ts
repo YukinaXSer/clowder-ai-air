@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { focusWindowStartIndex } from "../src/lib/historyWindow.ts";
 import {
   DEFAULT_REPLY_FOLD_MODE,
   MAX_SESSION_FOLD_OVERRIDES,
@@ -8,7 +9,6 @@ import {
   getSessionFoldOverride,
   isFirstUnreadView,
   isSettled,
-  lastHumanIndex,
   messageFold,
   readReplyFoldMode,
   resetSessionFoldOverridesForTest,
@@ -23,32 +23,26 @@ test("only completed replies over the threshold need a toggle", () => {
   assert.equal(messageFold(200, true, true, true), "plain");
 });
 
-test("fresh completion stays open and explicit choices take precedence", () => {
+test("replies opened during the current visit stay open and explicit choices take precedence", () => {
   assert.equal(messageFold(800, true, true), "expanded");
   assert.equal(messageFold(800, true, true, false), "collapsed");
   assert.equal(messageFold(800, true, false, true), "expanded");
+  assert.equal(messageFold(800, true, false), "collapsed");
 });
 
-import { focusWindow } from "../src/lib/historyWindow.ts";
-
-test("redirected search expands history before consuming the focus request", () => {
+test("redirected search expands top-anchored history before consuming the focus request", () => {
   const items = Array.from({ length: 90 }, (_, i) => ({ kind: "message" as const, message: { id: String(i) } }));
   const redirects = new Map([["work", "4"]]);
-  const first = focusWindow(items, 40, "work", redirects);
+  const first = focusWindowStartIndex(items, 50, "work", redirects);
   assert.equal(first.target, "4");
-  assert.ok(first.expandTo && first.expandTo >= 86);
-  assert.deepEqual(focusWindow(items, first.expandTo, "work", redirects), { target: "4", expandTo: null });
+  assert.equal(first.nextStartIndex, 0);
+  assert.deepEqual(focusWindowStartIndex(items, first.nextStartIndex, "work", redirects), {
+    target: "4",
+    nextStartIndex: null,
+  });
 });
 
-test("parallel agents and private groups leave a fresh reply open until the next human turn", () => {
-  const human = { kind: "message", message: { senderType: "user" } };
-  const agent = { kind: "message", message: { senderType: "agent" } };
-  const items = [human, agent, agent, { kind: "dm_group" }];
-  assert.equal(messageFold(800, true, 1 > lastHumanIndex(items)), "expanded");
-  assert.equal(messageFold(800, true, 1 > lastHumanIndex([...items, human])), "collapsed");
-});
-
-test("interrupted and failed long replies fold while active replies stay visible", () => {
+test("interrupted and failed long replies fold on re-entry while active replies stay visible", () => {
   assert.equal(messageFold(800, isSettled("interrupted"), false), "collapsed");
   assert.equal(messageFold(800, isSettled("error"), false), "collapsed");
   assert.equal(messageFold(800, isSettled("streaming"), false), "plain");
@@ -136,13 +130,12 @@ test("clearSessionFoldOverrides resets all stored manual overrides", () => {
   }
 });
 
-test("isFirstUnreadView opens only unread current-turn replies without interactive cards", () => {
+test("isFirstUnreadView opens unread replies on entry regardless of turn and skips interactive cards", () => {
   assert.equal(
     isFirstUnreadView({
       hadUnreadOnEntry: true,
       entryLastReadSeq: 10,
       messageSeq: 11,
-      currentTurn: true,
       hasInteractiveCard: false,
     }),
     true,
@@ -152,7 +145,6 @@ test("isFirstUnreadView opens only unread current-turn replies without interacti
       hadUnreadOnEntry: false,
       entryLastReadSeq: 0,
       messageSeq: 5,
-      currentTurn: true,
       hasInteractiveCard: false,
     }),
     false,
@@ -162,7 +154,6 @@ test("isFirstUnreadView opens only unread current-turn replies without interacti
       hadUnreadOnEntry: true,
       entryLastReadSeq: 10,
       messageSeq: 10,
-      currentTurn: true,
       hasInteractiveCard: false,
     }),
     false,
@@ -172,17 +163,6 @@ test("isFirstUnreadView opens only unread current-turn replies without interacti
       hadUnreadOnEntry: true,
       entryLastReadSeq: 10,
       messageSeq: 12,
-      currentTurn: false,
-      hasInteractiveCard: false,
-    }),
-    false,
-  );
-  assert.equal(
-    isFirstUnreadView({
-      hadUnreadOnEntry: true,
-      entryLastReadSeq: 10,
-      messageSeq: 12,
-      currentTurn: true,
       hasInteractiveCard: true,
     }),
     false,

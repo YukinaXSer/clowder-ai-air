@@ -12,15 +12,13 @@ import {
 import type { Message } from "../../lib/api";
 import {
   HISTORY_WINDOW_STEP,
-  computeExpandedWindowCount,
-  computeWindowBounds,
-  createInitialTimelineWindowState,
+  createInitialWindowAnchor,
+  expandStartIndexForTarget,
   findTimelineItemIndex,
-  focusWindow,
-  getTimelineItemId,
-  makeTimelineWindowState,
-  resolveEffectiveWindowCount,
-  type TimelineWindowState,
+  focusWindowStartIndex,
+  makeWindowAnchorAtIndex,
+  resolveWindowStartIndex,
+  type TimelineWindowAnchor,
 } from "../../lib/historyWindow";
 import {
   flushTopicScrollSnapshots,
@@ -65,7 +63,6 @@ interface ScrollRuntime {
   historyGateRef: MutableRefObject<HTMLDivElement | null>;
   machine: TimelineScrollMachine;
   lastScrollTop: number | null;
-  lastDistanceFromBottom: number | null;
   restoredTopicId: string | null;
   pendingPrepend: {
     topicId: string;
@@ -85,7 +82,7 @@ interface ScrollRuntime {
   persistScrollTimer: number | null;
   prevTail: TailMessageMarker;
   timelineItems: TimelineItem[];
-  activeWindowCount: number;
+  visibleStartIndex: number;
   hasMoreOnServer: boolean;
   loadingOlderMessages: boolean;
   onLoadOlderMessages?: () => void;
@@ -93,17 +90,7 @@ interface ScrollRuntime {
   setHighlightedMsgId: Dispatch<SetStateAction<string | null>>;
   setShowJumpToBottom: Dispatch<SetStateAction<boolean>>;
   setHasUnreadBelow: Dispatch<SetStateAction<boolean>>;
-  setWindowState: Dispatch<SetStateAction<TimelineWindowState>>;
-}
-
-function syncScrollGeometry(rt: ScrollRuntime, el: HTMLElement | null) {
-  if (!el) {
-    rt.lastScrollTop = null;
-    rt.lastDistanceFromBottom = null;
-    return;
-  }
-  rt.lastScrollTop = el.scrollTop;
-  rt.lastDistanceFromBottom = distanceFromBottom(el);
+  setWindowAnchor: Dispatch<SetStateAction<TimelineWindowAnchor>>;
 }
 
 function beginHistoryPrepend(
@@ -111,10 +98,11 @@ function beginHistoryPrepend(
   el: HTMLElement,
   topicId: string,
   source: "window" | "server",
-  nextCount: number,
+  nextStartIndex: number,
+  revealOlderStep?: number,
 ) {
   rt.pendingPrepend = { topicId, prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop, source };
-  rt.setWindowState(makeTimelineWindowState(topicId, nextCount, rt.timelineItems));
+  rt.setWindowAnchor(makeWindowAnchorAtIndex(topicId, rt.timelineItems, nextStartIndex, revealOlderStep));
 }
 
 function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: MutableRefObject<string>) {
@@ -122,7 +110,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
     const el = rt.timelineRef.current;
     if (!el) return;
     const appliedTop = writeProgrammaticScrollTop(el, el.scrollHeight);
-    syncScrollGeometry(rt, el);
+    rt.lastScrollTop = el.scrollTop;
     rt.machine = recordProgrammaticScroll(rt.machine, appliedTop);
   }, [rt]);
 
@@ -170,7 +158,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
         const jumpTopicId = topicIdRef.current;
         rt.cancelPendingSmoothJump?.();
         rt.cancelPendingSmoothJump = null;
-        syncScrollGeometry(rt, timelineEl);
+        rt.lastScrollTop = beforeTop;
         rt.machine = transitionFree(rt.machine);
         el.scrollIntoView({ behavior, block });
 
@@ -190,7 +178,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
 
         if (behavior === "auto" && timelineEl) {
           const afterTop = timelineEl.scrollTop;
-          syncScrollGeometry(rt, timelineEl);
+          rt.lastScrollTop = afterTop;
           if (Math.abs(afterTop - beforeTop) >= 0.5) {
             rt.machine = recordProgrammaticScroll(rt.machine, afterTop);
           }
@@ -225,10 +213,10 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
         }
         return;
       }
-      const needed = computeExpandedWindowCount(rt.timelineItems.length, rt.activeWindowCount, idx);
-      if (needed !== null) {
+      const nextStart = expandStartIndexForTarget(rt.visibleStartIndex, idx);
+      if (nextStart !== null) {
         rt.pendingJump = { topicId: topicIdRef.current, targetId, behavior, block };
-        rt.setWindowState(makeTimelineWindowState(topicIdRef.current, needed, rt.timelineItems));
+        rt.setWindowAnchor(makeWindowAnchorAtIndex(topicIdRef.current, rt.timelineItems, nextStart));
         return;
       }
       executeDomJump(targetId, behavior, block, onDone);
@@ -239,14 +227,12 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
   const handleLoadEarlier = useCallback(() => {
     const el = rt.timelineRef.current;
     if (!el || rt.pendingPrepend) return;
-    const total = rt.timelineItems.length;
-    const cur = rt.activeWindowCount;
-    if (cur < total) {
-      beginHistoryPrepend(rt, el, topicIdRef.current, "window", Math.min(total, cur + HISTORY_WINDOW_STEP));
+    if (rt.visibleStartIndex > 0) {
+      beginHistoryPrepend(rt, el, topicIdRef.current, "window", Math.max(0, rt.visibleStartIndex - HISTORY_WINDOW_STEP));
       return;
     }
     if (rt.hasMoreOnServer && !rt.loadingOlderMessages && rt.onLoadOlderMessages) {
-      beginHistoryPrepend(rt, el, topicIdRef.current, "server", cur + HISTORY_WINDOW_STEP);
+      beginHistoryPrepend(rt, el, topicIdRef.current, "server", 0, HISTORY_WINDOW_STEP);
       rt.onLoadOlderMessages();
     }
   }, [rt, topicIdRef]);
@@ -262,7 +248,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
       const el = rt.timelineRef.current;
       if (el) {
         el.scrollTo({ top: el.scrollTop, behavior: "instant" });
-        syncScrollGeometry(rt, el);
+        rt.lastScrollTop = el.scrollTop;
       }
     }
   }, [rt]);
@@ -271,16 +257,13 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
     const el = rt.timelineRef.current;
     if (!el || rt.restoredTopicId !== topicId) return;
     const prevScrollTop = rt.lastScrollTop ?? undefined;
-    const prevDistanceFromBottom = rt.lastDistanceFromBottom ?? undefined;
     const dist = distanceFromBottom(el);
     rt.lastScrollTop = el.scrollTop;
-    rt.lastDistanceFromBottom = dist;
     const outcome = transitionOnScroll(rt.machine, {
       scrollTop: el.scrollTop,
       distanceFromBottom: dist,
       now: performance.now(),
       prevScrollTop,
-      prevDistanceFromBottom,
     });
     rt.machine = outcome.machine;
     if (outcome.ignored) return;
@@ -316,13 +299,16 @@ function useScrollObserversAndWindow(
 ) {
   useLayoutEffect(() => {
     if (!messagesLoaded || timelineLength === 0) return;
-    rt.setWindowState((curr) => {
-      const headId = getTimelineItemId(rt.timelineItems[0]);
-      if (curr.topicId === topicId && curr.knownLen > 0 && curr.headId === headId) {
+    rt.setWindowAnchor((curr) => {
+      if (curr.topicId === topicId && curr.startId !== null && !curr.revealOlderStep) {
         return curr;
       }
-      const nextCount = resolveEffectiveWindowCount(curr, topicId, rt.timelineItems, messagesLoaded);
-      return makeTimelineWindowState(topicId, nextCount, rt.timelineItems);
+      if (curr.topicId === topicId && curr.revealOlderStep) {
+        const prevIdx = curr.startId ? findTimelineItemIndex(rt.timelineItems, curr.startId) : -1;
+        if (prevIdx <= 0) return curr;
+      }
+      const startIdx = resolveWindowStartIndex(curr, topicId, rt.timelineItems);
+      return makeWindowAnchorAtIndex(topicId, rt.timelineItems, startIdx);
     });
   }, [rt, topicId, messagesLoaded, timelineLength]);
 
@@ -340,7 +326,7 @@ function useScrollObserversAndWindow(
     const delta = el.scrollHeight - prepend.prevScrollHeight;
     if (delta > 0) {
       const appliedTop = writeProgrammaticScrollTop(el, prepend.prevScrollTop + delta);
-      syncScrollGeometry(rt, el);
+      rt.lastScrollTop = el.scrollTop;
       rt.machine = recordProgrammaticScroll(rt.machine, appliedTop);
     }
   }, [rt, topicId, visibleLength, loadingOlderMessages, actions.pinToBottomInstant]);
@@ -362,8 +348,8 @@ function useScrollObserversAndWindow(
     if (!pending || pending.topicId !== topicId) return;
     if (!document.getElementById(`msg-${pending.targetId}`)) {
       const idx = findTimelineItemIndex(rt.timelineItems, pending.targetId);
-      const needed = computeExpandedWindowCount(rt.timelineItems.length, rt.activeWindowCount, idx);
-      if (needed !== null) rt.setWindowState(makeTimelineWindowState(topicId, needed, rt.timelineItems));
+      const nextStart = expandStartIndexForTarget(rt.visibleStartIndex, idx);
+      if (nextStart !== null) rt.setWindowAnchor(makeWindowAnchorAtIndex(topicId, rt.timelineItems, nextStart));
       return;
     }
     rt.pendingJump = null;
@@ -395,7 +381,6 @@ function useScrollObserversAndWindow(
       rt.cancelPendingSmoothJump = null;
       rt.restoredTopicId = null;
       rt.lastScrollTop = null;
-      rt.lastDistanceFromBottom = null;
       rt.pendingPrepend = null;
       rt.wasLoadingOlder = false;
       rt.pendingJump = null;
@@ -434,7 +419,7 @@ function useScrollObserversAndWindow(
         actions.pinToBottomInstant();
       } else if (resolved.action.kind === "reapply-anchor") {
         const applied = applyTimelineAnchor(el, rt.timelineInnerRef.current, resolved.action.anchorId, resolved.action.anchorOffset);
-        syncScrollGeometry(rt, el);
+        rt.lastScrollTop = el.scrollTop;
         rt.machine = recordProgrammaticScroll(rt.machine, applied.appliedScrollTop);
       }
     });
@@ -452,7 +437,6 @@ function useScrollRestoreAndFollow(
   timelineItems: TimelineItem[],
   redirects: Map<string, string>,
   visibleStartIndex: number,
-  activeWindowCount: number,
   actions: ReturnType<typeof useScrollActions>,
   focusMessageId?: string | null,
   focusMessageSeq = 0,
@@ -468,9 +452,9 @@ function useScrollRestoreAndFollow(
     const neededAnchorId = focusMessageId ?? (saved && !saved.atBottom ? saved.anchorId : undefined);
     if (neededAnchorId) {
       const idx = findTimelineItemIndex(timelineItems, neededAnchorId);
-      const needed = computeExpandedWindowCount(timelineItems.length, activeWindowCount, idx);
-      if (needed !== null) {
-        rt.setWindowState(makeTimelineWindowState(topicId, needed, timelineItems));
+      const nextStart = expandStartIndexForTarget(visibleStartIndex, idx);
+      if (nextStart !== null) {
+        rt.setWindowAnchor(makeWindowAnchorAtIndex(topicId, timelineItems, nextStart));
         return;
       }
     }
@@ -488,14 +472,13 @@ function useScrollRestoreAndFollow(
     const { anchored, appliedScrollTop } = applyRestoredDomScroll(el, rt.timelineInnerRef.current, saved);
     const dist = distanceFromBottom(el);
     rt.lastScrollTop = el.scrollTop;
-    rt.lastDistanceFromBottom = dist;
     const restored = resolveRestoredScrollOutcome({
       topicId, saved, anchored, appliedScrollTop, distanceFromBottom: dist, now: performance.now(),
     });
     rt.machine = restored.machine;
     rt.setShowJumpToBottom(restored.showJumpToBottom);
     rt.setHasUnreadBelow(false);
-  }, [rt, topicId, messagesLoaded, focusMessageId, orderedMessages.length, lastMsg?.id, lastMsg?.seq, timelineItems, visibleStartIndex, activeWindowCount]);
+  }, [rt, topicId, messagesLoaded, focusMessageId, orderedMessages.length, lastMsg?.id, lastMsg?.seq, timelineItems, visibleStartIndex]);
 
   useEffect(() => {
     if (!focusMessageId || !messagesLoaded) return;
@@ -503,9 +486,9 @@ function useScrollRestoreAndFollow(
       if (rt.hasMoreOnServer && rt.onEnsureAllMessagesLoaded) rt.onEnsureAllMessagesLoaded();
       return;
     }
-    const { target, expandTo } = focusWindow(timelineItems, activeWindowCount, focusMessageId, redirects);
-    if (expandTo !== null) {
-      rt.setWindowState(makeTimelineWindowState(topicId, expandTo, timelineItems));
+    const { target, nextStartIndex } = focusWindowStartIndex(timelineItems, visibleStartIndex, focusMessageId, redirects);
+    if (nextStartIndex !== null) {
+      rt.setWindowAnchor(makeWindowAnchorAtIndex(topicId, timelineItems, nextStartIndex));
       return;
     }
     let cancelled = false;
@@ -517,7 +500,7 @@ function useScrollRestoreAndFollow(
       }
     });
     return () => { cancelled = true; window.cancelAnimationFrame(raf); };
-  }, [rt, focusMessageId, focusMessageSeq, messagesLoaded, orderedMessages, redirects, actions.handleJumpToMessage, onFocusMessageHandled, timelineItems, activeWindowCount, topicId]);
+  }, [rt, focusMessageId, focusMessageSeq, messagesLoaded, orderedMessages, redirects, actions.handleJumpToMessage, onFocusMessageHandled, timelineItems, visibleStartIndex, topicId]);
 
   useLayoutEffect(() => {
     const nextTail: TailMessageMarker = {
@@ -569,8 +552,8 @@ export function useChatTimelineScroll({
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
-  const [windowState, setWindowState] = useState<TimelineWindowState>(() =>
-    createInitialTimelineWindowState(topicId),
+  const [windowAnchor, setWindowAnchor] = useState<TimelineWindowAnchor>(() =>
+    createInitialWindowAnchor(topicId),
   );
 
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
@@ -578,13 +561,8 @@ export function useChatTimelineScroll({
     () => groupTimelineItems(orderedMessages, topicExternalKey),
     [orderedMessages, topicExternalKey],
   );
-  const activeWindowCount = resolveEffectiveWindowCount(
-    windowState,
-    topicId,
-    timelineItems,
-    messagesLoaded,
-  );
-  const { startIndex: visibleStartIndex, hiddenCount } = computeWindowBounds(timelineItems.length, activeWindowCount);
+  const visibleStartIndex = resolveWindowStartIndex(windowAnchor, topicId, timelineItems);
+  const hiddenCount = visibleStartIndex;
   const visibleItems = useMemo(
     () => (hiddenCount > 0 ? timelineItems.slice(visibleStartIndex) : timelineItems),
     [timelineItems, hiddenCount, visibleStartIndex],
@@ -598,7 +576,6 @@ export function useChatTimelineScroll({
       historyGateRef: { current: null },
       machine: createInitialScrollMachine(),
       lastScrollTop: null,
-      lastDistanceFromBottom: null,
       restoredTopicId: null,
       pendingPrepend: null,
       wasLoadingOlder: loadingOlderMessages,
@@ -613,7 +590,7 @@ export function useChatTimelineScroll({
         count: orderedMessages.length,
       },
       timelineItems,
-      activeWindowCount,
+      visibleStartIndex,
       hasMoreOnServer,
       loadingOlderMessages,
       onLoadOlderMessages,
@@ -621,12 +598,12 @@ export function useChatTimelineScroll({
       setHighlightedMsgId,
       setShowJumpToBottom,
       setHasUnreadBelow,
-      setWindowState,
+      setWindowAnchor,
     };
   }
   const rt = rtRef.current;
   rt.timelineItems = timelineItems;
-  rt.activeWindowCount = activeWindowCount;
+  rt.visibleStartIndex = visibleStartIndex;
   rt.hasMoreOnServer = hasMoreOnServer;
   rt.loadingOlderMessages = loadingOlderMessages;
   rt.onLoadOlderMessages = onLoadOlderMessages;
@@ -646,7 +623,7 @@ export function useChatTimelineScroll({
   );
   useScrollRestoreAndFollow(
     rt, topicId, messagesLoaded, orderedMessages, timelineItems, redirects,
-    visibleStartIndex, activeWindowCount, actions, focusMessageId, focusMessageSeq, onFocusMessageHandled,
+    visibleStartIndex, actions, focusMessageId, focusMessageSeq, onFocusMessageHandled,
   );
 
   return {

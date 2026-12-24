@@ -287,88 +287,63 @@ test("releasing bottom pin (e.g. reply fold toggle) and smooth upward jumps do n
     distanceFromBottom: 0,
     now: 2050,
     prevScrollTop: 980,
-    prevDistanceFromBottom: 20,
   });
   assert.equal(downStep.ignored, false);
   assert.deepEqual(downStep.machine.state, { mode: "pinned-bottom" });
   assert.equal(downStep.clearUnreadBelow, true);
 });
 
-test("layout shrink clamping scrollTop downward at bottom keeps pinned-bottom intact (reply fold / composer clear)", () => {
-  // Exact repro: restore or pinBottomForSend wrote scrollTop=1900 (dist=0), then a long reply
-  // collapses or composer shrinks so maxScrollTop drops to 1340 and the browser clamps scrollTop
-  // downward to 1340 (still dist=0) before dispatching the async scroll event.
+test("conservation law keeps pinned-bottom across layout shrinks & growth while releasing on genuine upward scroll", () => {
+  // 1. Layout shrink clamping scrollTop downward at bottom (dist=0) stays pinned.
   let machine = recordProgrammaticScroll(createInitialScrollMachine(), 1900);
   const clampedAfterProgrammatic = transitionOnScroll(machine, {
     scrollTop: 1340,
     distanceFromBottom: 0,
     now: 1100,
     prevScrollTop: 1900,
-    prevDistanceFromBottom: 0,
   });
   assert.equal(clampedAfterProgrammatic.ignored, false);
   assert.deepEqual(clampedAfterProgrammatic.machine.state, { mode: "pinned-bottom" });
   assert.equal(clampedAfterProgrammatic.showJumpToBottom, false);
 
-  // Even without a pending programmaticScrollTop (e.g. steady-state pinned-bottom when an earlier
-  // long reply auto-folds on send or the window grows taller), a bottom-clamped decrease stays pinned.
+  // 2. Subpixel Retina clamp (dist=0.5) while steady-state pinned stays pinned.
   machine = createInitialScrollMachine();
   const clampedSteady = transitionOnScroll(machine, {
     scrollTop: 920,
     distanceFromBottom: 0.5,
     now: 1200,
     prevScrollTop: 1340,
-    prevDistanceFromBottom: 0,
   });
   assert.equal(clampedSteady.ignored, false);
   assert.deepEqual(clampedSteady.machine.state, { mode: "pinned-bottom" });
 
-  // Near-bottom shrink where distanceFromBottom decreases (20 -> 5) also stays pinned.
-  const shrunkNearBottom = transitionOnScroll(machine, {
-    scrollTop: 960,
-    distanceFromBottom: 5,
-    now: 1250,
-    prevScrollTop: 980,
-    prevDistanceFromBottom: 20,
-  });
-  assert.equal(shrunkNearBottom.ignored, false);
-  assert.deepEqual(shrunkNearBottom.machine.state, { mode: "pinned-bottom" });
-
-  // By contrast, a genuine small upward user scroll moves away from bottom (dist 0 -> 12) and immediately releases pin.
-  const genuineUp = transitionOnScroll(machine, {
-    scrollTop: 908,
-    distanceFromBottom: 12,
-    now: 1300,
-    prevScrollTop: 920,
-    prevDistanceFromBottom: 0,
-  });
-  assert.equal(genuineUp.ignored, false);
-  assert.deepEqual(genuineUp.machine.state, { mode: "free" });
-});
-
-test("queued scroll event arriving after layout growth while pinned-bottom (unchanged scrollTop) keeps pin for ResizeObserver", () => {
-  // Layout shrank and clamped scrollTop to 1857 (dist=0), then content grew by 391px before the
-  // queued async scroll event fired (Step 11 runs before ResizeObserver Step 14).
-  const machine = createInitialScrollMachine();
+  // 3. Content growth before ResizeObserver (scrollTop unchanged, dist jumps 0 -> 391) stays pinned & ignored.
   const growthBeforeRo = transitionOnScroll(machine, {
     scrollTop: 1857,
     distanceFromBottom: 391,
     now: 1400,
     prevScrollTop: 1857,
-    prevDistanceFromBottom: 0,
   });
   assert.equal(growthBeforeRo.ignored, true);
   assert.deepEqual(growthBeforeRo.machine.state, { mode: "pinned-bottom" });
   assert.equal(growthBeforeRo.showJumpToBottom, false);
   assert.equal(growthBeforeRo.shouldPersistSnapshot, false);
 
-  // If the user actually scrolled upward (scrollTop decreased), pin is immediately released even if content grew.
+  // 4. Genuine small upward user scroll (even 12px or during content growth) immediately releases pin.
+  const genuineUp = transitionOnScroll(machine, {
+    scrollTop: 908,
+    distanceFromBottom: 12,
+    now: 1300,
+    prevScrollTop: 920,
+  });
+  assert.equal(genuineUp.ignored, false);
+  assert.deepEqual(genuineUp.machine.state, { mode: "free" });
+
   const userUpDuringGrowth = transitionOnScroll(machine, {
     scrollTop: 1780,
     distanceFromBottom: 468,
     now: 1410,
     prevScrollTop: 1857,
-    prevDistanceFromBottom: 0,
   });
   assert.equal(userUpDuringGrowth.ignored, false);
   assert.deepEqual(userUpDuringGrowth.machine.state, { mode: "free" });
