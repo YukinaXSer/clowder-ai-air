@@ -196,6 +196,40 @@ func TestCompanionHTTPRoundTrip(t *testing.T) {
 	if !say2.Gated || say2.Sent {
 		t.Fatalf("expected say2 gated=true, got %+v", say2)
 	}
+
+	// 5. Draft greeting set (with header agent fallback) & clear
+	rGreet := doReq(http.MethodPut, ts.URL+"/api/v1/companion/greeting", map[string]any{
+		"text": "刚发完 beta.5，要不要把尾巴清了？",
+		"ttl":  "6h",
+	}, map[string]string{"X-Clowder-Agent-ID": "antigravity"})
+	if rGreet.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 put greeting, got %d", rGreet.StatusCode)
+	}
+	var greetSnap companion.Snapshot
+	_ = json.NewDecoder(rGreet.Body).Decode(&greetSnap)
+	rGreet.Body.Close()
+	if greetSnap.Config.Greeting == nil || greetSnap.Config.Greeting.Text != "刚发完 beta.5，要不要把尾巴清了？" || greetSnap.Config.Greeting.AgentName != "斑斑" {
+		t.Fatalf("unexpected greeting snapshot: %+v", greetSnap.Config.Greeting)
+	}
+
+	rGreetBad := doReq(http.MethodPut, ts.URL+"/api/v1/companion/greeting", map[string]any{
+		"text": "一行\n两行",
+	}, nil)
+	if rGreetBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for multiline greeting, got %d", rGreetBad.StatusCode)
+	}
+	rGreetBad.Body.Close()
+
+	rGreetDel := doReq(http.MethodDelete, ts.URL+"/api/v1/companion/greeting", nil, nil)
+	if rGreetDel.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 delete greeting, got %d", rGreetDel.StatusCode)
+	}
+	var clearedSnap companion.Snapshot
+	_ = json.NewDecoder(rGreetDel.Body).Decode(&clearedSnap)
+	rGreetDel.Body.Close()
+	if clearedSnap.Config.Greeting != nil {
+		t.Fatalf("expected nil greeting after DELETE, got %+v", clearedSnap.Config.Greeting)
+	}
 }
 
 func TestCompanionOrganizeEndpointRejectsUnreadyMainAgent(t *testing.T) {

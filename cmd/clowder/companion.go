@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -30,9 +31,11 @@ func runCompanionCLI(args []string, defaultDB string, out io.Writer) error {
 		return runCompanionLoopCLI(args[1:], defaultDB, out)
 	case "say":
 		return runCompanionSayCLI(args[1:], defaultDB, out)
+	case "greeting", "greet":
+		return runCompanionGreetingCLI(args[1:], defaultDB, out)
 	default:
 		printCompanionUsage(out)
-		return fmt.Errorf("unknown companion subcommand %q (expected: list | organize | memory | loop | say)", args[0])
+		return fmt.Errorf("unknown companion subcommand %q (expected: list | organize | memory | loop | say | greeting)", args[0])
 	}
 }
 
@@ -71,6 +74,9 @@ func printCompanionUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder companion loop snooze <id> --due <RFC3339|2h|1d|2d|1w> [--when <note>] [--json]")
 	fmt.Fprintln(w, "  clowder companion loop rm <id>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder companion say <text> [--cue <label>] [--json]")
+	fmt.Fprintln(w, "  clowder companion greeting [show] [--json]")
+	fmt.Fprintln(w, "  clowder companion greeting set <text> [--ttl <12h|6h|1d|RFC3339>] [--agent <id>] [--json]")
+	fmt.Fprintln(w, "  clowder companion greeting clear [--json]")
 }
 
 func companionDoJSON(method, endpoint string, payload any, extraHeaders map[string]string, dst any) error {
@@ -134,6 +140,13 @@ func runCompanionListCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "主猫: %s · 自动整理: %v（每 %d 小时）· 话题: %s\n",
 		snap.Config.MainAgentID, snap.Config.AutoOrganize, snap.Config.IntervalHours, snap.Config.TopicID)
+	if g := snap.Config.Greeting; g != nil && strings.TrimSpace(g.Text) != "" {
+		author := strings.TrimSpace(g.AgentName)
+		if author == "" {
+			author = strings.TrimSpace(g.AgentID)
+		}
+		fmt.Fprintf(out, "迎宾语: 「%s」（%s · 有效期至 %s）\n", g.Text, author, formatCLIGreetingExpiry(g.ExpiresAt))
+	}
 	fmt.Fprintf(out, "\n记忆 (%d):\n", len(snap.Memories))
 	for _, m := range snap.Memories {
 		content := strings.TrimSpace(m.Content)
@@ -585,5 +598,147 @@ func runCompanionSayCLI(args []string, defaultDB string, out io.Writer) error {
 		return nil
 	}
 	fmt.Fprintf(out, "已主动发送至伙伴对话（topic=%s, msg=%s）\n", res.TopicID, res.MessageID)
+	return nil
+}
+
+func formatCLIGreetingExpiry(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "未设定"
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.In(time.Local).Format("2006-01-02 15:04")
+	}
+	return raw
+}
+
+func runCompanionGreetingCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 {
+		return runCompanionGreetingShowCLI(nil, defaultDB, out)
+	}
+	if isHelpFlag(args[0]) || args[0] == "help" {
+		printCompanionUsage(out)
+		return nil
+	}
+	switch args[0] {
+	case "show", "get":
+		return runCompanionGreetingShowCLI(args[1:], defaultDB, out)
+	case "set":
+		return runCompanionGreetingSetCLI(args[1:], defaultDB, out)
+	case "clear", "reset", "rm":
+		return runCompanionGreetingClearCLI(args[1:], defaultDB, out)
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			return runCompanionGreetingShowCLI(args, defaultDB, out)
+		}
+		return fmt.Errorf("unknown greeting subcommand %q (expected: show | set | clear)", args[0])
+	}
+}
+
+func runCompanionGreetingShowCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion greeting show", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var snap companion.Snapshot
+	if err := companionDoJSON(http.MethodGet, base+"/api/v1/companion", nil, nil, &snap); err != nil {
+		return err
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"greeting": snap.Config.Greeting})
+	}
+	if g := snap.Config.Greeting; g != nil && strings.TrimSpace(g.Text) != "" {
+		author := strings.TrimSpace(g.AgentName)
+		if author == "" {
+			author = strings.TrimSpace(g.AgentID)
+		}
+		fmt.Fprintf(out, "当前迎宾语：「%s」（%s · 有效期至 %s）\n", g.Text, author, formatCLIGreetingExpiry(g.ExpiresAt))
+		return nil
+	}
+	fmt.Fprintln(out, "当前为默认迎宾语")
+	return nil
+}
+
+func runCompanionGreetingSetCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion greeting set", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	ttl := fs.String("ttl", "", "Expiry offset (e.g. 6h, 12h, 1d) or RFC3339 timestamp (default 12h)")
+	agentID := fs.String("agent", "", "Authoring agent ID (defaults to CLOWDER_AGENT_ID or main cat)")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{
+		"-api": true, "--api": true,
+		"-ttl": true, "--ttl": true,
+		"-agent": true, "--agent": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	text := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if text == "" {
+		return fmt.Errorf("missing greeting text (usage: clowder companion greeting set \"单行短句\" [--ttl 12h])")
+	}
+	authorID := strings.TrimSpace(*agentID)
+	if authorID == "" {
+		authorID = strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
+	}
+	headers := map[string]string{}
+	if authorID != "" {
+		headers["X-Clowder-Agent-ID"] = authorID
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var snap companion.Snapshot
+	if err := companionDoJSON(http.MethodPut, base+"/api/v1/companion/greeting", companion.SetGreetingInput{
+		Text:    text,
+		AgentID: authorID,
+		TTL:     strings.TrimSpace(*ttl),
+	}, headers, &snap); err != nil {
+		return err
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"greeting": snap.Config.Greeting})
+	}
+	if g := snap.Config.Greeting; g != nil {
+		author := strings.TrimSpace(g.AgentName)
+		if author == "" {
+			author = strings.TrimSpace(g.AgentID)
+		}
+		fmt.Fprintf(out, "已更新新话题迎宾语：「%s」（%s · 有效期至 %s）\n", g.Text, author, formatCLIGreetingExpiry(g.ExpiresAt))
+		return nil
+	}
+	fmt.Fprintln(out, "已更新新话题迎宾语")
+	return nil
+}
+
+func runCompanionGreetingClearCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion greeting clear", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{
+		"-api": true, "--api": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	var snap companion.Snapshot
+	if err := companionDoJSON(http.MethodDelete, base+"/api/v1/companion/greeting", nil, nil, &snap); err != nil {
+		return err
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"greeting": snap.Config.Greeting})
+	}
+	fmt.Fprintln(out, "已恢复默认迎宾语")
 	return nil
 }

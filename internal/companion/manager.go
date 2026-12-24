@@ -617,6 +617,7 @@ func (m *Manager) Snapshot(ctx context.Context) (Snapshot, error) {
 	cfg := m.cfg
 	cfg.LastOrganizeError, cfg.LastOrganizeErrorDetail = normalizeStoredOrganizeError(loc, cfg.LastOrganizeError, cfg.LastOrganizeErrorDetail)
 	cfg.RecentlyUpdatedIDs = append([]string{}, m.cfg.RecentlyUpdatedIDs...)
+	cfg.Greeting = activeGreetingAt(m.cfg.Greeting, m.nowFn())
 	mems := make([]Memory, len(m.memories))
 	for i, item := range m.memories {
 		item.VisibleAgents = append([]string{}, item.VisibleAgents...)

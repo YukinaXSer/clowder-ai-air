@@ -115,6 +115,14 @@ export interface ScheduleRunSummary {
   triggeredAt: string;
 }
 
+export interface CompanionDraftGreeting {
+  text: string;
+  agentId?: string;
+  agentName?: string;
+  updatedAt: string;
+  expiresAt?: string;
+}
+
 export interface CompanionConfig {
   mainAgentId: string;
   topicId: string;
@@ -131,6 +139,7 @@ export interface CompanionConfig {
   proactiveSentToday: number;
   lastProactiveAt?: string;
   recentlyUpdatedIds: string[];
+  greeting?: CompanionDraftGreeting | null;
 }
 
 export interface CompanionMemory {

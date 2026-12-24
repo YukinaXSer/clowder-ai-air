@@ -242,3 +242,29 @@ func (s *Server) handleCompanionSay(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+func (s *Server) handleSetCompanionGreeting(w http.ResponseWriter, r *http.Request) {
+	var in companion.SetGreetingInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(in.AgentID) == "" {
+		in.AgentID = strings.TrimSpace(r.Header.Get("X-Clowder-Agent-ID"))
+	}
+	snap, err := s.companionMgr().SetGreeting(r.Context(), in)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleClearCompanionGreeting(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.companionMgr().ClearGreeting(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}

@@ -303,3 +303,79 @@ func TestCompanionMemorySetOverLimitAndOrganizerHotColdCLI(t *testing.T) {
 		t.Fatalf("organizer memory forget failed: err=%v out=%s", err, out.String())
 	}
 }
+
+func TestCompanionGreetingCLISetShowClear(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "antigravity", Name: "banban", DisplayName: "斑斑", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "codex", Name: "yanyan", DisplayName: "砚砚", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := server.New(st, eng, reg)
+	defer srv.Close()
+	srv.SetCompanionManager(companion.NewManager(filepath.Join(tmp, "companion"), st, eng, reg))
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	t.Setenv("CLOWDER_API_URL", ts.URL)
+	t.Setenv("CLOWDER_AGENT_ID", "codex")
+
+	var out bytes.Buffer
+	if err := runCompanionCLI([]string{"greeting", "set", "回归门禁全绿了，今天盘哪块？", "--ttl", "8h", "--json"}, "", &out); err != nil {
+		t.Fatalf("greeting set failed: %v", err)
+	}
+	var setRes struct {
+		Greeting *companion.DraftGreeting `json:"greeting"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &setRes); err != nil {
+		t.Fatalf("decode greeting set: %v (raw: %s)", err, out.String())
+	}
+	if setRes.Greeting == nil || setRes.Greeting.Text != "回归门禁全绿了，今天盘哪块？" || setRes.Greeting.AgentID != "codex" || setRes.Greeting.AgentName != "砚砚" {
+		t.Fatalf("unexpected greeting set result: %+v", setRes.Greeting)
+	}
+
+	out.Reset()
+	if err := runCompanionCLI([]string{"greeting", "show"}, "", &out); err != nil {
+		t.Fatalf("greeting show failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "回归门禁全绿了，今天盘哪块？") || !strings.Contains(out.String(), "砚砚") {
+		t.Fatalf("expected greeting show output to include text and author, got:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := runCompanionCLI([]string{"list"}, "", &out); err != nil {
+		t.Fatalf("companion list failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "回归门禁全绿了，今天盘哪块？") {
+		t.Fatalf("expected companion list to include greeting, got:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := runCompanionCLI([]string{"greeting", "clear", "--json"}, "", &out); err != nil {
+		t.Fatalf("greeting clear failed: %v", err)
+	}
+	var clearRes struct {
+		Greeting *companion.DraftGreeting `json:"greeting"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &clearRes); err != nil {
+		t.Fatalf("decode greeting clear: %v", err)
+	}
+	if clearRes.Greeting != nil {
+		t.Fatalf("expected nil greeting after clear, got %+v", clearRes.Greeting)
+	}
+}

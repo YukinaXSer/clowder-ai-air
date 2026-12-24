@@ -352,6 +352,8 @@ export const systemApi = {
       `/api/v1/companion/loops/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     ),
+  clearCompanionGreeting: () =>
+    req<CompanionSnapshot>("/api/v1/companion/greeting", { method: "DELETE" }),
 
   // Shared SQLite commons workspace (strictly read-only)
   getCommonsOverview: () => req<CommonsOverview>("/api/v1/commons/overview"),

@@ -25,6 +25,8 @@ func (s *Server) registerSystemAndPlatformRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/companion/loops/{id}", s.handlePatchCompanionLoop)
 	s.mux.HandleFunc("DELETE /api/v1/companion/loops/{id}", s.handleDeleteCompanionLoop)
 	s.mux.HandleFunc("POST /api/v1/companion/say", s.handleCompanionSay)
+	s.mux.HandleFunc("PUT /api/v1/companion/greeting", s.handleSetCompanionGreeting)
+	s.mux.HandleFunc("DELETE /api/v1/companion/greeting", s.handleClearCompanionGreeting)
 	s.mux.HandleFunc("POST /api/v1/client-errors", s.handleClientError)
 	s.mux.HandleFunc("GET /api/v1/feedback/status", s.handleFeedbackStatus)
 	s.mux.HandleFunc("GET /api/v1/feedback/log-summary", s.handleFeedbackLogSummary)

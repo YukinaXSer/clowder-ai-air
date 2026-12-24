@@ -22,12 +22,117 @@
   gap: 18px;
 }
 
+.draft-greeting-block {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 4px 0 2px;
+}
+
 .draft-heading {
   margin: 0;
+  max-width: 620px;
   font-size: 1.5rem;
   font-weight: 600;
+  line-height: 1.38;
   color: var(--ink-strong);
   letter-spacing: -0.015em;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.draft-heading.is-refreshing {
+  animation: draftGreetingFade 220ms ease-out;
+}
+
+@keyframes draftGreetingFade {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.draft-greeting-byline {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 0.89286rem;
+  color: var(--ink-3);
+}
+
+.draft-greeting-byline-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.draft-greeting-sep {
+  opacity: 0.45;
+}
+
+.draft-greeting-reset {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.82143rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 130ms ease, background 120ms ease, color 120ms ease;
+}
+
+.draft-greeting-block:hover .draft-greeting-reset,
+.draft-greeting-block:focus-within .draft-greeting-reset {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.draft-greeting-reset:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.draft-greeting-reset:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+@media (max-width: 520px) {
+  .draft-greeting-byline {
+    flex-wrap: wrap;
+  }
+
+  .draft-greeting-reset {
+    position: static;
+    transform: none;
+    opacity: 0.85;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .draft-heading.is-refreshing {
+    animation: none;
+  }
 }
 
 .draft-dock {

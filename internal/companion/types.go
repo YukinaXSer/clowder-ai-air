@@ -14,27 +14,48 @@ const (
 	DefaultMaxChars           = 160
 	MinMaxChars               = 60
 	MaxMaxChars               = 1200
+	DefaultGreetingTTLHours   = 12
+	MaxGreetingTTLHours       = 7 * 24
+	MaxGreetingRunes          = 40
 )
+
+// DraftGreeting is an optional, time-bounded welcome line displayed on the
+// New Topic draft canvas and updated by cats via `clowder companion greeting`.
+type DraftGreeting struct {
+	Text      string `json:"text"`
+	AgentID   string `json:"agentId,omitempty"`
+	AgentName string `json:"agentName,omitempty"`
+	UpdatedAt string `json:"updatedAt"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// SetGreetingInput sets or refreshes the New Topic draft greeting.
+type SetGreetingInput struct {
+	Text    string `json:"text"`
+	AgentID string `json:"agentId,omitempty"`
+	TTL     string `json:"ttl,omitempty"` // Relative offset (e.g. "6h", "12h", "1d") or RFC3339 timestamp.
+}
 
 // Config persists the main-cat companion identity, organizer cadence, proactive gate state,
 // and incremental scan watermark under <dataDir>/companion/config.json.
 type Config struct {
-	MainAgentID             string   `json:"mainAgentId"`
-	TopicID                 string   `json:"topicId"`
-	AutoOrganize            bool     `json:"autoOrganize"`
-	IntervalHours           int      `json:"intervalHours"`
-	MaxProactivePerDay      int      `json:"maxProactivePerDay"`
-	ProactiveCooldownHours  int      `json:"proactiveCooldownHours"`
-	LastOrganizedAt         string   `json:"lastOrganizedAt,omitempty"`
-	LastScannedCreatedAt    string   `json:"lastScannedCreatedAt,omitempty"`
-	LastOrganizeSummary     string   `json:"lastOrganizeSummary,omitempty"`
-	LastOrganizeError       string   `json:"lastOrganizeError,omitempty"`
-	LastOrganizeErrorDetail string   `json:"lastOrganizeErrorDetail,omitempty"`
-	ProactiveDay            string   `json:"proactiveDay,omitempty"`
-	ProactiveSentToday      int      `json:"proactiveSentToday"`
-	LastProactiveAt         string   `json:"lastProactiveAt,omitempty"`
-	RecentlyUpdatedIDs      []string `json:"recentlyUpdatedIds"`
-	SeededPresetIDs         []string `json:"seededPresetIds,omitempty"`
+	MainAgentID             string         `json:"mainAgentId"`
+	TopicID                 string         `json:"topicId"`
+	AutoOrganize            bool           `json:"autoOrganize"`
+	IntervalHours           int            `json:"intervalHours"`
+	MaxProactivePerDay      int            `json:"maxProactivePerDay"`
+	ProactiveCooldownHours  int            `json:"proactiveCooldownHours"`
+	LastOrganizedAt         string         `json:"lastOrganizedAt,omitempty"`
+	LastScannedCreatedAt    string         `json:"lastScannedCreatedAt,omitempty"`
+	LastOrganizeSummary     string         `json:"lastOrganizeSummary,omitempty"`
+	LastOrganizeError       string         `json:"lastOrganizeError,omitempty"`
+	LastOrganizeErrorDetail string         `json:"lastOrganizeErrorDetail,omitempty"`
+	ProactiveDay            string         `json:"proactiveDay,omitempty"`
+	ProactiveSentToday      int            `json:"proactiveSentToday"`
+	LastProactiveAt         string         `json:"lastProactiveAt,omitempty"`
+	RecentlyUpdatedIDs      []string       `json:"recentlyUpdatedIds"`
+	SeededPresetIDs         []string       `json:"seededPresetIds,omitempty"`
+	Greeting                *DraftGreeting `json:"greeting,omitempty"`
 }
 
 // Memory represents one structured living memory item maintained by the main cat

@@ -56,6 +56,8 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"PATCH /api/v1/companion/loops/{id}":         relayPolicyLocalOnly,
 	"DELETE /api/v1/companion/loops/{id}":        relayPolicyLocalOnly,
 	"POST /api/v1/companion/say":                 relayPolicyLocalOnly,
+	"PUT /api/v1/companion/greeting":             relayPolicyLocalOnly,
+	"DELETE /api/v1/companion/greeting":          relayPolicyLocalOnly,
 	"POST /api/v1/client-errors":                 relayPolicyLocalOnly,
 	"GET /api/v1/feedback/status":                relayPolicyLocalOnly,
 	"GET /api/v1/feedback/log-summary":           relayPolicyLocalOnly,

@@ -469,6 +469,10 @@ function AppNewTopicDraftSlot({
       onRefreshHarnesses={extras.refreshHarnesses}
       topics={workspace.topics}
       works={workspace.works}
+      companionGreeting={extras.companion?.config.greeting ?? null}
+      onClearGreeting={async () => {
+        extras.setCompanion(await api.clearCompanionGreeting());
+      }}
       focusTick={nav.newTopicFocusTick}
       presetProject={nav.newTopicPresetProject}
       onRegisterProjectPath={actions.handleRegisterProjectPath}

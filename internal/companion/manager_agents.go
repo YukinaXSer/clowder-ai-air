@@ -62,6 +62,10 @@ func (m *Manager) HandleAgentDeleted(ctx context.Context, deletedID string) erro
 		m.cfg.MainAgentID = newMainID
 		changed = true
 	}
+	if m.cfg.Greeting != nil && m.cfg.Greeting.AgentID == deletedID {
+		m.cfg.Greeting.AgentID = ""
+		changed = true
+	}
 
 	var resyncMemories []Memory
 	for i := range m.memories {

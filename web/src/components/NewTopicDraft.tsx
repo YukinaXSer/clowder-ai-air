@@ -4,12 +4,14 @@ import { shouldShowDraftCollabGuide } from "../lib/agentTemplates";
 import {
   isAgentReady,
   type Agent,
+  type CompanionDraftGreeting,
   type DeliveryMode,
   type DetectedHarness,
   type Project,
   type Topic,
   type Work,
 } from "../lib/api";
+import { msUntilGreetingExpiry, resolveActiveDraftGreeting } from "../lib/companionGreeting";
 import { subscribeDesktopFilesDropped, supportsDesktopFileDrop } from "../lib/desktopBridge";
 import { NEW_TOPIC_DRAFT_KEY, useTopicDraft, type TopicDraft } from "../lib/draftStore";
 import { useI18n } from "../lib/i18n";
@@ -22,9 +24,11 @@ import {
   writeLastNewTopicProjectId,
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { formatRelativeWorkTime } from "../lib/workFormat";
 import { pickRecentWorks } from "../lib/works";
 import { Composer, extractDroppedFiles, type ComposerHandle } from "./Composer";
 import { DraftNoAgentsBanner } from "./DraftNoAgentsBanner";
+import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { FolderPickerPopover, shortenHomePath } from "../ui/FolderPickerPopover";
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { LeadRoster } from "../ui/LeadRoster";
@@ -45,6 +49,8 @@ interface NewTopicDraftProps {
   topicTitles?: ReadonlyMap<string, string>;
   onEnsureTopicTitles?: (topicIds: readonly string[]) => void;
   works: Work[];
+  companionGreeting?: CompanionDraftGreeting | null;
+  onClearGreeting?: () => Promise<void> | void;
   focusTick?: number;
   presetProject?: { projectId: string | null; tick: number } | null;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
@@ -457,8 +463,117 @@ function DraftStarterTemplatesBar({
   );
 }
 
+function DraftGreetingHeader({
+  defaultHeading,
+  greeting,
+  agentMap,
+  onClearGreeting,
+}: {
+  defaultHeading: string;
+  greeting?: CompanionDraftGreeting | null;
+  agentMap: Map<string, Agent>;
+  onClearGreeting?: () => Promise<void> | void;
+}) {
+  const { L, resolvedLocale } = useI18n();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [clearing, setClearing] = useState(false);
+
+  const activeGreeting = useMemo(
+    () => resolveActiveDraftGreeting(greeting, nowMs),
+    [greeting, nowMs],
+  );
+  const displayHeading = activeGreeting ? activeGreeting.text.trim() : defaultHeading;
+
+  const prevHeadingRef = useRef<string | null>(null);
+  const [animateTick, setAnimateTick] = useState(0);
+  useEffect(() => {
+    if (prevHeadingRef.current !== null && prevHeadingRef.current !== displayHeading) {
+      setAnimateTick((t) => t + 1);
+    }
+    prevHeadingRef.current = displayHeading;
+  }, [displayHeading]);
+
+  useEffect(() => {
+    if (!activeGreeting) return;
+    const expiryMs = msUntilGreetingExpiry(activeGreeting, nowMs);
+    const refreshRelMs = 60_000;
+    const delay = expiryMs !== null ? Math.min(expiryMs + 50, refreshRelMs) : refreshRelMs;
+    const timer = window.setTimeout(() => setNowMs(Date.now()), Math.max(250, delay));
+    return () => window.clearTimeout(timer);
+  }, [activeGreeting, nowMs]);
+
+  const authorAgent = activeGreeting?.agentId ? agentMap.get(activeGreeting.agentId) : undefined;
+  const authorName =
+    authorAgent?.displayName ||
+    authorAgent?.name ||
+    activeGreeting?.agentName?.trim() ||
+    activeGreeting?.agentId?.trim() ||
+    "";
+  const relTime = activeGreeting?.updatedAt
+    ? formatRelativeWorkTime(activeGreeting.updatedAt, resolvedLocale)
+    : "";
+  const absTime = useMemo(() => {
+    if (!activeGreeting?.updatedAt) return "";
+    const d = new Date(activeGreeting.updatedAt);
+    return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+  }, [activeGreeting?.updatedAt]);
+
+  const handleClear = async () => {
+    if (!onClearGreeting || clearing) return;
+    setClearing(true);
+    try {
+      await onClearGreeting();
+    } catch {
+      // Keep current greeting visible if the reset call fails.
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  return (
+    <div className="draft-greeting-block">
+      <h1
+        key={animateTick > 0 ? `g-${animateTick}` : "g-init"}
+        className={`draft-heading${animateTick > 0 ? " is-refreshing" : ""}`}
+      >
+        {displayHeading}
+      </h1>
+      {activeGreeting && (
+        <div className="draft-greeting-byline">
+          <span className="draft-greeting-byline-main">
+            {authorAgent && <AgentAvatar agent={authorAgent} size={AVATAR_SIZE.inline} />}
+            {authorName && <span>{authorName}</span>}
+            {authorName && relTime && (
+              <span className="draft-greeting-sep" aria-hidden="true">
+                ·
+              </span>
+            )}
+            {relTime && <span title={absTime || undefined}>{relTime}</span>}
+          </span>
+          {onClearGreeting && (
+            <button
+              type="button"
+              className="draft-greeting-reset"
+              onClick={() => {
+                void handleClear();
+              }}
+              disabled={clearing}
+              title={L("恢复默认问候语", "Reset to default greeting")}
+            >
+              <X size={11} />
+              <span>{L("恢复默认", "Reset")}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DraftStageContent({
   heading,
+  companionGreeting,
+  onClearGreeting,
   agents,
   harnesses,
   harnessesError,
@@ -480,6 +595,8 @@ function DraftStageContent({
   onOpenWorks,
 }: {
   heading: string;
+  companionGreeting?: CompanionDraftGreeting | null;
+  onClearGreeting?: () => Promise<void> | void;
   agents: Agent[];
   harnesses: DetectedHarness[];
   harnessesError?: string;
@@ -503,7 +620,12 @@ function DraftStageContent({
   return (
     <div className="draft-stage">
       <div className="draft-stage-inner">
-        <h1 className="draft-heading">{heading}</h1>
+        <DraftGreetingHeader
+          defaultHeading={heading}
+          greeting={companionGreeting}
+          agentMap={agentMap}
+          onClearGreeting={onClearGreeting}
+        />
         <Suspense fallback={null}>
           <LegacyMigration
             variant="banner"
@@ -603,6 +725,8 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
     <section className="chat-col" data-file-drop-target="draft" {...drop.dragHandlers}>
       <DraftStageContent
         heading={styleCopy.draftHeading}
+        companionGreeting={props.companionGreeting}
+        onClearGreeting={props.onClearGreeting}
         agents={agents}
         harnesses={harnesses}
         harnessesError={props.harnessesError}

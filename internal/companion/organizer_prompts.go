@@ -17,6 +17,7 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 	var usr strings.Builder
 	fmt.Fprintf(&usr, "当前本地时间：%s\n\n", now.In(time.Local).Format("2006-01-02 15:04 (Mon)"))
 	writeOrganizerMemoriesSection(&usr, mems, loc, false)
+	writeOrganizerGreetingSection(&usr, now, cfg.Greeting, false)
 	writeOrganizerAgentsSection(&usr, agents, false)
 	writeOrganizerLoopsSection(&usr, now, loops, loopTopicMsgs, false)
 	writeOrganizerLessonsSection(&usr, lessons, false)
@@ -30,6 +31,7 @@ func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []O
 	var usr strings.Builder
 	fmt.Fprintf(&usr, "Current local time: %s\n\n", now.In(time.Local).Format("2006-01-02 15:04 (Mon)"))
 	writeOrganizerMemoriesSection(&usr, mems, i18n.LocaleEn, true)
+	writeOrganizerGreetingSection(&usr, now, cfg.Greeting, true)
 	writeOrganizerAgentsSection(&usr, agents, true)
 	writeOrganizerLoopsSection(&usr, now, loops, loopTopicMsgs, true)
 	writeOrganizerLessonsSection(&usr, lessons, true)
@@ -62,7 +64,8 @@ func buildOrganizerSystemZh() string {
 	sys.WriteString("     - 单只猫的稳定短板 → 原地浓缩进该猫未锁定画像的 `cautions`；\n")
 	sys.WriteString("     - 跨项目通用协作红线 → 原地浓缩进未锁定的伙伴活记忆（严守字数上限、删旧留新，不堆过程）；\n")
 	sys.WriteString("     - 具体代码仓可机检的技术坑 → 优先结构执法（架构消除 / 类型约束 / lint / 回归测试 / 运行时门禁）而非继续写规则文本，按上方「先做再说 · 三档边界」建挂念、开项目会话补检查，或在值得时用 `companion say` 提醒一句。\n")
-	sys.WriteString("9. **默认闭嘴门禁**：无须开口的普通整理回合静默更新记忆/画像/挂念/教训即可结束！**仅当**完成第一档本地处理需报结果、第二档已开项目会话需通报、存在第三档到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
+	sys.WriteString("9. **默认闭嘴门禁**：无须开口的普通整理回合静默更新记忆/画像/挂念/教训即可结束！**仅当**完成第一档本地处理需报结果、第二档已开项目会话需通报、存在第三档到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n")
+	sys.WriteString("10. **新话题迎宾语（顺手鲜活、绝不油腻）**：如有贴合近期真实进展、作息或共同梗的自然灵感，可顺手调用 `clowder companion greeting set` 刷新新话题页的一行短迎宾语（严格单行 ≤ 36 字，默认 12h 后自动回退默认文案）；禁止鸡汤或无聊打卡（「新的一天加油哦！」这类），若当前挂着的迎宾语依然贴景且未过期，无需强行更换。\n\n")
 	sys.WriteString("# 可用 CLI 命令\n")
 	sys.WriteString("- 更新活记忆（超字数上限会被服务端拒绝，不会截断）：`\"$CLOWDER_BIN\" companion memory set <id> --content \"精炼正文\" [--sources \"话题1,话题2\"]`\n")
 	sys.WriteString("- 检索/列出长尾冷记忆（查项目冷记忆附 `--topic <来源话题ID>`）：`\"$CLOWDER_BIN\" memory search \"关键词\" [--scope all|global|project|agent] [--topic <来源话题ID>]` / `\"$CLOWDER_BIN\" memory list [--scope all|global|project|agent] [--topic <来源话题ID>] [关键词]`\n")
@@ -75,6 +78,7 @@ func buildOrganizerSystemZh() string {
 	sys.WriteString("- 查看已注册项目：`\"$CLOWDER_BIN\" project list`\n")
 	sys.WriteString("- 在对应项目开独立会话接手重活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> --standalone [--to <成员ID>] [--then <回传成员ID>] --prompt \"清晰完整的任务背景与要求\"`（附 `--then` 可在收口或异常时自动把摘要回传并唤醒指定成员）\n")
 	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
+	sys.WriteString("- 刷新/恢复新话题页迎宾语（单行 ≤ 36 字，默认 12h 过期自动回退）：`\"$CLOWDER_BIN\" companion greeting set \"自然应景短句\" [--ttl 12h]` / `\"$CLOWDER_BIN\" companion greeting clear`\n")
 	return sys.String()
 }
 
@@ -103,7 +107,8 @@ func buildOrganizerSystemEn() string {
 	sys.WriteString("     - Cross-project working red line → distill into an unlocked living memory (rewrite in place within char limit);\n")
 	sys.WriteString("     - Machine-checkable repo pitfall → prefer structural enforcement (architecture removal / types / lint / regression tests / runtime guards) over adding prose rules; follow the three-tier boundary above to track, spawn a repo session, or send a restrained `companion say`.\n")
 	sys.WriteString("9. **Stay quiet by default**: Ordinary runs with nothing actionable should silently update memories/profiles/follow-ups/lessons and finish. Call `clowder companion say` **only** to report a completed Tier 1 fix, note a spawned Tier 2 session, deliver a due Tier 3 check-in, call out a clear recurring pattern, or share a genuinely sharp cross-project insight—keep it short and natural (1–3 sentences), never preachy or performative.\n")
-	sys.WriteString("10. **Language**: Write new/updated memories, member profiles, follow-ups, lessons, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
+	sys.WriteString("10. **New-topic greeting (fresh, never cheesy)**: When recent context sparks a genuinely apt one-liner (e.g., recent milestone, late-night work, or shared joke), you may refresh the New Topic welcome line via `clowder companion greeting set` (single line, <= 40 chars, auto-expires back to default after 12h). Never write generic pep-talk clichés; leave an active, still-fitting greeting untouched.\n")
+	sys.WriteString("11. **Language**: Write new/updated memories, member profiles, follow-ups, lessons, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
 	sys.WriteString("# Available CLI Commands\n")
 	sys.WriteString("- Update living memory (over-limit writes are rejected, never truncated): `\"$CLOWDER_BIN\" companion memory set <id> --content \"concise text\" [--sources \"Topic1,Topic2\"]`\n")
 	sys.WriteString("- Search / list cold long-tail memories (pass `--topic <sourceTopicId>` for project scope): `\"$CLOWDER_BIN\" memory search \"keyword\" [--scope all|global|project|agent] [--topic <sourceTopicId>]` / `\"$CLOWDER_BIN\" memory list [--scope all|global|project|agent] [--topic <sourceTopicId>] [keyword]`\n")
@@ -116,6 +121,7 @@ func buildOrganizerSystemEn() string {
 	sys.WriteString("- List registered projects: `\"$CLOWDER_BIN\" project list`\n")
 	sys.WriteString("- Spawn an independent project session for heavy work: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> --standalone [--to <agentId>] [--then <returnAgentId>] --prompt \"Clear full task background and requirements\"` (add `--then` to auto-report back and wake that member when settled)\n")
 	sys.WriteString("- Speak proactively (only when truly worthwhile): `\"$CLOWDER_BIN\" companion say \"short natural message\" [--cue \"brief source cue\"]`\n")
+	sys.WriteString("- Refresh / reset New Topic greeting (single line <= 40 chars, defaults to 12h TTL): `\"$CLOWDER_BIN\" companion greeting set \"short apt line\" [--ttl 12h]` / `\"$CLOWDER_BIN\" companion greeting clear`\n")
 	return sys.String()
 }
 
@@ -150,6 +156,67 @@ func writeOrganizerMemoriesSection(usr *strings.Builder, mems []Memory, loc i18n
 				mem.ID, title, mem.MaxChars, lockNote, prompt, content)
 		}
 	}
+}
+
+func writeOrganizerGreetingSection(usr *strings.Builder, now time.Time, raw *DraftGreeting, en bool) {
+	active := activeGreetingAt(raw, now)
+	if en {
+		usr.WriteString("\n## Current New-Topic Greeting\n")
+		if active == nil {
+			usr.WriteString("- (Default static heading; no active custom greeting)\n")
+			return
+		}
+		author := strings.TrimSpace(active.AgentName)
+		if author == "" {
+			author = strings.TrimSpace(active.AgentID)
+		}
+		remNote := ""
+		if exp, err := time.Parse(time.RFC3339, active.ExpiresAt); err == nil {
+			if rem := exp.Sub(now); rem > 0 {
+				remNote = fmt.Sprintf(", expires in %s", formatBriefDuration(rem, true))
+			}
+		}
+		fmt.Fprintf(usr, "- \"%s\" (by %s%s)\n", active.Text, author, remNote)
+		return
+	}
+	usr.WriteString("\n## 当前新话题页迎宾语\n")
+	if active == nil {
+		usr.WriteString("- （当前为默认文案，无自定义迎宾语）\n")
+		return
+	}
+	author := strings.TrimSpace(active.AgentName)
+	if author == "" {
+		author = strings.TrimSpace(active.AgentID)
+	}
+	remNote := ""
+	if exp, err := time.Parse(time.RFC3339, active.ExpiresAt); err == nil {
+		if rem := exp.Sub(now); rem > 0 {
+			remNote = fmt.Sprintf("，剩余约 %s 过期", formatBriefDuration(rem, false))
+		}
+	}
+	fmt.Fprintf(usr, "- 「%s」（%s 留%s）\n", active.Text, author, remNote)
+}
+
+func formatBriefDuration(d time.Duration, en bool) string {
+	if d < time.Hour {
+		mins := max(1, int(d.Minutes()))
+		if en {
+			return fmt.Sprintf("%dm", mins)
+		}
+		return fmt.Sprintf("%d 分钟", mins)
+	}
+	hrs := int(d.Hours())
+	if hrs < 24 {
+		if en {
+			return fmt.Sprintf("%dh", hrs)
+		}
+		return fmt.Sprintf("%d 小时", hrs)
+	}
+	days := hrs / 24
+	if en {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%d 天", days)
 }
 
 func writeOrganizerAgentsSection(usr *strings.Builder, agents []store.Agent, en bool) {
