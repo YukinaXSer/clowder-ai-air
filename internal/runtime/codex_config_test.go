@@ -116,6 +116,46 @@ func TestReadAndForceCodexCredStore(t *testing.T) {
 	if got := ReadCodexCredStoreMode(nestedDoc); got != "" {
 		t.Fatalf("ReadCodexCredStoreMode(nested) = %q, want empty", got)
 	}
+
+	// 5. Multiline string + multiline array preceding real root key must rewrite ONLY the real root key
+	complexDoc := strings.Join([]string{
+		`developer_instructions = """`,
+		`cli_auth_credentials_store = "fake-inside-multiline"`,
+		`"""`,
+		`features = [`,
+		`  "cli_auth_credentials_store = 'fake-inside-array'",`,
+		`]`,
+		`'cli_auth_credentials_store' = "keyring" # keep me`,
+		`[profiles.work]`,
+		`cli_auth_credentials_store = "keyring"`,
+		``,
+	}, "\n")
+	if got := ReadCodexCredStoreMode(complexDoc); got != "keyring" {
+		t.Fatalf("ReadCodexCredStoreMode(complex) = %q, want keyring", got)
+	}
+	forcedComplex := ForceCodexFileCredStore(complexDoc)
+	for _, want := range []string{
+		`cli_auth_credentials_store = "fake-inside-multiline"`,
+		`"cli_auth_credentials_store = 'fake-inside-array'"`,
+		`cli_auth_credentials_store = "file" # keep me`,
+		"[profiles.work]\ncli_auth_credentials_store = \"keyring\"",
+	} {
+		if !strings.Contains(forcedComplex, want) {
+			t.Fatalf("ForceCodexFileCredStore(complex) missing %q:\n%s", want, forcedComplex)
+		}
+	}
+
+	// 6. Invalid TOML degrades safely without panic
+	bad := "model = \"unterminated\n"
+	if refs := ExtractCodexConfigStringRefs(bad); len(refs) != 0 {
+		t.Fatalf("expected empty refs for invalid TOML, got %+v", refs)
+	}
+	if got := ReadCodexCredStoreMode(bad); got != "" {
+		t.Fatalf("expected empty cred store for invalid TOML, got %q", got)
+	}
+	if _, ok := ReadCodexActiveProvider(bad); ok {
+		t.Fatalf("expected no active provider for invalid TOML")
+	}
 }
 
 func TestNormalizeCodexRelativePath(t *testing.T) {

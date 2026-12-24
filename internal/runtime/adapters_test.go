@@ -403,16 +403,27 @@ done
 
 func TestKimiConfigProbe(t *testing.T) {
 	t.Parallel()
-	toml := `
-default_model = "kimi-k2-thinking"
+	tomlDoc := `
+# [models.commented-out]
+default_model = 'kimi-k2-thinking' # inline comment
 [models.kimi-k2-thinking]
 provider = "moonshot"
 [models."kimi-k2-0905-preview"]
 provider = "moonshot"
 `
-	res, ok := parseKimiConfigToml(toml)
+	res, ok := parseKimiConfigToml(tomlDoc)
 	if !ok || res.DefaultModel != "kimi-k2-thinking" || len(res.Options) != 2 {
 		t.Fatalf("unexpected kimi toml probe: ok=%v res=%+v", ok, res)
+	}
+	if res.Options[0].ID != "kimi-k2-thinking" || res.Options[1].ID != "kimi-k2-0905-preview" {
+		t.Fatalf("unexpected kimi model order: %+v", res.Options)
+	}
+
+	if kimiConfigHasAPIKey("# api_key = \"commented\"\n") {
+		t.Fatalf("commented api_key must not count as logged in")
+	}
+	if !kimiConfigHasAPIKey("[providers.moonshot]\napi_key = 'sk-nested'\n") {
+		t.Fatalf("nested provider api_key should be detected")
 	}
 }
 

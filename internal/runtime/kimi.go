@@ -2,11 +2,13 @@ package runtime
 
 import (
 	"context"
-
+	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 type KimiRunner struct{ Binary string }
@@ -18,11 +20,6 @@ func (r *KimiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 	}
 	return (&ACPRunner{Binary: bin, Args: []string{"acp"}}).Run(ctx, req)
 }
-
-var (
-	kimiTomlDefModRe  = regexp.MustCompile(`(?m)^\s*default_model\s*=\s*"([^"]+)"`)
-	kimiTomlModHeadRe = regexp.MustCompile(`(?m)^\s*\[models\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9._:/-]+))\]`)
-)
 
 func probeKimiModels(_ context.Context, _ string) (probedModelsResult, bool) {
 	shareDir := KimiHomeDir()
@@ -37,11 +34,17 @@ func probeKimiModels(_ context.Context, _ string) (probedModelsResult, bool) {
 }
 
 func parseKimiConfigToml(src string) (probedModelsResult, bool) {
-	var res probedModelsResult
-	if m := kimiTomlDefModRe.FindStringSubmatch(src); len(m) == 2 {
-		res.DefaultModel = strings.TrimSpace(m[1])
-		res.DefaultModelLabel = res.DefaultModel
+	var doc struct {
+		DefaultModel string         `toml:"default_model"`
+		Models       map[string]any `toml:"models"`
 	}
+	md, err := toml.Decode(normalizeTOMLInput(src), &doc)
+	if err != nil {
+		return probedModelsResult{}, false
+	}
+	var res probedModelsResult
+	res.DefaultModel = strings.TrimSpace(doc.DefaultModel)
+	res.DefaultModelLabel = res.DefaultModel
 	seen := map[string]bool{}
 	addModel := func(id string) {
 		id = strings.TrimSpace(id)
@@ -58,16 +61,53 @@ func parseKimiConfigToml(src string) (probedModelsResult, bool) {
 	if res.DefaultModel != "" {
 		addModel(res.DefaultModel)
 	}
-	for _, m := range kimiTomlModHeadRe.FindAllStringSubmatch(src, -1) {
-		for _, g := range m[1:] {
-			if g != "" {
-				addModel(g)
-				break
-			}
+	for _, key := range md.Keys() {
+		if len(key) >= 2 && key[0] == "models" {
+			addModel(key[1])
 		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(doc.Models)) {
+		addModel(id)
 	}
 	if len(res.Options) == 0 {
 		return probedModelsResult{}, false
 	}
 	return res, true
+}
+
+func kimiConfigHasAPIKey(src string) bool {
+	var root map[string]any
+	if _, err := toml.Decode(normalizeTOMLInput(src), &root); err != nil {
+		return false
+	}
+	return hasNonEmptyTOMLStringKey(root, "api_key")
+}
+
+func hasNonEmptyTOMLStringKey(val any, targetKey string) bool {
+	switch v := val.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if k == targetKey {
+				if s, ok := child.(string); ok && strings.TrimSpace(s) != "" {
+					return true
+				}
+			}
+			if hasNonEmptyTOMLStringKey(child, targetKey) {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, elem := range v {
+			if hasNonEmptyTOMLStringKey(elem, targetKey) {
+				return true
+			}
+		}
+	case []any:
+		for _, elem := range v {
+			if hasNonEmptyTOMLStringKey(elem, targetKey) {
+				return true
+			}
+		}
+	}
+	return false
 }

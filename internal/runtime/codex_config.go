@@ -3,12 +3,15 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
 )
 
 // CodexConfigStringRef represents a string value parsed from Codex config.toml
@@ -22,30 +25,62 @@ type CodexConfigStringRef struct {
 type codexKeySpan struct {
 	start int
 	end   int
-	value string
 }
 
-// ExtractCodexConfigStringRefs scans a TOML document and returns every string value
+// ExtractCodexConfigStringRefs parses a TOML document and returns every string value
 // found in top-level assignments, tables, arrays of tables, inline tables, and arrays.
-// Comments and table/key names are ignored; malformed fragments are skipped best-effort.
+// Comments and table/key names are ignored.
 func ExtractCodexConfigStringRefs(tomlText string) []CodexConfigStringRef {
-	norm := normalizeTOMLInput(tomlText)
-	p := &tomlRefScanner{src: norm}
-	p.parseDocument()
-	return p.refs
+	var root map[string]any
+	if _, err := toml.Decode(normalizeTOMLInput(tomlText), &root); err != nil {
+		return nil
+	}
+	var refs []CodexConfigStringRef
+	collectTOMLStringRefs(root, nil, &refs)
+	return refs
+}
+
+func collectTOMLStringRefs(val any, keyPath []string, refs *[]CodexConfigStringRef) {
+	switch v := val.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			collectTOMLStringRefs(v[k], append(keyPath, k), refs)
+		}
+	case []map[string]any:
+		for _, elem := range v {
+			collectTOMLStringRefs(elem, keyPath, refs)
+		}
+	case []any:
+		for _, elem := range v {
+			collectTOMLStringRefs(elem, keyPath, refs)
+		}
+	case string:
+		if len(keyPath) == 0 {
+			return
+		}
+		sec := ""
+		if len(keyPath) > 1 {
+			sec = strings.Join(keyPath[:len(keyPath)-1], ".")
+		}
+		*refs = append(*refs, CodexConfigStringRef{
+			Section: sec,
+			Key:     keyPath[len(keyPath)-1],
+			Value:   v,
+		})
+	}
 }
 
 // ReadCodexCredStoreMode returns the lowercased root-level `cli_auth_credentials_store`
 // string value from a Codex config.toml document, ignoring comments, multiline string
 // bodies, and nested tables. Supports UTF-8 BOM and quoted keys/values.
 func ReadCodexCredStoreMode(tomlText string) string {
-	norm := normalizeTOMLInput(tomlText)
-	p := &tomlRefScanner{src: norm}
-	p.parseDocument()
-	if len(p.credStoreSpans) == 0 {
+	var doc struct {
+		CredStore string `toml:"cli_auth_credentials_store"`
+	}
+	if _, err := toml.Decode(normalizeTOMLInput(tomlText), &doc); err != nil {
 		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(p.credStoreSpans[len(p.credStoreSpans)-1].value))
+	return strings.ToLower(strings.TrimSpace(doc.CredStore))
 }
 
 // ForceCodexFileCredStore rewrites root-level `cli_auth_credentials_store` to `"file"`
@@ -56,15 +91,20 @@ func ForceCodexFileCredStore(tomlText string) string {
 	useCRLF := strings.Contains(stripped, "\r\n")
 	norm := strings.ReplaceAll(stripped, "\r\n", "\n")
 
+	const keyName = "cli_auth_credentials_store"
 	const fileLine = `cli_auth_credentials_store = "file"`
-	p := &tomlRefScanner{src: norm}
-	p.parseDocument()
+
+	var spans []codexKeySpan
+	md, err := toml.Decode(norm, &struct{}{})
+	if err != nil || md.IsDefined(keyName) {
+		spans = findRootTOMLKeySpans(norm, keyName)
+	}
 
 	var out string
-	if len(p.credStoreSpans) > 0 {
+	if len(spans) > 0 {
 		var b strings.Builder
 		cursor := 0
-		for _, sp := range p.credStoreSpans {
+		for _, sp := range spans {
 			if sp.start < cursor || sp.end > len(norm) {
 				continue
 			}
@@ -134,7 +174,7 @@ func NormalizeCodexRelativePath(raw string) (string, bool) {
 // echoing MCP env vars, headers, inline JSON payloads, or secret-like keys.
 func isCodexDiagnosticFileRef(ref CodexConfigStringRef) bool {
 	sec := strings.ToLower(strings.TrimSpace(ref.Section))
-	if sec != "" && !strings.HasPrefix(sec, "profiles.") && !strings.HasPrefix(sec, "model_providers.") {
+	if sec != "" && (strings.Count(sec, ".") != 1 || (!strings.HasPrefix(sec, "profiles.") && !strings.HasPrefix(sec, "model_providers."))) {
 		return false
 	}
 	if strings.Contains(ref.Key, ".") {
@@ -246,400 +286,185 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-// --- Minimal resilient TOML v1.0 value scanner ---
-
-type tomlRefScanner struct {
-	src            string
-	pos            int
-	section        string
-	refs           []CodexConfigStringRef
-	credStoreSpans []codexKeySpan
-}
-
-func (s *tomlRefScanner) parseDocument() {
-	for s.pos < len(s.src) {
-		s.skipWhitespaceAndComments(true)
-		if s.pos >= len(s.src) {
+// findRootTOMLKeySpans locates root-level `targetKey = <value>` byte spans before the
+// first table header so ForceCodexFileCredStore can rewrite in place without losing
+// comments, formatting, or multiline strings.
+func findRootTOMLKeySpans(src, targetKey string) []codexKeySpan {
+	var spans []codexKeySpan
+	pos := 0
+	for pos < len(src) {
+		pos = skipTOMLSpaceAndComments(src, pos, true)
+		if pos >= len(src) || src[pos] == '[' {
 			break
 		}
-		if s.src[s.pos] == '[' {
-			s.parseTableHeader()
-			continue
-		}
-		stmtStart := s.pos
-		parts, ok := s.parseDottedKeyParts()
+		stmtStart := pos
+		key, nextPos, ok := scanTOMLSingleKey(src, pos)
 		if !ok {
-			s.skipToNextLine()
+			pos = skipTOMLToNextLine(src, pos)
 			continue
 		}
-		key := strings.Join(parts, ".")
-		s.skipInlineSpace()
-		if s.pos >= len(s.src) || s.src[s.pos] != '=' {
-			s.skipToNextLine()
-			continue
-		}
-		s.pos++
-		s.skipInlineSpace()
-		isRootCredStore := s.section == "" && len(parts) == 1 && parts[0] == "cli_auth_credentials_store"
-		refsBefore := len(s.refs)
-		s.parseValue(key)
-		valEnd := s.pos
-		if isRootCredStore && valEnd > stmtStart {
-			val := ""
-			if len(s.refs) > refsBefore {
-				val = s.refs[len(s.refs)-1].Value
+		pos = skipTOMLSpaceAndComments(src, nextPos, false)
+		isDotted := false
+		for pos < len(src) && src[pos] == '.' {
+			isDotted = true
+			pos = skipTOMLSpaceAndComments(src, pos+1, false)
+			if _, np, ok := scanTOMLSingleKey(src, pos); ok {
+				pos = skipTOMLSpaceAndComments(src, np, false)
+			} else {
+				break
 			}
-			s.credStoreSpans = append(s.credStoreSpans, codexKeySpan{
-				start: stmtStart,
-				end:   valEnd,
-				value: val,
-			})
 		}
-		s.skipToNextLine()
-	}
-}
-
-func (s *tomlRefScanner) parseTableHeader() {
-	isArray := strings.HasPrefix(s.src[s.pos:], "[[")
-	if isArray {
-		s.pos += 2
-	} else {
-		s.pos++
-	}
-	s.skipInlineSpace()
-	parts, ok := s.parseDottedKeyParts()
-	s.skipInlineSpace()
-	if isArray && strings.HasPrefix(s.src[s.pos:], "]]") {
-		s.pos += 2
-	} else if !isArray && s.pos < len(s.src) && s.src[s.pos] == ']' {
-		s.pos++
-	}
-	if ok {
-		s.section = strings.Join(parts, ".")
-	}
-	s.skipToNextLine()
-}
-
-func (s *tomlRefScanner) parseDottedKeyParts() ([]string, bool) {
-	var parts []string
-	for {
-		s.skipInlineSpace()
-		part, ok := s.parseKeyPart()
-		if !ok {
-			return nil, false
-		}
-		parts = append(parts, part)
-		s.skipInlineSpace()
-		if s.pos < len(s.src) && s.src[s.pos] == '.' {
-			s.pos++
+		if pos >= len(src) || src[pos] != '=' {
+			pos = skipTOMLToNextLine(src, pos)
 			continue
 		}
-		break
+		valEnd := skipTOMLValue(src, pos+1)
+		if !isDotted && key == targetKey && valEnd > stmtStart {
+			spans = append(spans, codexKeySpan{start: stmtStart, end: valEnd})
+		}
+		pos = skipTOMLToNextLine(src, valEnd)
 	}
-	return parts, len(parts) > 0
+	return spans
 }
 
-func (s *tomlRefScanner) parseKeyPart() (string, bool) {
-	if s.pos >= len(s.src) {
-		return "", false
+func scanTOMLSingleKey(src string, pos int) (string, int, bool) {
+	if pos >= len(src) {
+		return "", pos, false
 	}
-	switch s.src[s.pos] {
+	switch src[pos] {
 	case '"':
-		return s.parseBasicString(false)
+		end := skipTOMLString(src, pos)
+		if end <= pos+1 {
+			return "", pos, false
+		}
+		uq, err := strconv.Unquote(src[pos:end])
+		if err != nil {
+			return "", pos, false
+		}
+		return uq, end, true
 	case '\'':
-		return s.parseLiteralString(false)
+		end := skipTOMLString(src, pos)
+		if end <= pos+1 || src[end-1] != '\'' {
+			return "", pos, false
+		}
+		return src[pos+1 : end-1], end, true
 	default:
-		start := s.pos
-		for s.pos < len(s.src) && isTOMLBareKeyByte(s.src[s.pos]) {
-			s.pos++
+		start := pos
+		for pos < len(src) && (isASCIIAlpha(src[pos]) || (src[pos] >= '0' && src[pos] <= '9') || src[pos] == '_' || src[pos] == '-') {
+			pos++
 		}
-		if s.pos == start {
-			return "", false
+		if pos == start {
+			return "", pos, false
 		}
-		return s.src[start:s.pos], true
+		return src[start:pos], pos, true
 	}
 }
 
-func (s *tomlRefScanner) parseValue(key string) {
-	if s.pos >= len(s.src) {
-		return
+func skipTOMLValue(src string, pos int) int {
+	for pos < len(src) && (src[pos] == ' ' || src[pos] == '\t') {
+		pos++
 	}
-	switch s.src[s.pos] {
-	case '"':
-		multi := strings.HasPrefix(s.src[s.pos:], `"""`)
-		if val, ok := s.parseBasicString(multi); ok {
-			s.refs = append(s.refs, CodexConfigStringRef{Section: s.section, Key: key, Value: val})
-		}
-	case '\'':
-		multi := strings.HasPrefix(s.src[s.pos:], `'''`)
-		if val, ok := s.parseLiteralString(multi); ok {
-			s.refs = append(s.refs, CodexConfigStringRef{Section: s.section, Key: key, Value: val})
-		}
-	case '[':
-		s.parseArray(key)
-	case '{':
-		s.parseInlineTable(key)
-	default:
-		start := s.pos
-		s.skipBareValue()
-		if v := strings.TrimSpace(s.src[start:s.pos]); (key == "requires_openai_auth" || strings.HasSuffix(key, ".requires_openai_auth")) && (v == "true" || v == "false") {
-			s.refs = append(s.refs, CodexConfigStringRef{Section: s.section, Key: key, Value: v})
-		}
+	if pos >= len(src) {
+		return pos
 	}
-}
-
-func (s *tomlRefScanner) parseArray(key string) {
-	s.pos++ // skip '['
-	for s.pos < len(s.src) {
-		s.skipWhitespaceAndComments(true)
-		if s.pos >= len(s.src) {
-			return
-		}
-		if s.src[s.pos] == ']' {
-			s.pos++
-			return
-		}
-		before := s.pos
-		s.parseValue(key)
-		s.skipWhitespaceAndComments(true)
-		if s.pos < len(s.src) && s.src[s.pos] == ',' {
-			s.pos++
-			continue
-		}
-		if s.pos < len(s.src) && s.src[s.pos] == ']' {
-			s.pos++
-			return
-		}
-		if s.pos == before {
-			s.pos++
-		}
-	}
-}
-
-func (s *tomlRefScanner) parseInlineTable(prefix string) {
-	s.pos++ // skip '{'
-	for s.pos < len(s.src) {
-		s.skipWhitespaceAndComments(true)
-		if s.pos >= len(s.src) {
-			return
-		}
-		if s.src[s.pos] == '}' {
-			s.pos++
-			return
-		}
-		before := s.pos
-		subParts, ok := s.parseDottedKeyParts()
-		if !ok {
-			if s.pos == before {
-				s.pos++
-			}
-			continue
-		}
-		subKey := strings.Join(subParts, ".")
-		s.skipWhitespaceAndComments(true)
-		if s.pos < len(s.src) && s.src[s.pos] == '=' {
-			s.pos++
-			s.skipWhitespaceAndComments(true)
-			fullKey := subKey
-			if prefix != "" {
-				fullKey = prefix + "." + subKey
-			}
-			s.parseValue(fullKey)
-		}
-		s.skipWhitespaceAndComments(true)
-		if s.pos < len(s.src) && s.src[s.pos] == ',' {
-			s.pos++
-			continue
-		}
-		if s.pos < len(s.src) && s.src[s.pos] == '}' {
-			s.pos++
-			return
-		}
-		if s.pos == before {
-			s.pos++
-		}
-	}
-}
-
-func (s *tomlRefScanner) parseBasicString(multi bool) (string, bool) {
-	if multi {
-		s.pos += 3
-		if s.pos < len(s.src) && s.src[s.pos] == '\n' {
-			s.pos++
-		}
-	} else {
-		s.pos++
-	}
-	var b strings.Builder
-	for s.pos < len(s.src) {
-		if multi {
-			if strings.HasPrefix(s.src[s.pos:], `"""`) {
-				s.pos += 3
-				for extra := 0; extra < 2 && s.pos < len(s.src) && s.src[s.pos] == '"'; extra++ {
-					b.WriteByte('"')
-					s.pos++
+	switch src[pos] {
+	case '"', '\'':
+		return skipTOMLString(src, pos)
+	case '[', '{':
+		depth := 0
+		for pos < len(src) {
+			switch src[pos] {
+			case '"', '\'':
+				pos = skipTOMLString(src, pos)
+			case '#':
+				pos = skipTOMLToNextLine(src, pos)
+			case '[', '{':
+				depth++
+				pos++
+			case ']', '}':
+				depth--
+				pos++
+				if depth <= 0 {
+					return pos
 				}
-				return b.String(), true
-			}
-		} else {
-			if s.src[s.pos] == '"' {
-				s.pos++
-				return b.String(), true
-			}
-			if s.src[s.pos] == '\n' {
-				return "", false
+			default:
+				pos++
 			}
 		}
-		if s.src[s.pos] == '\\' {
-			s.pos++
-			if !s.decodeBasicEscape(&b, multi) {
-				return "", false
+		return pos
+	default:
+		start := pos
+		for pos < len(src) && src[pos] != '#' && src[pos] != '\n' {
+			pos++
+		}
+		for pos > start && (src[pos-1] == ' ' || src[pos-1] == '\t') {
+			pos--
+		}
+		return pos
+	}
+}
+
+func skipTOMLString(src string, pos int) int {
+	quote := src[pos]
+	delim := string(quote)
+	if strings.HasPrefix(src[pos:], delim+delim+delim) {
+		pos += 3
+		for pos < len(src) {
+			if quote == '"' && src[pos] == '\\' {
+				pos += 2
+				continue
 			}
+			if strings.HasPrefix(src[pos:], delim+delim+delim) {
+				pos += 3
+				for extra := 0; extra < 2 && pos < len(src) && src[pos] == quote; extra++ {
+					pos++
+				}
+				return pos
+			}
+			pos++
+		}
+		return len(src)
+	}
+	pos++
+	for pos < len(src) && src[pos] != '\n' {
+		if quote == '"' && src[pos] == '\\' {
+			pos += 2
 			continue
 		}
-		b.WriteByte(s.src[s.pos])
-		s.pos++
+		if src[pos] == quote {
+			return pos + 1
+		}
+		pos++
 	}
-	return "", false
+	return pos
 }
 
-func (s *tomlRefScanner) decodeBasicEscape(b *strings.Builder, multi bool) bool {
-	if s.pos >= len(s.src) {
-		return false
-	}
-	c := s.src[s.pos]
-	s.pos++
-	switch c {
-	case '"':
-		b.WriteByte('"')
-	case '\\':
-		b.WriteByte('\\')
-	case 'b':
-		b.WriteByte('\b')
-	case 'f':
-		b.WriteByte('\f')
-	case 'n':
-		b.WriteByte('\n')
-	case 'r':
-		b.WriteByte('\r')
-	case 't':
-		b.WriteByte('\t')
-	case 'u':
-		return s.decodeHexRune(b, 4)
-	case 'U':
-		return s.decodeHexRune(b, 8)
-	case ' ', '\t', '\n':
-		if !multi {
-			return false
-		}
-		for s.pos < len(s.src) && (s.src[s.pos] == ' ' || s.src[s.pos] == '\t' || s.src[s.pos] == '\n') {
-			s.pos++
-		}
-	default:
-		b.WriteByte('\\')
-		b.WriteByte(c)
-	}
-	return true
-}
-
-func (s *tomlRefScanner) decodeHexRune(b *strings.Builder, digits int) bool {
-	if s.pos+digits > len(s.src) {
-		return false
-	}
-	code, err := strconv.ParseUint(s.src[s.pos:s.pos+digits], 16, 32)
-	if err != nil || !utf8.ValidRune(rune(code)) {
-		return false
-	}
-	s.pos += digits
-	b.WriteRune(rune(code))
-	return true
-}
-
-func (s *tomlRefScanner) parseLiteralString(multi bool) (string, bool) {
-	if multi {
-		s.pos += 3
-		if s.pos < len(s.src) && s.src[s.pos] == '\n' {
-			s.pos++
-		}
-		start := s.pos
-		idx := strings.Index(s.src[start:], `'''`)
-		if idx < 0 {
-			s.pos = len(s.src)
-			return "", false
-		}
-		end := start + idx
-		s.pos = end + 3
-		extra := 0
-		for extra < 2 && s.pos < len(s.src) && s.src[s.pos] == '\'' {
-			s.pos++
-			extra++
-		}
-		if extra > 0 {
-			return s.src[start:end] + strings.Repeat("'", extra), true
-		}
-		return s.src[start:end], true
-	}
-	s.pos++
-	start := s.pos
-	for s.pos < len(s.src) {
-		if s.src[s.pos] == '\'' {
-			val := s.src[start:s.pos]
-			s.pos++
-			return val, true
-		}
-		if s.src[s.pos] == '\n' {
-			return "", false
-		}
-		s.pos++
-	}
-	return "", false
-}
-
-func (s *tomlRefScanner) skipBareValue() {
-	for s.pos < len(s.src) {
-		switch s.src[s.pos] {
-		case ',', ']', '}', '#', '\n':
-			return
-		default:
-			s.pos++
-		}
-	}
-}
-
-func (s *tomlRefScanner) skipInlineSpace() {
-	for s.pos < len(s.src) && (s.src[s.pos] == ' ' || s.src[s.pos] == '\t') {
-		s.pos++
-	}
-}
-
-func (s *tomlRefScanner) skipWhitespaceAndComments(allowNewlines bool) {
-	for s.pos < len(s.src) {
-		c := s.src[s.pos]
+func skipTOMLSpaceAndComments(src string, pos int, allowNewlines bool) int {
+	for pos < len(src) {
+		c := src[pos]
 		if c == ' ' || c == '\t' || (allowNewlines && c == '\n') {
-			s.pos++
+			pos++
 			continue
 		}
 		if c == '#' {
-			for s.pos < len(s.src) && s.src[s.pos] != '\n' {
-				s.pos++
+			for pos < len(src) && src[pos] != '\n' {
+				pos++
 			}
 			continue
 		}
 		break
 	}
+	return pos
 }
 
-func (s *tomlRefScanner) skipToNextLine() {
-	for s.pos < len(s.src) && s.src[s.pos] != '\n' {
-		s.pos++
+func skipTOMLToNextLine(src string, pos int) int {
+	for pos < len(src) && src[pos] != '\n' {
+		pos++
 	}
-	if s.pos < len(s.src) && s.src[s.pos] == '\n' {
-		s.pos++
+	if pos < len(src) && src[pos] == '\n' {
+		pos++
 	}
-}
-
-func isTOMLBareKeyByte(b byte) bool {
-	return isASCIIAlpha(b) || (b >= '0' && b <= '9') || b == '_' || b == '-'
+	return pos
 }
 
 type CodexActiveProvider struct {
@@ -647,47 +472,33 @@ type CodexActiveProvider struct {
 }
 
 func ReadCodexActiveProvider(tomlText string) (CodexActiveProvider, bool) {
-	scanner := tomlRefScanner{src: normalizeTOMLInput(tomlText)}
-	scanner.parseDocument()
-	var id string
-	for _, ref := range scanner.refs {
-		if ref.Section == "" && ref.Key == "model_provider" {
-			id = strings.TrimSpace(ref.Value)
-		}
+	var doc struct {
+		ModelProvider  string `toml:"model_provider"`
+		ModelProviders map[string]struct {
+			Name               string `toml:"name"`
+			EnvKey             string `toml:"env_key"`
+			RequiresOpenAIAuth bool   `toml:"requires_openai_auth"`
+		} `toml:"model_providers"`
 	}
+	if _, err := toml.Decode(normalizeTOMLInput(tomlText), &doc); err != nil {
+		return CodexActiveProvider{}, false
+	}
+	id := strings.TrimSpace(doc.ModelProvider)
 	switch id {
 	case "", "openai":
 		return CodexActiveProvider{}, false
 	case "ollama", "lmstudio":
 		return CodexActiveProvider{DisplayName: id}, true
 	}
-	p := CodexActiveProvider{DisplayName: id}
-	var defined bool
-	for _, ref := range scanner.refs {
-		full := ref.Key
-		if ref.Section != "" {
-			full = ref.Section + "." + full
-		}
-		key, ok := strings.CutPrefix(full, "model_providers."+id+".")
-		if !ok || strings.Contains(key, ".") {
-			continue
-		}
-		v := strings.TrimSpace(ref.Value)
-		defined = true
-		switch key {
-		case "requires_openai_auth":
-			if v == "true" {
-				return CodexActiveProvider{}, false
-			}
-		case "name":
-			if v != "" {
-				p.DisplayName = v
-			}
-		case "env_key":
-			p.EnvKey = v
-		}
+	spec, defined := doc.ModelProviders[id]
+	if !defined || spec.RequiresOpenAIAuth {
+		return CodexActiveProvider{}, false
 	}
-	return p, defined
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		name = id
+	}
+	return CodexActiveProvider{DisplayName: name, EnvKey: strings.TrimSpace(spec.EnvKey)}, true
 }
 
 func CodexProviderAt(home string) (CodexActiveProvider, bool) {

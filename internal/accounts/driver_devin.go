@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -22,8 +21,6 @@ const (
 	devinLiveSwapMarker = ".live-swap"
 	devinLiveBackupFile = ".live-backup.toml"
 )
-
-var devinTomlEmailRe = regexp.MustCompile(`(?m)^\s*email\s*=\s*"([^"]+)"`)
 
 type devinDriver struct{}
 
@@ -58,9 +55,7 @@ func wrapDevinCredentialsTOML(raw []byte, hintEmail, hintTier string) (Account, 
 	}
 	email := strings.TrimSpace(hintEmail)
 	if email == "" {
-		if m := devinTomlEmailRe.FindStringSubmatch(txt); len(m) == 2 {
-			email = strings.TrimSpace(m[1])
-		}
+		email = clowderruntime.ParseDevinCredentialsTOML(raw).Email
 	}
 	user := email
 	if user == "" {

@@ -23,8 +23,7 @@ type grokAuthEntry struct {
 }
 
 var (
-	agySignedInRe    = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
-	kimiTomlAPIKeyRe = regexp.MustCompile(`(?m)^\s*api_key\s*=\s*"([^"]+)"`)
+	agySignedInRe = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
 )
 
 // parseGrokAuthJSON supports both Grok Build CLI's nested map schema
@@ -366,7 +365,7 @@ func checkKimiAuth(_ context.Context, _ string) AuthStatus {
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(shareDir, "config.toml")); err == nil {
-		if m := kimiTomlAPIKeyRe.FindStringSubmatch(string(raw)); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+		if kimiConfigHasAPIKey(string(raw)) {
 			return AuthStatus{State: AuthStateLoggedIn, Account: "config.toml"}
 		}
 	}

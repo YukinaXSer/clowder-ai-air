@@ -25,6 +25,22 @@ devin_api_url = "https://api.devin.ai"
 	if legacyMock.HasWindsurfKey || legacyMock.APIKey != "ok" || legacyMock.APIServerURL != defaultDevinAPIServerURL {
 		t.Fatalf("unexpected parsed legacy credentials: %+v", legacyMock)
 	}
+
+	// Inline comments, single quotes, email extraction, UTF-8 BOM, and CRLF.
+	edgeTOML := []byte("\xef\xbb\xbf# comment\r\n" +
+		"email = 'alice@example.com' # user email\r\n" +
+		"api_key = \"sk-devin-123\" # inline comment\r\n" +
+		"api_server_url = 'https://custom.devin.local'\r\n")
+	edge := ParseDevinCredentialsTOML(edgeTOML)
+	if !edge.HasWindsurfKey || edge.APIKey != "sk-devin-123" || edge.Email != "alice@example.com" || edge.APIServerURL != "https://custom.devin.local" {
+		t.Fatalf("unexpected parsed edge credentials: %+v", edge)
+	}
+
+	// Invalid TOML degrades safely to default server URL without panic.
+	broken := ParseDevinCredentialsTOML([]byte("api_key = \"unterminated\n"))
+	if broken.APIKey != "" || broken.APIServerURL != defaultDevinAPIServerURL {
+		t.Fatalf("unexpected broken credentials result: %+v", broken)
+	}
 }
 
 func TestParseDevinUserStatusResponse(t *testing.T) {

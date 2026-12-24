@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 const defaultDevinAPIServerURL = "https://server.codeium.com"
@@ -19,6 +21,7 @@ const defaultDevinAPIServerURL = "https://server.codeium.com"
 type DevinCredentials struct {
 	APIKey         string
 	APIServerURL   string
+	Email          string
 	HasWindsurfKey bool
 }
 
@@ -77,50 +80,30 @@ type devinPlanInfo struct {
 	BillingStrategy      string   `json:"billingStrategy"`
 }
 
-// ParseDevinCredentialsTOML extracts API key and server URL from Devin's credentials.toml.
+// ParseDevinCredentialsTOML extracts API key, email, and server URL from Devin's credentials.toml.
 func ParseDevinCredentialsTOML(raw []byte) DevinCredentials {
-	var out DevinCredentials
-	var fallbackToken string
-	for _, ln := range strings.Split(string(raw), "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "[") {
-			continue
-		}
-		k, v, has := strings.Cut(ln, "=")
-		if !has {
-			continue
-		}
-		key := strings.TrimSpace(k)
-		val := strings.TrimSpace(v)
-		// Strip inline comments only outside quotes; simple unquoting handles Devin's flat TOML.
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			val = val[1 : len(val)-1]
-		}
-		val = strings.TrimSpace(val)
-		switch key {
-		case "windsurf_api_key":
-			if val != "" {
-				out.APIKey = val
-				out.HasWindsurfKey = true
-			}
-		case "api_key":
-			if out.APIKey == "" && val != "" {
-				out.APIKey = val
-				out.HasWindsurfKey = true
-			}
-		case "token":
-			if fallbackToken == "" && val != "" {
-				fallbackToken = val
-			}
-		case "api_server_url":
-			if val != "" {
-				out.APIServerURL = val
-			}
-		}
+	var doc struct {
+		WindsurfAPIKey string `toml:"windsurf_api_key"`
+		APIKey         string `toml:"api_key"`
+		Token          string `toml:"token"`
+		APIServerURL   string `toml:"api_server_url"`
+		Email          string `toml:"email"`
 	}
-	if out.APIKey == "" && fallbackToken != "" {
-		out.APIKey = fallbackToken
-		if strings.HasPrefix(fallbackToken, "devin-session-token$") {
+	_, _ = toml.Decode(normalizeTOMLInput(string(raw)), &doc)
+	out := DevinCredentials{
+		APIServerURL: strings.TrimSpace(doc.APIServerURL),
+		Email:        strings.TrimSpace(doc.Email),
+	}
+	switch {
+	case strings.TrimSpace(doc.WindsurfAPIKey) != "":
+		out.APIKey = strings.TrimSpace(doc.WindsurfAPIKey)
+		out.HasWindsurfKey = true
+	case strings.TrimSpace(doc.APIKey) != "":
+		out.APIKey = strings.TrimSpace(doc.APIKey)
+		out.HasWindsurfKey = true
+	case strings.TrimSpace(doc.Token) != "":
+		out.APIKey = strings.TrimSpace(doc.Token)
+		if strings.HasPrefix(out.APIKey, "devin-session-token$") {
 			out.HasWindsurfKey = true
 		}
 	}
