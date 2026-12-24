@@ -223,6 +223,24 @@ func findDirectQuotaSpec(providerOrAlias string) (QuotaSpec, bool) {
 	return QuotaSpec{}, false
 }
 
+// SupportsDirectQuota reports whether adapter exposes an authoritative direct quota probe
+// capable of verifying exhaustion and clearing runtime cooldowns automatically.
+func SupportsDirectQuota(adapter string) bool {
+	key := strings.ToLower(strings.TrimSpace(adapter))
+	if key == "" {
+		return false
+	}
+	for _, sp := range AllQuotaSpecs() {
+		if sp.Mode != QuotaModeDirect {
+			continue
+		}
+		if matchesQuotaKey(sp, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchesQuotaKey(sp QuotaSpec, key string) bool {
 	if strings.EqualFold(sp.ProviderID, key) || (sp.SpecID != "" && strings.EqualFold(sp.SpecID, key)) {
 		return true

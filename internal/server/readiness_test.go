@@ -241,3 +241,144 @@ func TestEvaluateAgentsQuotaExhaustionAwareness(t *testing.T) {
 		t.Fatalf("expected English reset hint, got %q", got)
 	}
 }
+
+func TestProbeLessAdapterUsesShortProgressiveCooldownAndAutoExpires(t *testing.T) {
+	isolateAccountsTestEnv(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "probeless-quota.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Register a delegated plugin CLI harness (no quota probe API)
+	// and restore plugin registries on cleanup so sibling tests stay isolated.
+	runtime.RegisterPluginSpecs([]runtime.AdapterSpec{
+		{ID: "delegated-plugin", Label: "DelegatedPlugin", Binary: "delegated-cli"},
+	})
+	accounts.RegisterPluginDrivers([]accounts.AccountDriver{
+		accounts.NewPluginDriver(accounts.PluginDriverConfig{
+			ID:                 "delegated-plugin",
+			AccountKind:        "account",
+			SupportsQuota:      false,
+			SupportsAutoSwitch: true,
+		}),
+	})
+	t.Cleanup(func() {
+		runtime.RegisterPluginSpecs(nil)
+		accounts.RegisterPluginDrivers(nil)
+	})
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	acctMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
+	defer acctMgr.Close()
+	srv.SetAccountsManager(acctMgr)
+
+	ctx := context.Background()
+	srv.harnessState.mu.Lock()
+	srv.harnessState.cache = []runtime.DetectedHarness{
+		{ID: "delegated-plugin", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
+		{ID: "antigravity", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
+	}
+	srv.harnessState.mu.Unlock()
+
+	delegated := store.Agent{ID: "delegated-agent", Name: "Delegated", DisplayName: "Delegated", Adapter: "delegated-plugin", Available: true}
+	agy := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity", Available: true}
+	if _, err := st.CreateAgent(ctx, delegated); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default schedule sanity check: probe-less adapter gets 60s provisional cooldown (not 30m),
+	// whereas probe-backed adapter keeps the standard 30m cooldown.
+	if srv.adapterSupportsQuotaProbe("delegated-plugin") {
+		t.Fatal("expected plugin delegated-plugin without SupportsQuota to report no quota probe")
+	}
+	if !srv.adapterSupportsQuotaProbe("antigravity") {
+		t.Fatal("expected built-in antigravity to report quota probe support")
+	}
+
+	srv.ReportAgentQuotaExhausted(agy, "quota exceeded")
+	srv.harnessState.quotaExhaustedMu.RLock()
+	agyRec := srv.harnessState.quotaExhaustions[memberQuotaFailureKey(agy)]
+	srv.harnessState.quotaExhaustedMu.RUnlock()
+	if agyRec.provisional || agyRec.expiresAt.Sub(agyRec.recordedAt) < 25*time.Minute {
+		t.Fatalf("expected probe-backed antigravity to keep ~30m non-provisional cooldown, got %+v", agyRec)
+	}
+
+	// Override provisional backoff to fast test durations and verify:
+	// 1. Short provisional cooldown + auto-expiry broadcast without manual clear.
+	// 2. Progressive backoff escalation (45ms -> 110ms -> 200ms) across consecutive failures.
+	// 3. Full reset back to step 1 after a successful turn clears exhaustion.
+	srv.harnessState.quotaExhaustedMu.Lock()
+	srv.harnessState.provisionalQuotaBackoff = []time.Duration{45 * time.Millisecond, 110 * time.Millisecond, 200 * time.Millisecond}
+	srv.harnessState.quotaExhaustedMu.Unlock()
+
+	evCh, unsub := eng.Broker().Subscribe("*")
+	defer unsub()
+
+	srv.ReportAgentQuotaExhausted(delegated, "quota exceeded")
+	eval1 := srv.EvaluateAgentsReadiness(ctx, []store.Agent{delegated})
+	if !eval1[0].QuotaExhausted {
+		t.Fatalf("expected delegated agent to enter short provisional cooldown immediately")
+	}
+	if !strings.Contains(eval1[0].QuotaExhaustedReason, "自动恢复") {
+		t.Fatalf("expected provisional Chinese reason mentioning auto-resume, got %q", eval1[0].QuotaExhaustedReason)
+	}
+	srv.harnessState.quotaExhaustedMu.RLock()
+	rec1 := srv.harnessState.quotaExhaustions[memberQuotaFailureKey(delegated)]
+	srv.harnessState.quotaExhaustedMu.RUnlock()
+	if !rec1.provisional || rec1.consecutive != 1 || rec1.expiresAt.Sub(rec1.recordedAt) != 45*time.Millisecond {
+		t.Fatalf("unexpected first provisional cooldown record: %+v", rec1)
+	}
+
+	// Drain initial agents_changed broadcast, then wait for automatic expiry broadcast.
+	waitAgentsChanged := func(timeout time.Duration) bool {
+		deadline := time.After(timeout)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.Type == "agents_changed" {
+					return true
+				}
+			case <-deadline:
+				return false
+			}
+		}
+	}
+	if !waitAgentsChanged(500 * time.Millisecond) {
+		t.Fatal("expected initial agents_changed broadcast on provisional exhaustion")
+	}
+	if !waitAgentsChanged(time.Second) {
+		t.Fatal("expected automatic agents_changed broadcast when short provisional cooldown expires")
+	}
+	evalAfterExpiry := srv.EvaluateAgentsReadiness(ctx, []store.Agent{delegated})
+	if evalAfterExpiry[0].QuotaExhausted {
+		t.Fatalf("expected delegated agent to auto-recover after provisional cooldown expiry, got %+v", evalAfterExpiry[0])
+	}
+
+	// Second failure without an intervening success escalates to step 2 (110ms).
+	srv.ReportAgentQuotaExhausted(delegated, "quota exceeded")
+	srv.harnessState.quotaExhaustedMu.RLock()
+	rec2 := srv.harnessState.quotaExhaustions[memberQuotaFailureKey(delegated)]
+	srv.harnessState.quotaExhaustedMu.RUnlock()
+	if rec2.consecutive != 2 || rec2.expiresAt.Sub(rec2.recordedAt) != 110*time.Millisecond {
+		t.Fatalf("expected escalated 2nd cooldown (110ms), got %+v", rec2)
+	}
+
+	// A successful turn resets both active cooldown and consecutive escalation counter.
+	srv.ClearAgentQuotaExhausted(delegated)
+	evalCleared := srv.EvaluateAgentsReadiness(ctx, []store.Agent{delegated})
+	if evalCleared[0].QuotaExhausted {
+		t.Fatalf("expected ClearAgentQuotaExhausted to clear provisional cooldown immediately")
+	}
+	srv.ReportAgentQuotaExhausted(delegated, "quota exceeded")
+	srv.harnessState.quotaExhaustedMu.RLock()
+	rec3 := srv.harnessState.quotaExhaustions[memberQuotaFailureKey(delegated)]
+	srv.harnessState.quotaExhaustedMu.RUnlock()
+	if rec3.consecutive != 1 || rec3.expiresAt.Sub(rec3.recordedAt) != 45*time.Millisecond {
+		t.Fatalf("expected escalation to reset back to step 1 after successful turn, got %+v", rec3)
+	}
+}

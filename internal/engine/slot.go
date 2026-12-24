@@ -87,6 +87,8 @@ type agentSlot struct {
 	handle               runtime.RunHandle
 	handleReady          chan struct{}
 	activeChannel        store.MessageChannel
+	activeAdapter        string
+	activeAccountID      string
 	activeMsgID          string
 	activeSeg            *runSegment
 	activeParallel       *parallelGroup
@@ -122,6 +124,31 @@ func (e *Engine) isAgentActive(topicID, agentID string) bool {
 		return true
 	}
 	return len(e.remoteSlots[key]) > 0
+}
+
+// hasConcurrentSameAccountTurn reports whether another active slot in the engine is
+// currently running on the same (adapter, accountID) pair. Used to distinguish likely
+// same-account concurrency clashes from genuine account-wide quota exhaustion.
+func (e *Engine) hasConcurrentSameAccountTurn(topicID, agentID, adapter, accountID string) bool {
+	wantAdapter := strings.ToLower(strings.TrimSpace(adapter))
+	if wantAdapter == "" {
+		return false
+	}
+	wantAccount := strings.TrimSpace(accountID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for k, s := range e.slots {
+		if s == nil || !s.busy {
+			continue
+		}
+		if k.topicID == topicID && k.agentID == agentID {
+			continue
+		}
+		if s.activeAdapter == wantAdapter && s.activeAccountID == wantAccount {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) dispatchTargets(
@@ -490,6 +517,8 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	if len(s.queue) == 0 {
 		s.busy = false
 		s.active = nil
+		s.activeAdapter = ""
+		s.activeAccountID = ""
 		lastMsgID := s.activeMsgID
 		s.activeMsgID = ""
 		s.activeSeg = nil
@@ -520,6 +549,8 @@ func (e *Engine) dequeueSlotTask(key slotKey, s *agentSlot) (queuedTask, context
 	s.handle = nil
 	s.handleReady = make(chan struct{})
 	s.activeChannel = task.replyChannel
+	s.activeAdapter = ""
+	s.activeAccountID = ""
 	s.activeMsgID = ""
 	s.activeSeg = nil
 	s.activeParallel = task.parallel

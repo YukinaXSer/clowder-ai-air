@@ -75,18 +75,19 @@ type serverBrowserState struct {
 }
 
 type serverHarnessState struct {
-	mu               sync.Mutex
-	cache            []runtime.DetectedHarness
-	inFlight         chan struct{}
-	detectFn         func(context.Context) []runtime.DetectedHarness
-	autoProvisionMu  sync.Mutex
-	agentMutationMu  sync.Mutex
-	loginMgr         *runtime.LoginManager
-	authFailureMu    sync.RWMutex
-	authFailures     map[agentAuthFailureKey]string
-	quotaExhaustedMu sync.RWMutex
-	quotaExhaustions map[agentQuotaFailureKey]agentQuotaExhaustion
-	quotaLastState   map[string]bool
+	mu                      sync.Mutex
+	cache                   []runtime.DetectedHarness
+	inFlight                chan struct{}
+	detectFn                func(context.Context) []runtime.DetectedHarness
+	autoProvisionMu         sync.Mutex
+	agentMutationMu         sync.Mutex
+	loginMgr                *runtime.LoginManager
+	authFailureMu           sync.RWMutex
+	authFailures            map[agentAuthFailureKey]string
+	quotaExhaustedMu        sync.RWMutex
+	quotaExhaustions        map[agentQuotaFailureKey]agentQuotaExhaustion
+	quotaLastState          map[string]bool
+	provisionalQuotaBackoff []time.Duration // optional test override for unverifiable runtime cooldowns
 }
 
 type serverSuggestState struct {

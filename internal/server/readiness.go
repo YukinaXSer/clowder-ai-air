@@ -10,9 +10,22 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
-const defaultRuntimeQuotaCooldown = 30 * time.Minute
+const (
+	defaultRuntimeQuotaCooldown = 30 * time.Minute
+	// unverifiableQuotaBackoffWindow controls how long consecutive runtime quota errors
+	// on probe-less adapters (e.g. delegated/plugin CLIs) escalate their short cooldown
+	// before resetting back to the initial probe window.
+	unverifiableQuotaBackoffWindow = 15 * time.Minute
+)
+
+var defaultUnverifiableQuotaBackoff = []time.Duration{
+	60 * time.Second,
+	3 * time.Minute,
+	10 * time.Minute,
+}
 
 type agentAuthFailureKey struct {
 	adapter   string
@@ -30,9 +43,11 @@ type agentQuotaFailureKey struct {
 }
 
 type agentQuotaExhaustion struct {
-	recordedAt time.Time
-	expiresAt  time.Time
-	resetAt    *time.Time
+	recordedAt  time.Time
+	expiresAt   time.Time
+	resetAt     *time.Time
+	consecutive int
+	provisional bool
 }
 
 func makeAuthFailureKey(adapter, accountID string) agentAuthFailureKey {
@@ -150,27 +165,46 @@ func (s *Server) evaluateSingleAgentQuota(
 		}
 		a.QuotaExhausted = true
 		a.QuotaResetAt = rec.resetAt
-		a.QuotaExhaustedReason = formatQuotaExhaustedReason(loc, rec.resetAt, now)
+		if rec.provisional {
+			exp := rec.expiresAt
+			a.QuotaResetAt = &exp
+			a.QuotaExhaustedReason = formatProvisionalQuotaReason(loc, &exp, now)
+		} else {
+			a.QuotaExhaustedReason = formatQuotaExhaustedReason(loc, rec.resetAt, now)
+		}
 	}
 	return a
 }
 
+func formatQuotaResetClock(resetAt time.Time, now time.Time) string {
+	localNow := now.Local()
+	localReset := resetAt.Local()
+	if localReset.Year() == localNow.Year() && localReset.YearDay() == localNow.YearDay() {
+		return localReset.Format("15:04")
+	}
+	return localReset.Format("01-02 15:04")
+}
+
 func formatQuotaExhaustedReason(loc i18n.Locale, resetAt *time.Time, now time.Time) string {
 	if resetAt != nil && resetAt.After(now) {
-		localNow := now.Local()
-		localReset := resetAt.Local()
-		var ts string
-		if localReset.Year() == localNow.Year() && localReset.YearDay() == localNow.YearDay() {
-			ts = localReset.Format("15:04")
-		} else {
-			ts = localReset.Format("01-02 15:04")
-		}
+		ts := formatQuotaResetClock(*resetAt, now)
 		if i18n.IsEnglish(loc) {
 			return fmt.Sprintf("Quota exhausted (resets ~%s)", ts)
 		}
 		return fmt.Sprintf("额度已耗尽（预计 %s 恢复）", ts)
 	}
 	return i18n.Pick(loc, "额度已耗尽", "Quota exhausted")
+}
+
+func formatProvisionalQuotaReason(loc i18n.Locale, resumeAt *time.Time, now time.Time) string {
+	if resumeAt != nil && resumeAt.After(now) {
+		ts := formatQuotaResetClock(*resumeAt, now)
+		if i18n.IsEnglish(loc) {
+			return fmt.Sprintf("Quota temporarily limited (auto-resumes ~%s)", ts)
+		}
+		return fmt.Sprintf("额度暂时受限（约 %s 自动恢复）", ts)
+	}
+	return i18n.Pick(loc, "额度暂时受限，稍后自动恢复", "Quota temporarily limited; auto-resuming shortly")
 }
 
 func (s *Server) snapshotHarnessesMap() map[string]runtime.DetectedHarness {
@@ -332,9 +366,90 @@ func (s *Server) ClearAdapterAuthFailures(adapter string) bool {
 	return changed
 }
 
-// ReportAgentQuotaExhausted records a confirmed runtime quota-exhaustion failure for an agent,
-// triggers a non-blocking background quota probe to obtain an accurate reset time, and immediately
-// broadcasts updated agent status over SSE.
+func (s *Server) adapterSupportsQuotaProbe(adapter string) bool {
+	adp := strings.ToLower(strings.TrimSpace(adapter))
+	if adp == "" {
+		return false
+	}
+	if s.accounts != nil {
+		if drv, ok := s.accounts.Driver(adp); ok {
+			if spec, specOK := runtime.FindSpec(adp); specOK {
+				return drv.Capability(spec, true).SupportsQuota
+			}
+		}
+	}
+	return usage.SupportsDirectQuota(adp)
+}
+
+func (s *Server) unverifiableQuotaCooldownLocked(consecutive int) time.Duration {
+	schedule := s.harnessState.provisionalQuotaBackoff
+	if len(schedule) == 0 {
+		schedule = defaultUnverifiableQuotaBackoff
+	}
+	idx := consecutive - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(schedule) {
+		idx = len(schedule) - 1
+	}
+	return schedule[idx]
+}
+
+func (s *Server) scheduleQuotaCooldownExpiry(key agentQuotaFailureKey, recordedAt time.Time, delay time.Duration) {
+	if s == nil || delay <= 0 {
+		return
+	}
+	s.lifecycle.mu.Lock()
+	if s.lifecycle.closed {
+		s.lifecycle.mu.Unlock()
+		return
+	}
+	lifeCtx := s.lifecycle.ctx
+	s.lifecycle.bgWG.Add(1)
+	s.lifecycle.mu.Unlock()
+
+	go func() {
+		defer s.lifecycle.bgWG.Done()
+		wait := delay
+		for {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-lifeCtx.Done():
+				timer.Stop()
+				return
+			}
+			now := time.Now().UTC()
+			var remaining time.Duration
+			shouldBroadcast := false
+			s.harnessState.quotaExhaustedMu.RLock()
+			if rec, ok := s.harnessState.quotaExhaustions[key]; ok && rec.recordedAt.Equal(recordedAt) {
+				if now.Before(rec.expiresAt) {
+					remaining = rec.expiresAt.Sub(now)
+				} else {
+					shouldBroadcast = true
+				}
+			}
+			s.harnessState.quotaExhaustedMu.RUnlock()
+			if remaining > 0 {
+				wait = remaining
+				continue
+			}
+			if shouldBroadcast {
+				s.publishAgentsChanged(lifeCtx, nil)
+			}
+			return
+		}
+	}()
+}
+
+// ReportAgentQuotaExhausted records a confirmed runtime quota-exhaustion failure for an agent.
+// Adapters with authoritative quota probes trigger a non-blocking background refresh so real
+// reset times or remaining headroom quickly reconcile the cooldown. Probe-less adapters (such
+// as delegated/plugin CLIs without a quota API) use short progressive provisional cooldowns
+// with automatic expiry broadcast so transient concurrency errors never deadlock delegation
+// for 30 minutes.
 func (s *Server) ReportAgentQuotaExhausted(agent store.Agent, _ string) {
 	if s == nil {
 		return
@@ -344,9 +459,11 @@ func (s *Server) ReportAgentQuotaExhausted(agent store.Agent, _ string) {
 		return
 	}
 	now := time.Now().UTC()
+	hasProbe := s.adapterSupportsQuotaProbe(adapter)
+
 	var resetAt *time.Time
 	expiresAt := now.Add(defaultRuntimeQuotaCooldown)
-	if s.accounts != nil {
+	if hasProbe && s.accounts != nil {
 		st := s.accounts.CheckAgentQuotaStatus(adapter, agent.AccountID, agent.Model, now)
 		if st.ResetAt != nil && st.ResetAt.After(now) {
 			cp := st.ResetAt.UTC()
@@ -356,22 +473,40 @@ func (s *Server) ReportAgentQuotaExhausted(agent store.Agent, _ string) {
 	}
 
 	key := memberQuotaFailureKey(agent)
+	var scheduleExpiry time.Duration
 	s.harnessState.quotaExhaustedMu.Lock()
 	if s.harnessState.quotaExhaustions == nil {
 		s.harnessState.quotaExhaustions = map[agentQuotaFailureKey]agentQuotaExhaustion{}
 	}
 	prev, existed := s.harnessState.quotaExhaustions[key]
-	s.harnessState.quotaExhaustions[key] = agentQuotaExhaustion{
+	rec := agentQuotaExhaustion{
 		recordedAt: now,
 		expiresAt:  expiresAt,
 		resetAt:    resetAt,
 	}
+	if !hasProbe {
+		consecutive := 1
+		if existed && prev.provisional && now.Sub(prev.recordedAt) <= unverifiableQuotaBackoffWindow {
+			consecutive = prev.consecutive + 1
+		}
+		cooldown := s.unverifiableQuotaCooldownLocked(consecutive)
+		exp := now.Add(cooldown)
+		rec.expiresAt = exp
+		rec.resetAt = &exp
+		rec.consecutive = consecutive
+		rec.provisional = true
+		scheduleExpiry = cooldown
+	}
+	s.harnessState.quotaExhaustions[key] = rec
 	s.harnessState.quotaExhaustedMu.Unlock()
 
-	if s.quotas != nil {
+	if hasProbe && s.quotas != nil {
 		s.quotas.TriggerBackgroundRefresh(adapter, true)
 	}
-	if !existed || !prev.expiresAt.Equal(expiresAt) {
+	if scheduleExpiry > 0 {
+		s.scheduleQuotaCooldownExpiry(key, now, scheduleExpiry)
+	}
+	if !existed || !prev.expiresAt.Equal(rec.expiresAt) || prev.provisional != rec.provisional {
 		s.publishAgentsChanged(context.Background(), nil)
 	}
 }
@@ -382,14 +517,15 @@ func (s *Server) ClearAgentQuotaExhausted(agent store.Agent) {
 		return
 	}
 	key := memberQuotaFailureKey(agent)
+	now := time.Now().UTC()
 	s.harnessState.quotaExhaustedMu.Lock()
-	_, existed := s.harnessState.quotaExhaustions[key]
+	prev, existed := s.harnessState.quotaExhaustions[key]
 	if existed {
 		delete(s.harnessState.quotaExhaustions, key)
 	}
 	s.harnessState.quotaExhaustedMu.Unlock()
 
-	if existed {
+	if existed && now.Before(prev.expiresAt) {
 		s.publishAgentsChanged(context.Background(), nil)
 	}
 }
@@ -430,7 +566,9 @@ func (s *Server) ReconcileQuotaObserverUpdates(ctx context.Context, views []acco
 	s.harnessState.quotaExhaustedMu.Lock()
 	for k, rec := range s.harnessState.quotaExhaustions {
 		if !now.Before(rec.expiresAt) {
-			delete(s.harnessState.quotaExhaustions, k)
+			if !rec.provisional || now.Sub(rec.recordedAt) > unverifiableQuotaBackoffWindow {
+				delete(s.harnessState.quotaExhaustions, k)
+			}
 			continue
 		}
 		if !refreshedAdapters[k.adapter] || s.accounts == nil {

@@ -32,15 +32,16 @@ func (tr *turnRunner) handleStartError(runReqSessID string, runErr error) bool {
 	}
 	resumeMidTurn := tr.hasModelProgress && tr.newSessID != ""
 	if !tr.hasModelProgress || tr.newSessID != "" || tr.e.isTopicEndlessActive(tr.ctx, tr.task.topicID) {
-		if delay, stepInput, ok := tr.nextRetryDecision(cls, runErr.Error(), resumeMidTurn, tr.transientRetries); ok {
+		retryCls := tr.retryClassForError(cls, runErr.Error())
+		if delay, stepInput, ok := tr.nextRetryDecision(retryCls, runErr.Error(), resumeMidTurn, tr.transientRetries); ok {
 			tr.transientRetries++
-			applog.Warn("engine", "turn.retry", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "adapter", tr.agent.Adapter, "attempt", tr.transientRetries, "kind", cls.Kind, "delay", delay, "resumeMid", resumeMidTurn, "err", runErr)
+			applog.Warn("engine", "turn.retry", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "adapter", tr.agent.Adapter, "attempt", tr.transientRetries, "kind", retryCls.Kind, "delay", delay, "resumeMid", resumeMidTurn, "err", runErr)
 			if !tr.recordRecoveryStep(fmt.Sprintf("retry-%d", tr.transientRetries), "自动重试", stepInput, runErr.Error(), delay) {
 				return false
 			}
 			if resumeMidTurn {
 				tr.requestedSessID = tr.newSessID
-				tr.currentPrompt = buildTransientContinuePrompt(cls, runErr.Error())
+				tr.currentPrompt = buildTransientContinuePrompt(retryCls, runErr.Error())
 				tr.currentAttachments = nil
 				tr.seg.markSegSep()
 			}
@@ -186,13 +187,14 @@ func (tr *turnRunner) tryStreamSessionRebuild(runReqSessID string, cls Classifie
 // tryTransientErrorRetry handles bounded transient error recovery for both
 // pre-output failures and mid-turn failures (when a valid CLI session ID exists).
 func (tr *turnRunner) tryTransientErrorRetry(runReqSessID string, cls ClassifiedError) bool {
+	retryCls := tr.retryClassForError(cls, tr.errText)
 	if !tr.hasModelProgress {
-		delay, stepInput, ok := tr.nextRetryDecision(cls, tr.errText, false, tr.transientRetries)
+		delay, stepInput, ok := tr.nextRetryDecision(retryCls, tr.errText, false, tr.transientRetries)
 		if !ok {
 			return false
 		}
 		tr.transientRetries++
-		applog.Warn("engine", "turn.retry", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "adapter", tr.agent.Adapter, "attempt", tr.transientRetries, "kind", cls.Kind, "delay", delay, "resumeMid", false, "err", tr.errText)
+		applog.Warn("engine", "turn.retry", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "adapter", tr.agent.Adapter, "attempt", tr.transientRetries, "kind", retryCls.Kind, "delay", delay, "resumeMid", false, "err", tr.errText)
 		if !tr.recordRecoveryStep(fmt.Sprintf("retry-%d", tr.transientRetries), "自动重试", stepInput, tr.errText, delay) {
 			return false
 		}
@@ -218,24 +220,42 @@ func (tr *turnRunner) tryTransientErrorRetry(runReqSessID string, cls Classified
 
 	if tr.newSessID != "" || tr.e.isTopicEndlessActive(tr.ctx, tr.task.topicID) {
 		resumeMidTurn := tr.newSessID != ""
-		delay, stepInput, ok := tr.nextRetryDecision(cls, tr.errText, resumeMidTurn, tr.transientRetries)
+		delay, stepInput, ok := tr.nextRetryDecision(retryCls, tr.errText, resumeMidTurn, tr.transientRetries)
 		if !ok {
 			return false
 		}
 		tr.transientRetries++
-		applog.Warn("engine", "turn.retry", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "adapter", tr.agent.Adapter, "attempt", tr.transientRetries, "kind", cls.Kind, "delay", delay, "resumeMid", resumeMidTurn, "err", tr.errText)
+		applog.Warn("engine", "turn.retry", "topic", applog.ShortID(tr.task.topicID), "agent", tr.agent.ID, "adapter", tr.agent.Adapter, "attempt", tr.transientRetries, "kind", retryCls.Kind, "delay", delay, "resumeMid", resumeMidTurn, "err", tr.errText)
 		if !tr.recordRecoveryStep(fmt.Sprintf("retry-%d", tr.transientRetries), "自动重试", stepInput, tr.errText, delay) {
 			return false
 		}
 		if resumeMidTurn {
 			tr.requestedSessID = tr.newSessID
-			tr.currentPrompt = buildTransientContinuePrompt(cls, tr.errText)
+			tr.currentPrompt = buildTransientContinuePrompt(retryCls, tr.errText)
 			tr.currentAttachments = nil
 		}
 		tr.seg.markSegSep()
 		return true
 	}
 	return false
+}
+
+// retryClassForError promotes an ambiguous quota error to a retryable concurrency rate limit
+// when another topic is concurrently running on the same (adapter, account) and the upstream
+// message does not unambiguously indicate billing exhaustion or a known plan reset window.
+func (tr *turnRunner) retryClassForError(cls ClassifiedError, rawErr string) ClassifiedError {
+	if cls.Kind != ErrorKindQuotaExhausted || tr.hasNonWhitespaceText || isHardQuotaUnmistakable(rawErr) {
+		return cls
+	}
+	if !tr.e.hasConcurrentSameAccountTurn(tr.task.topicID, tr.agent.ID, tr.agent.Adapter, tr.agent.AccountID) {
+		return cls
+	}
+	return ClassifiedError{
+		Kind:      ErrorKindRateLimit,
+		Retryable: true,
+		Summary:   "同账号并发冲突或限流",
+		Hint:      "同账号其他话题正在执行，将错峰重试",
+	}
 }
 
 func (tr *turnRunner) nextRetryDecision(cls ClassifiedError, rawErr string, resumeMidTurn bool, curRetries int) (time.Duration, string, bool) {
@@ -245,11 +265,17 @@ func (tr *turnRunner) nextRetryDecision(cls ClassifiedError, rawErr string, resu
 	if tr.e.isTopicEndlessActive(tr.ctx, tr.task.topicID) {
 		nextAttempt := curRetries + 1
 		delay := tr.e.endlessRetryDelay(nextAttempt)
+		if cls.Kind == ErrorKindRateLimit {
+			delay = jitterRateLimitDelay(delay)
+		}
 		return delay, formatEndlessRetryStepInput(cls, rawErr, nextAttempt, delay, resumeMidTurn), true
 	}
 	if curRetries < len(tr.retryDelays) {
 		nextAttempt := curRetries + 1
 		delay := tr.retryDelays[nextAttempt-1]
+		if cls.Kind == ErrorKindRateLimit {
+			delay = jitterRateLimitDelay(delay)
+		}
 		return delay, formatRetryStepInput(cls, rawErr, nextAttempt, len(tr.retryDelays), delay, resumeMidTurn), true
 	}
 	return 0, "", false

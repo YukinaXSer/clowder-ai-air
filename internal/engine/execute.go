@@ -228,6 +228,17 @@ func (tr *turnRunner) prepare() bool {
 	tr.runner = runner
 	tr.allAgents = allAgents
 	tr.agentNames = agentNames
+
+	e.mu.Lock()
+	tr.slot.activeAdapter = strings.ToLower(strings.TrimSpace(agent.Adapter))
+	tr.slot.activeAccountID = strings.TrimSpace(agent.AccountID)
+	e.mu.Unlock()
+	tr.addCleanup(func() {
+		e.mu.Lock()
+		tr.slot.activeAdapter = ""
+		tr.slot.activeAccountID = ""
+		e.mu.Unlock()
+	})
 	tr.sess = sess
 	tr.sessLastEffort = sess.LastEffort
 	tr.sessLastContextHash = sess.LastContextHash

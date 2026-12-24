@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"time"
@@ -129,23 +130,73 @@ var (
 		"no active subscription",
 	}
 
-	quotaExhaustedPatterns = []string{
+	// hardBillingQuotaPatterns unambiguously signal exhausted account balance/billing
+	// and are never downgraded to retryable rate limits.
+	hardBillingQuotaPatterns = []string{
 		"insufficient_quota",
 		"credit balance",
+		"out of credits",
+		"spend limit",
+		"billing hard limit",
+		"payment required",
+		"http 402",
+		"code 402",
+	}
+
+	quotaExhaustedPatterns = []string{
 		"usage limit",
 		"session limit",
 		"hit your limit",
 		"quota exceeded",
 		"individual quota reached",
 		"third-party quota reached",
-		"spend limit",
 		"exceeded your current quota",
-		"out of credits",
 		"plan limit",
-		"billing hard limit",
-		"payment required",
-		"http 402",
-		"code 402",
+	}
+
+	// unmistakableQuotaResetPatterns mark errors that explicitly describe a long-horizon
+	// subscription/plan reset window rather than transient same-account concurrency clashes.
+	unmistakableQuotaResetPatterns = []string{
+		"individual quota reached",
+		"third-party quota reached",
+		"plan limit",
+		"resets in",
+		"resets at",
+		"reset after",
+		"重置",
+	}
+
+	// concurrencyThrottlePatterns identify transient concurrency/QPS/RPM/TPM throttling.
+	// When an upstream combines these cues with generic words like "quota exceeded" or
+	// "session limit", it is a retryable rate limit rather than permanent quota exhaustion.
+	concurrencyThrottlePatterns = []string{
+		"concurrent",
+		"concurrency",
+		"parallel request",
+		"parallel session",
+		"too many active",
+		"in-flight",
+		"requests per minute",
+		"tokens per minute",
+		"requests per second",
+		"per-minute",
+		"per-second",
+		"rpm limit",
+		"tpm limit",
+		"qps limit",
+		"qpm limit",
+		"rpm quota",
+		"tpm quota",
+		"qps quota",
+		"qpm quota",
+		"rate limit quota",
+		"rate_limit_exceeded",
+		"并发",
+		"请求过于频繁",
+		"频率限制",
+		"频控",
+		"触发限流",
+		"限流",
 	}
 
 	truncationErrorPatterns = []string{
@@ -332,10 +383,19 @@ func classifyFatalRuntimeError(raw, lower string, isModelCatalogFetchFailure boo
 	}
 
 	// Fatal: hard quota / billing / plan exhaustion (never retry).
-	// Strip Claude Code's "(not your usage limit)" note so temporary usage-page throttling
-	// is classified as retryable rate-limit rather than hard quota exhaustion.
+	// Unambiguous billing/credit exhaustion is always fatal. For generic quota/limit phrasing,
+	// strip Claude Code's "(not your usage limit)" note and defer concurrency/QPS/RPM/TPM
+	// throttling to retryable ErrorKindRateLimit so simultaneous topics back off instead of
+	// locking the member out.
+	if containsAny(lower, hardBillingQuotaPatterns...) {
+		return ClassifiedError{
+			Kind:    ErrorKindQuotaExhausted,
+			Summary: "配额或额度已用尽",
+			Hint:    "请检查账号用量配额或切换成员",
+		}, true
+	}
 	quotaCheckLower := strings.ReplaceAll(lower, "(not your usage limit)", "")
-	if containsAny(quotaCheckLower, quotaExhaustedPatterns...) {
+	if containsAny(quotaCheckLower, quotaExhaustedPatterns...) && !containsAny(quotaCheckLower, concurrencyThrottlePatterns...) {
 		return ClassifiedError{
 			Kind:    ErrorKindQuotaExhausted,
 			Summary: "配额或额度已用尽",
@@ -366,8 +426,8 @@ func classifyRetryableRuntimeError(lower string, isModelCatalogFetchFailure bool
 		}, true
 	}
 
-	// Retryable: transient rate limit or upstream overload.
-	if containsAny(lower, rateLimitErrorPatterns...) {
+	// Retryable: transient rate limit, concurrency cap, or upstream overload.
+	if containsAny(lower, rateLimitErrorPatterns...) || containsAny(lower, concurrencyThrottlePatterns...) {
 		return ClassifiedError{
 			Kind:      ErrorKindRateLimit,
 			Retryable: true,
@@ -426,6 +486,34 @@ func containsAny(s string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// isHardQuotaUnmistakable reports errors that unambiguously indicate exhausted billing or
+// a known long-horizon plan reset window, so they are never retried even when another
+// topic is concurrently using the same account.
+func isHardQuotaUnmistakable(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower, hardBillingQuotaPatterns...) || containsAny(lower, unmistakableQuotaResetPatterns...)
+}
+
+// jitterRateLimitDelay spreads concurrent rate-limit retries across a small random window
+// so parallel topics that hit a concurrency cap together do not re-collide in lockstep.
+// Short delays (<500ms, e.g. unit-test overrides) stay deterministic.
+func jitterRateLimitDelay(delay time.Duration) time.Duration {
+	if delay < 500*time.Millisecond {
+		return delay
+	}
+	maxJitter := delay / 2
+	if maxJitter > 2*time.Second {
+		maxJitter = 2 * time.Second
+	}
+	if maxJitter <= 0 {
+		return delay
+	}
+	return delay + time.Duration(rand.Int64N(int64(maxJitter)+1))
 }
 
 func stripDiagnosticNoiseLines(raw string) string {

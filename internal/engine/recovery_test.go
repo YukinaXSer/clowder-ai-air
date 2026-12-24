@@ -187,6 +187,48 @@ func TestClassifyRuntimeError(t *testing.T) {
 			wantRetryable: true,
 		},
 		{
+			name:          "concurrency quota exceeded is retryable rate limit",
+			errText:       `HTTP 429: concurrency quota exceeded, please retry later`,
+			wantKind:      ErrorKindRateLimit,
+			wantRetryable: true,
+		},
+		{
+			name:          "concurrent session limit is retryable rate limit",
+			errText:       `concurrent session limit reached for this account`,
+			wantKind:      ErrorKindRateLimit,
+			wantRetryable: true,
+		},
+		{
+			name:          "rpm quota exceeded is retryable rate limit",
+			errText:       `RPM quota exceeded for model`,
+			wantKind:      ErrorKindRateLimit,
+			wantRetryable: true,
+		},
+		{
+			name:          "chinese concurrency quota limit is retryable rate limit",
+			errText:       `触发并发配额限制，当前并发数超限`,
+			wantKind:      ErrorKindRateLimit,
+			wantRetryable: true,
+		},
+		{
+			name:          "rate_limit_exceeded with quota wording is retryable rate limit",
+			errText:       `rate_limit_exceeded: quota exceeded for requests per minute`,
+			wantKind:      ErrorKindRateLimit,
+			wantRetryable: true,
+		},
+		{
+			name:          "billing 402 with concurrency wording remains fatal quota exhaustion",
+			errText:       `HTTP 402 Payment Required: concurrent request rejected due to zero balance`,
+			wantKind:      ErrorKindQuotaExhausted,
+			wantRetryable: false,
+		},
+		{
+			name:          "insufficient_quota with concurrency wording remains fatal quota exhaustion",
+			errText:       `insufficient_quota: concurrent billing limit hit`,
+			wantKind:      ErrorKindQuotaExhausted,
+			wantRetryable: false,
+		},
+		{
 			name:          "cli missing must not retry",
 			errText:       `CLI "agy" not found in PATH: exec: "agy": executable file not found in $PATH`,
 			wantKind:      ErrorKindPermission,
@@ -1077,5 +1119,214 @@ func TestClassifyRuntimeErrorSilentStopKinds(t *testing.T) {
 func TestModelSwitchFailureIsNotAuthFailure(t *testing.T) {
 	if got := ClassifyRuntimeError(nil, "model switch failed: invalid API key"); got.Kind != ErrorKindInvalidModel {
 		t.Fatal(got)
+	}
+}
+
+func TestJitterRateLimitDelayBounds(t *testing.T) {
+	t.Parallel()
+	if got := jitterRateLimitDelay(50 * time.Millisecond); got != 50*time.Millisecond {
+		t.Fatalf("short test delay must remain deterministic, got %v", got)
+	}
+	for _, base := range []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second} {
+		maxExtra := base / 2
+		if maxExtra > 2*time.Second {
+			maxExtra = 2 * time.Second
+		}
+		for i := 0; i < 32; i++ {
+			got := jitterRateLimitDelay(base)
+			if got < base || got > base+maxExtra {
+				t.Fatalf("jitterRateLimitDelay(%v) = %v, want within [%v, %v]", base, got, base, base+maxExtra)
+			}
+		}
+	}
+}
+
+func TestConcurrentSameAccountAmbiguousQuotaRetriesAndRecovers(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "concurrent-quota.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "worker", Name: "Worker", DisplayName: "Worker", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parentTP, err := st.CreateTopic(ctx, store.Topic{Title: "主话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childTP, err := st.CreateTopic(ctx, store.Topic{Title: "子话题", SourceTopicID: parentTP.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parentRunning := make(chan struct{})
+	releaseParent := make(chan struct{})
+	var childAttempts atomic.Int32
+	var quotaNotified atomic.Int32
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", &runtime.MockRunner{
+		Handler: func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+			topicID := req.Env["CLOWDER_TOPIC_ID"]
+			if topicID == parentTP.ID {
+				close(parentRunning)
+				select {
+				case <-releaseParent:
+				case <-runCtx.Done():
+					return
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "主话题完成"})
+				emit(runtime.Event{Kind: runtime.EventDone})
+				return
+			}
+			// Child topic hits an ambiguous "quota exceeded" while parent is active on the same account.
+			n := childAttempts.Add(1)
+			if n == 1 {
+				emit(runtime.Event{Kind: runtime.EventError, Err: "quota exceeded"})
+				return
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "子话题错峰重试成功"})
+			emit(runtime.Event{Kind: runtime.EventDone})
+		},
+	})
+
+	eng := New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:19999", "clowder", "")
+	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
+	eng.SetQuotaExhaustedObserver(func(_ store.Agent, _ string) {
+		quotaNotified.Add(1)
+	})
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: parentTP.ID, Content: "@Worker 先跑着"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-parentRunning:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for parent turn to start")
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: childTP.ID, Content: "@Worker 处理子任务"}); err != nil {
+		close(releaseParent)
+		t.Fatal(err)
+	}
+
+	// Wait until child retries and finishes while parent is still holding the same account.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, childTP.ID, 0)
+		if len(msgs) > 0 && msgs[len(msgs)-1].SenderType == store.SenderAgent && msgs[len(msgs)-1].Status == store.StatusComplete {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	close(releaseParent)
+	eng.Wait()
+
+	if got := childAttempts.Load(); got != 2 {
+		t.Fatalf("expected child topic to retry once on concurrent ambiguous quota clash, got %d attempts", got)
+	}
+	if got := quotaNotified.Load(); got != 0 {
+		t.Fatalf("expected successful concurrent retry not to mark agent quota exhausted, got %d notifications", got)
+	}
+	msgs, _ := st.ListMessages(ctx, childTP.ID, 0)
+	last := msgs[len(msgs)-1]
+	if last.Status != store.StatusComplete || last.Content != "子话题错峰重试成功" {
+		t.Fatalf("expected child topic recovery, got status=%q content=%q err=%q", last.Status, last.Content, last.ErrorText)
+	}
+}
+
+func TestStandaloneAndUnmistakableQuotaDoNotRetry(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(filepath.Join(t.TempDir(), "standalone-quota.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "worker", Name: "Worker", DisplayName: "Worker", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tp1, _ := st.CreateTopic(ctx, store.Topic{Title: "单话题硬报错"}, nil)
+	tp2, _ := st.CreateTopic(ctx, store.Topic{Title: "并发硬欠费主话题"}, nil)
+	tp3, _ := st.CreateTopic(ctx, store.Topic{Title: "并发硬欠费子话题"}, nil)
+
+	var standaloneAttempts atomic.Int32
+	var hardBillingAttempts atomic.Int32
+	var quotaNotified atomic.Int32
+	tp2Running := make(chan struct{})
+	releaseTP2 := make(chan struct{})
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", &runtime.MockRunner{
+		Handler: func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+			switch req.Env["CLOWDER_TOPIC_ID"] {
+			case tp1.ID:
+				standaloneAttempts.Add(1)
+				emit(runtime.Event{Kind: runtime.EventError, Err: "quota exceeded"})
+			case tp2.ID:
+				close(tp2Running)
+				select {
+				case <-releaseTP2:
+				case <-runCtx.Done():
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+				emit(runtime.Event{Kind: runtime.EventDone})
+			case tp3.ID:
+				hardBillingAttempts.Add(1)
+				emit(runtime.Event{Kind: runtime.EventError, Err: "Individual quota reached. Resets in 12h."})
+			}
+		},
+	})
+
+	eng := New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:19999", "clowder", "")
+	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 10 * time.Millisecond})
+	eng.SetQuotaExhaustedObserver(func(_ store.Agent, _ string) {
+		quotaNotified.Add(1)
+	})
+
+	// 1. Standalone ambiguous "quota exceeded" (no concurrent peer) must NOT retry.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp1.ID, Content: "@Worker 测试"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	if got := standaloneAttempts.Load(); got != 1 {
+		t.Fatalf("expected standalone quota error not to retry, got %d attempts", got)
+	}
+
+	// 2. Even with a concurrent peer, unmistakable plan-reset quota must NOT retry.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp2.ID, Content: "@Worker 占坑"}); err != nil {
+		t.Fatal(err)
+	}
+	<-tp2Running
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp3.ID, Content: "@Worker 触发硬限"}); err != nil {
+		close(releaseTP2)
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp3.ID, 0)
+		if len(msgs) > 0 && msgs[len(msgs)-1].SenderType == store.SenderAgent && msgs[len(msgs)-1].Status == store.StatusError {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	close(releaseTP2)
+	eng.Wait()
+
+	if got := hardBillingAttempts.Load(); got != 1 {
+		t.Fatalf("expected unmistakable quota error not to retry even under concurrency, got %d attempts", got)
+	}
+	if got := quotaNotified.Load(); got != 2 {
+		t.Fatalf("expected both hard failures to notify quota exhausted observer, got %d", got)
 	}
 }
