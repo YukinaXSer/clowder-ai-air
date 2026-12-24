@@ -427,8 +427,9 @@ function useActiveHostLoader({
         }));
       }
       onSelectDefaultTopicRef.current(tpList);
-      // Keep the existing recovery pass when an optional request failed.
-      const complete = styleSnap && harnessRes && projList && inboxSnap && groupsSnap;
+      // Retry incomplete reads, except for groups. The relay doesn't expose
+      // /groups on all hosts, so its absence must not force another full load.
+      const complete = styleSnap && harnessRes && projList && inboxSnap;
       if (!complete || !stream?.coversRead(revision, streamRef.current, relayClient.getSnapshot().hosts.length)) {
         reconnectGlobalEvents();
       }
