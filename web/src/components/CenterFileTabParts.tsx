@@ -6,7 +6,9 @@ import {
   Folder,
   FolderOpen,
   FolderSearch,
+  Maximize2,
   MessageSquareQuote,
+  Minimize2,
   WrapText,
 } from "lucide-react";
 import type { RefObject } from "react";
@@ -49,6 +51,9 @@ interface FileTabToolbarProps {
   selStart: number;
   quoteLabel: string;
   copied: boolean;
+  canWindowFullscreen?: boolean;
+  windowExpanded?: boolean;
+  onToggleWindowExpanded?: () => void;
   onRichModeChange: (mode: "render" | "source") => void;
   onToggleWrap: () => void;
   onQuoteFile: (refText: string) => void;
@@ -167,10 +172,31 @@ function FileTabToolbarActions(props: Omit<FileTabToolbarProps, "parsedDisplayPa
     <div className="center-viewer-actions">
       {canSaveWork && data && (
         <SaveWorkButton
-          iconSize={13.5}
-          className="center-viewer-icon-btn"
+          iconSize={12.5}
+          label
+          className="center-viewer-btn"
           source={{ src: data.downloadUrl || topicFileDownloadUrl(topicId, data.path), name: data.name }}
         />
+      )}
+      {props.canWindowFullscreen && props.onToggleWindowExpanded && (
+        <button
+          type="button"
+          className={`center-viewer-icon-btn${props.windowExpanded ? " is-active" : ""}`}
+          onClick={props.onToggleWindowExpanded}
+          title={
+            props.windowExpanded
+              ? L("退出全屏放映（Esc）", "Exit fullscreen (Esc)")
+              : L("铺满整个窗口放映", "Fullscreen preview")
+          }
+          aria-label={
+            props.windowExpanded
+              ? L("退出全屏放映", "Exit fullscreen")
+              : L("铺满整个窗口放映", "Fullscreen preview")
+          }
+          aria-pressed={Boolean(props.windowExpanded)}
+        >
+          {props.windowExpanded ? <Minimize2 size={13.5} /> : <Maximize2 size={13.5} />}
+        </button>
       )}
       {(isMd || isHtmlPreviewable) && (
         <div className="seg seg-sm center-viewer-seg-wrap" role="tablist" aria-label={L("视图模式", "View mode")}>

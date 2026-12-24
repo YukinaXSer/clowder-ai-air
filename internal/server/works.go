@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	maxWorkHTMLBytes  = 2 * 1024 * 1024  // 2 MB
+	maxWorkHTMLBytes  = 20 * 1024 * 1024 // 20 MiB (aligned with friend/group single-file transfer)
 	maxWorkFileBytes  = 32 * 1024 * 1024 // 32 MB for images & documents
 	maxWorkMediaBytes = 64 * 1024 * 1024 // 64 MB for audio & video
 	workSVGSandboxCSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"

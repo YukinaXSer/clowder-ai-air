@@ -1,6 +1,6 @@
 import "./WorkCard.css";
 import { workDocPreview } from "../lib/workFileKind";
-import { FileText, Film, Globe, Music, Play } from "lucide-react";
+import { FileText, Film, Globe, Music, Play, Send } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workVersionRawUrl, worksApi, type Agent, type Work, type WorkCover } from "../lib/api";
 import { useI18n } from "../lib/i18n";
@@ -349,12 +349,14 @@ interface WorkCardProps {
   work: Work;
   agent?: Agent;
   onClick: () => void;
+  onShareClick?: (anchor: HTMLElement) => void;
+  shareOpen?: boolean;
 }
 
 /** Borderless surface preview card for a published work. */
-export function WorkCard({ work, agent, onClick }: WorkCardProps) {
-  const { resolvedLocale } = useI18n();
-  return (
+export function WorkCard({ work, agent, onClick, onShareClick, shareOpen }: WorkCardProps) {
+  const { L, resolvedLocale } = useI18n();
+  const cardEl = (
     <button type="button" className="work-card" onClick={onClick}>
       <div className="work-card-thumb">
         <WorkCardThumbnail work={work} />
@@ -378,5 +380,24 @@ export function WorkCard({ work, agent, onClick }: WorkCardProps) {
         </div>
       </div>
     </button>
+  );
+  if (!onShareClick) return cardEl;
+  return (
+    <div className="work-card-wrap">
+      {cardEl}
+      <button
+        type="button"
+        className={`work-card-share-btn${shareOpen ? " is-open" : ""}`}
+        title={L("发给好友或猫猫群", "Share to friend or cat group")}
+        aria-label={L(`分享作品「${work.title}」`, `Share “${work.title}”`)}
+        aria-expanded={Boolean(shareOpen)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onShareClick(e.currentTarget);
+        }}
+      >
+        <Send size={12.5} />
+      </button>
+    </div>
   );
 }

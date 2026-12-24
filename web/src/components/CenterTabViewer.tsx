@@ -1,6 +1,8 @@
 import hljs from "highlight.js/lib/common";
 import { Music } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { useWindowFullscreenShell } from "../ui/useWindowFullscreen";
 import { ApiError, api, type Agent, type TopicFilePreview } from "../lib/api";
 import { parentDirOfPath, parseLocalFileRef } from "../lib/fileRef";
 import { useI18n } from "../lib/i18n";
@@ -435,11 +437,25 @@ function useFileTabInteractions({
   return { copied, selStart, selEnd, displayRef, quoteLabel, handleCopyPath, handleLineClick };
 }
 
+function useCenterViewerFullscreen(resetKey: string) {
+  const [windowExpanded, setWindowExpanded] = useState(false);
+
+  useEffect(() => {
+    setWindowExpanded(false);
+  }, [resetKey]);
+
+  const handleEscape = useCallback(() => setWindowExpanded(false), []);
+  const desktopTopInset = useWindowFullscreenShell(windowExpanded, handleEscape);
+  return { windowExpanded, desktopTopInset, toggleWindowExpanded: () => setWindowExpanded((v) => !v) };
+}
+
 function FileTabContent(props: FileTabContentProps) {
   const { topicId, tab, softWrap, onToggleWrap, onOpenFile, onQuoteFile, onOpenWork } = props;
+  const { L } = useI18n();
   const focusRowRef = useRef<HTMLDivElement>(null);
   const state = useFileTabData(topicId, tab.fileRef);
   const { data, loading, errorInfo, richMode, setRichMode, lightboxOpen, setLightboxOpen } = state;
+  const fs = useCenterViewerFullscreen(`${topicId}:${tab.fileRef}`);
 
   const parsedTabRef = useMemo(() => parseLocalFileRef(tab.fileRef), [tab.fileRef]);
   const modes = resolveFileTabModes(data, tab.title, richMode);
@@ -467,8 +483,23 @@ function FileTabContent(props: FileTabContentProps) {
     setSelRange: state.setSelRange,
   });
 
-  return (
-    <div className="center-viewer">
+  const canWindowFullscreen = Boolean(
+    data &&
+      !data.isDir &&
+      (modes.showRenderedHtml ||
+        modes.showRenderedMd ||
+        modes.previewKind === "pdf" ||
+        modes.previewKind === "image" ||
+        Boolean(provider)),
+  );
+
+  const viewerNode = (
+    <div
+      className={`center-viewer${fs.windowExpanded ? " is-window-fullscreen" : ""}`}
+      style={fs.windowExpanded ? { top: fs.desktopTopInset } : undefined}
+      role={fs.windowExpanded ? "dialog" : undefined}
+      aria-label={fs.windowExpanded ? L(`${data?.name || tab.title} · 整窗预览`, `${data?.name || tab.title} · Fullscreen`) : undefined}
+    >
       <FileTabToolbar
         topicId={topicId}
         tab={tab}
@@ -486,6 +517,9 @@ function FileTabContent(props: FileTabContentProps) {
         selStart={ix.selStart}
         quoteLabel={ix.quoteLabel}
         copied={ix.copied}
+        canWindowFullscreen={canWindowFullscreen}
+        windowExpanded={fs.windowExpanded}
+        onToggleWindowExpanded={fs.toggleWindowExpanded}
         onRichModeChange={setRichMode}
         onToggleWrap={onToggleWrap}
         onQuoteFile={onQuoteFile}
@@ -522,4 +556,9 @@ function FileTabContent(props: FileTabContentProps) {
       )}
     </div>
   );
+
+  if (fs.windowExpanded && typeof document !== "undefined") {
+    return createPortal(viewerNode, document.body);
+  }
+  return viewerNode;
 }

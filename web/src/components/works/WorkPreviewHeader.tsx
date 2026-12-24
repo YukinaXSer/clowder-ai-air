@@ -13,17 +13,20 @@ import {
   MessageSquareQuote,
   Minimize2,
   Scan,
+  Send,
   Trash2,
 } from "lucide-react";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Agent, Work, WorkCardRef, WorkKind, WorkVersion } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
+import { relayClient } from "../../lib/relayClient";
 import type { WorkDownloadState } from "../../lib/workDownload";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { SelectField } from "../../ui/SelectField";
 import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { formatRelativeWorkTime, formatWorkSize, getWorkKindLabel } from "./workFormat";
+import { WorkSharePopover, type WorkShareContextProps } from "./WorkSharePopover";
 
 interface WorkPreviewHeaderProps {
   work: Work;
@@ -65,6 +68,7 @@ interface WorkPreviewHeaderProps {
   onDeleteWork: () => void;
   authorAgent?: Agent;
   authorName: string;
+  shareContext?: WorkShareContextProps;
 }
 
 function WorkPreviewCrumb({
@@ -301,6 +305,10 @@ function WorkHeaderActionButtons(
     confirmDelete: boolean;
     onDeleteClick: () => void;
     onDeleteBlur: () => void;
+    canShare: boolean;
+    shareOpen: boolean;
+    shareBtnRef: RefObject<HTMLButtonElement | null>;
+    onToggleShare: () => void;
   },
 ) {
   const { L } = useI18n();
@@ -316,6 +324,19 @@ function WorkHeaderActionButtons(
         >
           <ExternalLink size={13} />
           <span>{L("回原话题", "Source topic")}</span>
+        </button>
+      )}
+      {props.canShare && (
+        <button
+          ref={props.shareBtnRef}
+          type="button"
+          className={`icon-btn${props.shareOpen ? " is-active" : ""}`}
+          onClick={props.onToggleShare}
+          title={L("发给好友或猫猫群", "Share to friend or cat group")}
+          aria-label={L("发给好友或猫猫群", "Share to friend or cat group")}
+          aria-expanded={props.shareOpen}
+        >
+          <Send size={13.5} />
         </button>
       )}
       {onQuoteWork && (
@@ -515,10 +536,21 @@ function WorkHtmlModeSwitch({
 export function WorkPreviewHeader(props: WorkPreviewHeaderProps) {
   const { L } = useI18n();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setConfirmDelete(false);
-  }, [props.work.id]);
+    setShareOpen(false);
+  }, [props.work.id, props.activeVer.version]);
+
+  const canShare = Boolean(
+    props.shareContext &&
+      !relayClient.isRemoteMode() &&
+      !props.fallbackRef &&
+      ((props.shareContext.friends?.length ?? 0) > 0 ||
+        (props.shareContext.catGroups?.length ?? 0) > 0),
+  );
 
   const handleDeleteClick = () => {
     if (!confirmDelete) {
@@ -576,9 +608,25 @@ export function WorkPreviewHeader(props: WorkPreviewHeaderProps) {
             confirmDelete={confirmDelete}
             onDeleteClick={handleDeleteClick}
             onDeleteBlur={() => setConfirmDelete(false)}
+            canShare={canShare}
+            shareOpen={shareOpen}
+            shareBtnRef={shareBtnRef}
+            onToggleShare={() => setShareOpen((v) => !v)}
           />
         </div>
       </header>
+
+      {canShare && props.shareContext && (
+        <WorkSharePopover
+          {...props.shareContext}
+          open={shareOpen}
+          anchorEl={shareBtnRef.current}
+          workId={props.work.id}
+          workTitle={props.work.title}
+          version={props.activeVer.version}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
 
       {props.desktopApp && props.onDownloadClick && props.onRevealClick && props.activeDownload && props.activeDownload.phase !== "idle" && (
         <WorkDownloadStatusBar

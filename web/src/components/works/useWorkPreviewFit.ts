@@ -1,14 +1,5 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-} from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useWindowFullscreenShell } from "../../ui/useWindowFullscreen";
 import type { WorkKind } from "../../lib/api";
 import {
   buildWorkPreviewSrcDoc,
@@ -35,47 +26,14 @@ function useWindowExpandedShell(
   setFitMenuOpen: Dispatch<SetStateAction<boolean>>,
   setWindowExpanded: Dispatch<SetStateAction<boolean>>,
 ) {
-  const [desktopTopInset, setDesktopTopInset] = useState(0);
-
-  useLayoutEffect(() => {
-    if (!windowExpanded) return;
-    const measure = () => {
-      const bar = document.querySelector<HTMLElement>(".desktop-titlebar");
-      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
-      setDesktopTopInset((prev) => (prev === h ? prev : h));
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [windowExpanded]);
-
-  useEffect(() => {
-    if (!windowExpanded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-      ) {
-        return;
-      }
-      if (document.querySelector(".modal-backdrop, .md-lightbox-backdrop")) return;
-      if (fitMenuOpen) {
-        setFitMenuOpen(false);
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      setWindowExpanded(false);
-      e.preventDefault();
-      e.stopPropagation();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [windowExpanded, fitMenuOpen, setFitMenuOpen, setWindowExpanded]);
-
-  return desktopTopInset;
+  const handleEscape = useCallback(() => {
+    if (fitMenuOpen) {
+      setFitMenuOpen(false);
+      return;
+    }
+    setWindowExpanded(false);
+  }, [fitMenuOpen, setFitMenuOpen, setWindowExpanded]);
+  return useWindowFullscreenShell(windowExpanded, handleEscape);
 }
 
 function useStageDimensions(

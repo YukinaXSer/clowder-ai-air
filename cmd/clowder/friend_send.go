@@ -19,6 +19,7 @@ type friendSendArgs struct {
 	apiFlag             string
 	targetCat           string
 	files               []string
+	works               []string
 	threadID            string
 	boundThreadID       string
 	boundFriendDeviceID string
@@ -61,6 +62,15 @@ func parseFriendSendArgs(args []string) friendSendArgs {
 			out.files = append(out.files, strings.TrimSpace(args[i]))
 		case strings.HasPrefix(a, "--file="):
 			out.files = append(out.files, strings.TrimSpace(strings.TrimPrefix(a, "--file=")))
+		case a == "--work":
+			if i+1 == len(args) {
+				out.works = append(out.works, "")
+				break
+			}
+			i++
+			out.works = append(out.works, strings.TrimSpace(args[i]))
+		case strings.HasPrefix(a, "--work="):
+			out.works = append(out.works, strings.TrimSpace(strings.TrimPrefix(a, "--work=")))
 		case a == "--thread" && i+1 < len(args):
 			i++
 			out.threadID = strings.TrimSpace(args[i])
@@ -134,7 +144,14 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 		}
 		absFiles = append(absFiles, abs)
 	}
-	if text == "" && len(absFiles) == 0 {
+	workRefs := make([]string, 0, len(parsed.works))
+	for _, wr := range parsed.works {
+		if wr == "" {
+			return errors.New("--work 需要作品 ID 或 slug")
+		}
+		workRefs = append(workRefs, wr)
+	}
+	if text == "" && len(absFiles) == 0 && len(workRefs) == 0 {
 		return errors.New("消息内容和附件不能同时为空")
 	}
 
@@ -153,14 +170,17 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 	if len(absFiles) > 0 {
 		payload["filePaths"] = absFiles
 	}
+	if len(workRefs) > 0 {
+		payload["workRefs"] = workRefs
+	}
 	if parsed.boundThreadID != "" && parsed.boundFriendDeviceID != "" {
 		payload["boundThreadId"] = parsed.boundThreadID
 		payload["boundFriendDeviceId"] = parsed.boundFriendDeviceID
 	}
 	body, _ := json.Marshal(payload)
 	reqTimeout := 20 * time.Second
-	if len(absFiles) > 0 {
-		reqTimeout = time.Duration(len(absFiles))*2*time.Minute + 2*time.Minute
+	if totalFiles := len(absFiles) + len(workRefs); totalFiles > 0 {
+		reqTimeout = time.Duration(totalFiles)*2*time.Minute + 2*time.Minute
 	}
 	resp, err := (&http.Client{Timeout: reqTimeout}).Post(apiURL+"/api/v1/friends/send", "application/json", bytes.NewReader(body))
 	if err != nil {

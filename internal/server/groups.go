@@ -575,6 +575,24 @@ func (s *Server) handleSyncGroups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.remoteState.groups.Snapshot(r.Context()))
 }
 
+func engineGroupDeliveryFromCatSend(g store.CatGroup, seq int64, myDeviceID string, wire friends.WireMessage, atts []store.Attachment) engine.GroupIncomingDelivery {
+	return engine.GroupIncomingDelivery{
+		GroupID:        g.ID,
+		GroupName:      g.Name,
+		Seq:            seq,
+		SenderDeviceID: myDeviceID,
+		SenderName:     wire.SenderName,
+		SenderKind:     "cat",
+		CatName:        wire.CatName,
+		CatColor:       wire.CatColor,
+		CatAdapter:     wire.CatAdapter,
+		ReplyTo:        wire.ReplyTo,
+		Text:           wire.Text,
+		Attachments:    atts,
+		FromMe:         true,
+	}
+}
+
 func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Request) {
 	if s.remoteState.groups == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("cat groups unavailable"))
@@ -584,6 +602,7 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		Text      string   `json:"text"`
 		FilePaths []string `json:"filePaths"`
+		WorkRefs  []string `json:"workRefs"`
 		AgentID   string   `json:"agentId"`
 		TopicID   string   `json:"topicId"`
 	}
@@ -591,22 +610,10 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	g, err := s.store.GetCatGroup(r.Context(), id)
+	g, err := s.resolveGroupByIDOrName(r.Context(), id)
 	if err != nil {
-		// Allow lookup by group name as convenience for CLI callers.
-		all, _ := s.store.ListCatGroups(r.Context())
-		found := false
-		for _, item := range all {
-			if strings.EqualFold(strings.TrimSpace(item.Name), id) {
-				g = item
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeErr(w, http.StatusNotFound, errors.New("未找到该猫猫群"))
-			return
-		}
+		writeErr(w, http.StatusNotFound, err)
+		return
 	}
 	if s.engine != nil {
 		if tp, terr := s.engine.EnsureGroupTopic(r.Context(), g.ID, g.Name); terr == nil && tp.ID != "" {
@@ -615,8 +622,7 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 	}
 
 	aid := strings.TrimSpace(body.AgentID)
-	var refs []friends.GroupFileRef
-	var localAtts []store.Attachment
+	var stagedFiles []stagedWorkShareFile
 	for _, fp := range body.FilePaths {
 		fp = strings.TrimSpace(fp)
 		if fp == "" {
@@ -628,60 +634,37 @@ func (s *Server) handleSendGroupMessageCLI(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		ref, uerr := s.remoteState.groups.UploadGroupFile(r.Context(), g.ID, fp, "", "")
-		if uerr != nil {
-			writeErr(w, http.StatusBadRequest, uerr)
-			return
-		}
-		refs = append(refs, ref)
-		localAtts = append(localAtts, friends.BuildLazyAttachment(g.ID, ref))
+		stagedFiles = append(stagedFiles, stagedWorkShareFile{Path: fp})
 	}
-
-	if aid != "" {
-		ag, aerr := s.store.GetAgent(r.Context(), aid)
-		if aerr != nil {
-			writeErr(w, http.StatusBadRequest, aerr)
+	if len(body.WorkRefs) > 0 {
+		if s.engine == nil {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("work storage unavailable"))
 			return
 		}
-		catName := strings.TrimSpace(ag.DisplayName)
-		if catName == "" {
-			catName = strings.TrimSpace(ag.Name)
-		}
-		rec, wire, err := s.remoteState.groups.SendCatMessage(r.Context(), g.ID, ag.ID, catName, ag.Color, ag.Adapter, "", body.Text, refs)
-		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+		stagingDir, derr := s.engine.StagingAttachmentsDir()
+		if derr != nil {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("attachment storage unavailable"))
 			return
 		}
-		if rec.Seq > 0 && s.engine != nil {
-			_, _ = s.engine.DeliverGroupIncoming(r.Context(), engine.GroupIncomingDelivery{
-				GroupID:        g.ID,
-				GroupName:      g.Name,
-				Seq:            rec.Seq,
-				SenderDeviceID: s.groupMyDeviceID(),
-				SenderName:     wire.SenderName,
-				SenderKind:     "cat",
-				CatName:        wire.CatName,
-				CatColor:       wire.CatColor,
-				CatAdapter:     wire.CatAdapter,
-				ReplyTo:        wire.ReplyTo,
-				Text:           wire.Text,
-				Attachments:    localAtts,
-				FromMe:         true,
-			})
+		workFiles, cleanupWorks, stStatus, stErr := s.stageWorkRefsForTransfer(r.Context(), body.WorkRefs, stagingDir)
+		if stErr != nil {
+			writeErr(w, stStatus, stErr)
+			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "seq": rec.Seq, "groupId": g.ID, "files": len(refs)})
+		defer cleanupWorks()
+		stagedFiles = append(stagedFiles, workFiles...)
+	}
+	if strings.TrimSpace(body.Text) == "" && len(stagedFiles) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("消息内容和附件不能同时为空"))
 		return
 	}
 
-	rec, wire, err := s.remoteState.groups.SendHumanMessage(r.Context(), g.ID, body.Text, refs)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+	seq, _, serr := s.sendStagedFilesToGroup(r.Context(), g, body.Text, stagedFiles, aid)
+	if serr != nil {
+		writeErr(w, groupSendHTTPStatus(serr), serr)
 		return
 	}
-	if g.TopicID != "" && s.engine != nil {
-		_, _ = s.engine.PostGroupHumanMessage(r.Context(), g.TopicID, wire.SenderName, body.Text, localAtts, g.ID, rec.Seq, nil)
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "seq": rec.Seq, "groupId": g.ID, "files": len(refs)})
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "seq": seq, "groupId": g.ID, "files": len(stagedFiles)})
 }
 
 func friendToInviteTarget(f friends.Friend) friends.InviteTarget {

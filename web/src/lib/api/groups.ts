@@ -1,5 +1,5 @@
 import { req } from "./client.ts";
-import { GROUP_TOPIC_EXTERNAL_KEY_PREFIX, type Agent, type Topic } from "./topicsTypes.ts";
+import { GROUP_TOPIC_EXTERNAL_KEY_PREFIX, type Agent, type Attachment, type Topic } from "./topicsTypes.ts";
 
 export type CatGroupWakePolicy = "all" | "friends" | "confirm";
 
@@ -135,6 +135,21 @@ export function parseGroupEventMeta(rawTitle?: string): ParsedGroupEventMeta {
   return out;
 }
 
+export function parseGroupFileAttachmentUrl(rawUrl?: string): { groupId: string; fileId: string } | null {
+  if (!rawUrl) return null;
+  const clean = rawUrl.split("?")[0]?.split("#")[0] ?? "";
+  const match = /^\/api\/v1\/groups\/([^/]+)\/files\/([^/]+)$/.exec(clean);
+  if (!match) return null;
+  try {
+    const groupId = decodeURIComponent(match[1]);
+    const fileId = decodeURIComponent(match[2]);
+    if (!groupId || !fileId) return null;
+    return { groupId, fileId };
+  } catch {
+    return null;
+  }
+}
+
 export const groupsApi = {
   getGroups: () => req<CatGroupSnapshot>("/api/v1/groups"),
   createGroup: (body: {
@@ -174,4 +189,9 @@ export const groupsApi = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+  materializeGroupFile: (groupId: string, fileId: string) =>
+    req<Attachment>(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/files/${encodeURIComponent(fileId)}/materialize`,
+      { method: "POST", body: "{}" },
+    ),
 };

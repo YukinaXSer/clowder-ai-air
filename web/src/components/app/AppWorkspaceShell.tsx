@@ -322,6 +322,9 @@ function AppKnowledgeSecondaryView({
       />
     );
   }
+  const catGroupsHubAvailable = extras.groupsSnapshot
+    ? extras.groupsSnapshot.hubAvailable !== false
+    : !(extras.friendsSnapshot?.publicRelayDisabled && !extras.friendsSnapshot?.relayUrl);
   return (
     <WorksLibrary
       works={workspace.works}
@@ -334,6 +337,13 @@ function AppKnowledgeSecondaryView({
       onQuoteWork={actions.handleQuoteWork}
       onWorkUpdated={workspace.upsertWork}
       onWorkDeleted={workspace.removeWork}
+      shareContext={{
+        friends: extras.friendsSnapshot?.friends ?? [],
+        catGroups: extras.groupsSnapshot?.groups ?? [],
+        myDeviceId: extras.groupsSnapshot?.myDeviceId ?? extras.friendsSnapshot?.deviceId ?? "",
+        catGroupsHubAvailable,
+        onJumpToTopic: jumpToTopic,
+      }}
     />
   );
 }

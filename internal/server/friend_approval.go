@@ -183,7 +183,17 @@ func (h friendSendHandler) Execute(ctx context.Context, a store.Approval) (any, 
 }
 
 func (s *Server) requestFriendApproval(w http.ResponseWriter, r *http.Request, f friends.Friend, p friendSendPayload, topicID, agentID string) {
+	s.requestFriendApprovalWithCleanup(w, r, f, p, topicID, agentID, nil)
+}
+
+func (s *Server) requestFriendApprovalWithCleanup(w http.ResponseWriter, r *http.Request, f friends.Friend, p friendSendPayload, topicID, agentID string, onFailure func()) {
+	failCleanup := func() {
+		if onFailure != nil {
+			onFailure()
+		}
+	}
 	if s.engine == nil {
+		failCleanup()
 		writeErr(w, http.StatusServiceUnavailable, errors.New("approval engine unavailable"))
 		return
 	}
@@ -192,6 +202,7 @@ func (s *Server) requestFriendApproval(w http.ResponseWriter, r *http.Request, f
 		_, def := s.remoteState.friends.ExposedCatsForFriend(ctx, f.DeviceID)
 		tp, err := s.engine.EnsureFriendTopic(ctx, f.DeviceID, f.Name, def)
 		if err != nil {
+			failCleanup()
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -200,6 +211,7 @@ func (s *Server) requestFriendApproval(w http.ResponseWriter, r *http.Request, f
 	}
 	payload, err := json.Marshal(p)
 	if err != nil {
+		failCleanup()
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -208,6 +220,7 @@ func (s *Server) requestFriendApproval(w http.ResponseWriter, r *http.Request, f
 		TopicID: topicID, FromAgentID: agentID, Kind: store.ApprovalKindAction, ActionType: friendSendAction, Payload: payload, AllowNote: &allow,
 	})
 	if err != nil {
+		failCleanup()
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

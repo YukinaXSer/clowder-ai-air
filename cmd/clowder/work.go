@@ -31,13 +31,15 @@ func runWorkCLI(args []string, defaultDB string, out io.Writer) error {
 		return runWorkPublishCLI(rest, defaultDB, out)
 	case "open", "show":
 		return runWorkOpenCLI(rest, defaultDB, out)
+	case "share", "send":
+		return runWorkShareCLI(rest, defaultDB, out)
 	case "list", "ls":
 		return runWorkListCLI(rest, defaultDB, out)
 	case "rm", "remove", "delete", "del":
 		return runWorkRemoveCLI(rest, defaultDB, out)
 	default:
 		printWorkUsage(out)
-		return fmt.Errorf("unknown work subcommand %q (expected: publish | open | list | rm)", sub)
+		return fmt.Errorf("unknown work subcommand %q (expected: publish | open | share | list | rm)", sub)
 	}
 }
 
@@ -46,6 +48,7 @@ func printWorkUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--open] [--silent] [--json]")
 	fmt.Fprintln(w, "  clowder work publish --gallery <dir|files...> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--open] [--silent] [--json]")
 	fmt.Fprintln(w, "  clowder work open <id|slug> [--version <n>] [--topic <id>] [--api <url>] [--json]")
+	fmt.Fprintln(w, "  clowder work share <id|slug> (--friend <nameOrId> [--cat <catName>] | --group <groupNameOrId>) [--version <n>] [--note \"...\"] [--json]")
 	fmt.Fprintln(w, "  clowder work list [--topic <id> | --current] [--kind html|image|doc|media] [--q <query>] [--limit 30] [--json]")
 	fmt.Fprintln(w, "  clowder work rm <id|slug>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  --gallery accepts a directory (direct regular png/jpg/jpeg/gif/webp, natural sort)")
@@ -488,6 +491,109 @@ func runWorkOpenCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, cliT("已在猫咖内打开作品：%s（slug=%s, v%d, id=%s）\n", "Opened work in Clowder: %s (slug=%s, v%d, id=%s)\n"),
 		res.Work.Title, res.Work.Slug, res.Version, res.Work.ID)
+	return nil
+}
+
+func runWorkShareCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("work share", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	friendTarget := fs.String("friend", "", "Target friend name or device ID")
+	groupTarget := fs.String("group", "", "Target cat group name or ID")
+	catName := fs.String("cat", "", "Target friend cat name (optional)")
+	version := fs.Int("version", 0, "Work version number (default: latest)")
+	note := fs.String("note", "", "Optional message note to accompany the work")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Originating topic ID")
+	agentID := fs.String("agent", os.Getenv("CLOWDER_AGENT_ID"), "Sending agent ID")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-friend": true, "--friend": true,
+		"-group": true, "--group": true,
+		"-cat": true, "--cat": true,
+		"-version": true, "--version": true,
+		"-note": true, "--note": true,
+		"-topic": true, "--topic": true,
+		"-agent": true, "--agent": true,
+	}, map[string]bool{
+		"-json": true, "--json": true, "-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: clowder work share <id|slug> (--friend <nameOrId> [--cat <catName>] | --group <groupNameOrId>) [--version <n>] [--note \"...\"] [--json]")
+	}
+	fTarget := strings.TrimSpace(*friendTarget)
+	gTarget := strings.TrimSpace(*groupTarget)
+	if (fTarget == "" && gTarget == "") || (fTarget != "" && gTarget != "") {
+		return fmt.Errorf("请指定 --friend 或 --group 之一作为分享目标")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+
+	targetKind := "friend"
+	targetID := fTarget
+	if gTarget != "" {
+		targetKind = "group"
+		targetID = gTarget
+	}
+	aid := strings.TrimSpace(*agentID)
+	payload := map[string]any{
+		"targetKind":  targetKind,
+		"targetId":    targetID,
+		"version":     *version,
+		"text":        strings.TrimSpace(*note),
+		"cat":         strings.TrimSpace(*catName),
+		"topicId":     strings.TrimSpace(*topicID),
+		"agentId":     aid,
+		"directHuman": aid == "" && strings.TrimSpace(*catName) == "",
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, apiURL+"/api/v1/works/"+url.PathEscape(strings.TrimSpace(fs.Arg(0)))+"/share", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 4 * time.Minute}).Do(req)
+	if err != nil {
+		return fmt.Errorf("share work failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+
+	if *asJSON {
+		_, _ = out.Write(raw)
+		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+			_, _ = fmt.Fprintln(out)
+		}
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("work share failed (%d)", resp.StatusCode)
+		}
+		return nil
+	}
+	if resp.StatusCode == http.StatusAccepted {
+		_, err := fmt.Fprintln(out, "已提交给主人确认，作品尚未发送，请等待审批结果，勿重复发送。")
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		return parsePeerHTTPError("work share", resp.StatusCode, raw)
+	}
+	var res struct {
+		TargetKind string `json:"targetKind"`
+		TargetName string `json:"targetName"`
+		Version    int    `json:"version"`
+		Files      int    `json:"files"`
+	}
+	_ = json.Unmarshal(raw, &res)
+	kindLabel := "好友"
+	if res.TargetKind == "group" {
+		kindLabel = "猫猫群"
+	}
+	fmt.Fprintf(out, "已分享作品 v%d 给%s「%s」（附件=%d）\n", res.Version, kindLabel, res.TargetName, res.Files)
 	return nil
 }
 

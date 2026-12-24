@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/friends"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
@@ -140,4 +141,80 @@ func copyFriendAttachment(fp, dest string) error {
 		_ = procutil.Remove(dest)
 	}
 	return err
+}
+
+func (s *Server) sendFriendMessage(ctx context.Context, p friendSendPayload, topicID, agentID string, approved bool) (friends.SendResult, error) {
+	return s.sendFriendMessageWithOpts(ctx, p, topicID, agentID, approved, "", false)
+}
+
+func (s *Server) sendFriendMessageWithOpts(ctx context.Context, p friendSendPayload, topicID, agentID string, approved bool, displayContent string, directHuman bool) (friends.SendResult, error) {
+	var fromCatName string
+	if !directHuman && agentID != "" && s.store != nil {
+		if agents, err := s.listResolvedAgents(ctx); err == nil {
+			for _, a := range agents {
+				if a.ID == agentID {
+					fromCatName = a.DisplayName
+					if strings.TrimSpace(fromCatName) == "" {
+						fromCatName = a.Name
+					}
+					break
+				}
+			}
+		}
+	}
+
+	isFriendTopic := false
+	if strings.TrimSpace(topicID) != "" && s.store != nil {
+		if tp, terr := s.store.GetTopic(ctx, topicID); terr == nil {
+			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
+		}
+	}
+
+	req := friends.SendRequest{
+		ApprovedSHA256: p.FileSHA256,
+		FriendDeviceID: p.FriendDeviceID,
+		TargetCat:      p.TargetCat,
+		Text:           p.Text,
+		FilePaths:      append([]string(nil), p.FilePaths...),
+		ThreadID:       p.ThreadID,
+		LocalTopicID:   topicID,
+		LocalAgentID:   agentID,
+		LocalCatName:   fromCatName,
+		IsFriendTopic:  isFriendTopic,
+		DirectHuman:    directHuman,
+	}
+	var outboundAtts []store.Attachment
+	record := s.engine != nil && strings.TrimSpace(topicID) != ""
+	if record && len(req.FilePaths) > 0 {
+		var err error
+		outboundAtts, err = s.snapshotFriendAttachments(topicID, &req)
+		if err != nil {
+			return friends.SendResult{}, err
+		}
+	}
+	res, err := s.remoteState.friends.SendMessage(ctx, req)
+	if record && (err == nil || !approved && errors.Is(err, friends.ErrFriendOffline)) {
+		_, recordErr := s.engine.RecordFriendOutbound(ctx, engine.FriendOutboundRecord{
+			TopicID:        topicID,
+			FromAgentID:    agentID,
+			FromCatName:    fromCatName,
+			FriendDeviceID: res.FriendDeviceID,
+			FriendName:     res.FriendName,
+			TargetCatName:  res.TargetCat,
+			Via:            string(res.Via),
+			LatencyMS:      res.LatencyMS,
+			ThreadID:       res.ThreadID,
+			Text:           p.Text,
+			DisplayContent: displayContent,
+			Attachments:    outboundAtts,
+			DirectHuman:    directHuman,
+			Offline:        res.Offline,
+			ErrorText:      res.Error,
+		})
+		if recordErr == nil {
+			return res, err
+		}
+	}
+	removeFriendAttachments(outboundAtts)
+	return res, err
 }

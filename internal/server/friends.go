@@ -601,6 +601,7 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		Cat                 string   `json:"cat,omitempty"`
 		Text                string   `json:"text"`
 		FilePaths           []string `json:"filePaths,omitempty"`
+		WorkRefs            []string `json:"workRefs,omitempty"`
 		DisplayContent      string   `json:"displayContent,omitempty"`
 		ThreadID            string   `json:"threadId,omitempty"`
 		BoundThreadID       string   `json:"boundThreadId,omitempty"`
@@ -620,11 +621,17 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 			rawFiles = append(rawFiles, trimmed)
 		}
 	}
+	rawWorks := make([]string, 0, len(body.WorkRefs))
+	for _, wr := range body.WorkRefs {
+		if trimmed := strings.TrimSpace(wr); trimmed != "" {
+			rawWorks = append(rawWorks, trimmed)
+		}
+	}
 	if len(rawFiles) > friends.MaxFriendFilesPerMessage {
 		writeErr(w, http.StatusBadRequest, friends.ErrTooManyFriendFiles)
 		return
 	}
-	if strings.TrimSpace(body.Text) == "" && len(rawFiles) == 0 {
+	if strings.TrimSpace(body.Text) == "" && len(rawFiles) == 0 && len(rawWorks) == 0 {
 		writeErr(w, http.StatusBadRequest, errors.New("消息内容和附件不能同时为空"))
 		return
 	}
@@ -682,14 +689,32 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		validatedFiles = append(validatedFiles, realPath)
 	}
 
+	needApproval := !body.DirectHuman && friends.EffectiveReplyPolicy(f) == friends.ReplyPolicyAskBeforeSend
+	workPaths, topicID, workCleanup, stStatus, stErr := s.stageFriendSendWorkRefs(r.Context(), f, rawWorks, strings.TrimSpace(body.TopicID), needApproval)
+	if stErr != nil {
+		writeErr(w, stStatus, stErr)
+		return
+	}
+	if !needApproval {
+		defer workCleanup()
+	}
+	validatedFiles = append(validatedFiles, workPaths...)
+	if len(validatedFiles) > friends.MaxFriendFilesPerMessage {
+		if needApproval {
+			workCleanup()
+		}
+		writeErr(w, http.StatusBadRequest, friends.ErrTooManyFriendFiles)
+		return
+	}
+
 	resolvedThreadID := strings.TrimSpace(body.ThreadID)
 	if !body.DirectHuman && resolvedThreadID == "" {
 		boundThread := strings.TrimSpace(body.BoundThreadID)
 		boundFriend := strings.TrimSpace(body.BoundFriendDeviceID)
 		if boundThread != "" && boundFriend != "" && boundFriend == f.DeviceID && friends.IsSafeIdentifier(boundThread) {
 			resolvedThreadID = boundThread
-		} else if s.engine != nil && strings.TrimSpace(body.TopicID) != "" && strings.TrimSpace(body.AgentID) != "" {
-			if activeFriendID, activeThreadID := s.engine.ActiveFriendTurnBinding(strings.TrimSpace(body.TopicID), strings.TrimSpace(body.AgentID)); activeFriendID == f.DeviceID && activeThreadID != "" {
+		} else if s.engine != nil && topicID != "" && strings.TrimSpace(body.AgentID) != "" {
+			if activeFriendID, activeThreadID := s.engine.ActiveFriendTurnBinding(topicID, strings.TrimSpace(body.AgentID)); activeFriendID == f.DeviceID && activeThreadID != "" {
 				resolvedThreadID = activeThreadID
 			}
 		}
@@ -701,11 +726,11 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		FilePaths:      validatedFiles,
 		ThreadID:       resolvedThreadID,
 	}
-	if !body.DirectHuman && friends.EffectiveReplyPolicy(f) == friends.ReplyPolicyAskBeforeSend {
-		s.requestFriendApproval(w, r, f, p, strings.TrimSpace(body.TopicID), body.AgentID)
+	if needApproval {
+		s.requestFriendApprovalWithCleanup(w, r, f, p, topicID, body.AgentID, workCleanup)
 		return
 	}
-	res, err := s.sendFriendMessageWithOpts(r.Context(), p, body.TopicID, body.AgentID, false, body.DisplayContent, body.DirectHuman)
+	res, err := s.sendFriendMessageWithOpts(r.Context(), p, topicID, body.AgentID, false, body.DisplayContent, body.DirectHuman)
 	if err != nil {
 		if errors.Is(err, friends.ErrFriendOffline) {
 			writeJSON(w, http.StatusConflict, res)
@@ -719,80 +744,4 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) sendFriendMessage(ctx context.Context, p friendSendPayload, topicID, agentID string, approved bool) (friends.SendResult, error) {
-	return s.sendFriendMessageWithOpts(ctx, p, topicID, agentID, approved, "", false)
-}
-
-func (s *Server) sendFriendMessageWithOpts(ctx context.Context, p friendSendPayload, topicID, agentID string, approved bool, displayContent string, directHuman bool) (friends.SendResult, error) {
-	var fromCatName string
-	if !directHuman && agentID != "" && s.store != nil {
-		if agents, err := s.listResolvedAgents(ctx); err == nil {
-			for _, a := range agents {
-				if a.ID == agentID {
-					fromCatName = a.DisplayName
-					if strings.TrimSpace(fromCatName) == "" {
-						fromCatName = a.Name
-					}
-					break
-				}
-			}
-		}
-	}
-
-	isFriendTopic := false
-	if strings.TrimSpace(topicID) != "" && s.store != nil {
-		if tp, terr := s.store.GetTopic(ctx, topicID); terr == nil {
-			isFriendTopic = store.IsFriendTopicExternalKey(tp.ExternalKey)
-		}
-	}
-
-	req := friends.SendRequest{
-		ApprovedSHA256: p.FileSHA256,
-		FriendDeviceID: p.FriendDeviceID,
-		TargetCat:      p.TargetCat,
-		Text:           p.Text,
-		FilePaths:      append([]string(nil), p.FilePaths...),
-		ThreadID:       p.ThreadID,
-		LocalTopicID:   topicID,
-		LocalAgentID:   agentID,
-		LocalCatName:   fromCatName,
-		IsFriendTopic:  isFriendTopic,
-		DirectHuman:    directHuman,
-	}
-	var outboundAtts []store.Attachment
-	record := s.engine != nil && strings.TrimSpace(topicID) != ""
-	if record && len(req.FilePaths) > 0 {
-		var err error
-		outboundAtts, err = s.snapshotFriendAttachments(topicID, &req)
-		if err != nil {
-			return friends.SendResult{}, err
-		}
-	}
-	res, err := s.remoteState.friends.SendMessage(ctx, req)
-	if record && (err == nil || !approved && errors.Is(err, friends.ErrFriendOffline)) {
-		_, recordErr := s.engine.RecordFriendOutbound(ctx, engine.FriendOutboundRecord{
-			TopicID:        topicID,
-			FromAgentID:    agentID,
-			FromCatName:    fromCatName,
-			FriendDeviceID: res.FriendDeviceID,
-			FriendName:     res.FriendName,
-			TargetCatName:  res.TargetCat,
-			Via:            string(res.Via),
-			LatencyMS:      res.LatencyMS,
-			ThreadID:       res.ThreadID,
-			Text:           p.Text,
-			DisplayContent: displayContent,
-			Attachments:    outboundAtts,
-			DirectHuman:    directHuman,
-			Offline:        res.Offline,
-			ErrorText:      res.Error,
-		})
-		if recordErr == nil {
-			return res, err
-		}
-	}
-	removeFriendAttachments(outboundAtts)
-	return res, err
 }

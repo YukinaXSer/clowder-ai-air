@@ -27,7 +27,10 @@ func (s *Server) registerArtifactsRoutes() {
 	}
 }
 
-const artifactInstructions = "Publish only finished deliverables requested by the user. Exclude ordinary source code, temporary files and verification screenshots. Use publish_artifact OR clowder work publish once, never both. Reuse the slug for revisions."
+const (
+	artifactInstructions       = "Publish only finished deliverables requested by the user. Exclude ordinary source code, temporary files and verification screenshots. Use publish_artifact OR clowder work publish once, never both. Reuse the slug for revisions."
+	maxInlineArtifactHTMLBytes = 2 * 1024 * 1024 // 2 MiB cap for inline JSON-RPC html arguments
+)
 
 func artifactTools() []map[string]any {
 	tool := func(name, desc string, props map[string]any, required ...string) map[string]any {
@@ -325,7 +328,7 @@ func (s *Server) publishArtifact(r *http.Request, a artifactArgs, topic string) 
 		return out, nil
 	}
 	if a.HTML != nil {
-		if len(*a.HTML) > maxWorkHTMLBytes {
+		if len(*a.HTML) > maxInlineArtifactHTMLBytes {
 			return nil, errors.New("html exceeds 2 MiB")
 		}
 		name := strings.TrimSpace(a.Name)

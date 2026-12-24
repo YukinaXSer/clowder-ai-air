@@ -307,8 +307,9 @@ function TopicSceneSlot({
   worktrees,
   actions,
   windowState,
+  openTopicById,
   openWorkLibrary,
-}: Omit<TopicWorkbenchPaneProps, "approvalsById" | "openTopicById" | "onMigrationStarted" | "onOpenTopic">) {
+}: Omit<TopicWorkbenchPaneProps, "approvalsById" | "onMigrationStarted" | "onOpenTopic">) {
   return (
     <ScenePanel
       onNewTerminal={() => workbench.openTerminalTab(worktrees.browseWorktree?.path)}
@@ -343,6 +344,18 @@ function TopicSceneSlot({
           quoteInlineInChat={workbench.quoteInlineInChat}
           quoteInlineInChatRef={workbench.quoteInlineInChatRef}
           quoteInChat={workbench.quoteInChat}
+          shareContext={{
+            friends: extras.friendsSnapshot?.friends ?? [],
+            catGroups: extras.groupsSnapshot?.groups ?? [],
+            myDeviceId: extras.groupsSnapshot?.myDeviceId ?? extras.friendsSnapshot?.deviceId ?? "",
+            catGroupsHubAvailable: extras.groupsSnapshot
+              ? extras.groupsSnapshot.hubAvailable !== false
+              : !(extras.friendsSnapshot?.publicRelayDisabled && !extras.friendsSnapshot?.relayUrl),
+            onJumpToTopic: (topicId) => {
+              openTopicById(topicId);
+              workbench.setSceneExpanded(false);
+            },
+          }}
         />
       }
       width={workbench.effectiveSceneWidth}
@@ -457,7 +470,7 @@ export function TopicWorkbenchPane(props: TopicWorkbenchPaneProps) {
               onOpenTopic={onOpenTopic}
             />
           )
-        ) : activeGroup ? (
+        ) : activeGroup && !workbench.activeWorkbenchTab ? (
           workbench.sceneOpen && (
             <GroupInspectorPanel
               group={activeGroup}

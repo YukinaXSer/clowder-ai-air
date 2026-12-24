@@ -78,10 +78,21 @@ export type DocumentTab = Exclude<WorkbenchTab, PreviewTab | BrowserTab | Termin
 
 export type CenterTab = WorkbenchTab;
 
+function attachmentDisplayTitle(fileRef: string, basename: string): string {
+  const base = snapshotTitle(basename);
+  if (/(?:^|[\\/])[^\\/]+\.attachments[\\/]/.test(fileRef)) {
+    const idx = base.indexOf("__");
+    if (idx > 0 && idx + 2 < base.length) {
+      return base.slice(idx + 2);
+    }
+  }
+  return base;
+}
+
 export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
   const parsed = parseLocalFileRef(fileRef);
   const canonical = canonicalizeFileRef(fileRef, projects);
-  const title = snapshotTitle(parsed.basename || fileRef);
+  const title = attachmentDisplayTitle(parsed.displayPath || fileRef, parsed.basename || fileRef);
   return {
     id: `file:${canonical}`,
     kind: "file",

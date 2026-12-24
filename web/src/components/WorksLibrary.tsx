@@ -1,7 +1,8 @@
-import { Layers, LayoutGrid, List } from "lucide-react";
+import { Layers, LayoutGrid, List, Send } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type Agent, type Work, type WorkKind, type WorkVersion } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { relayClient } from "../lib/relayClient";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SearchField } from "../ui/SearchField";
 import { SelectField } from "../ui/SelectField";
@@ -11,6 +12,7 @@ import {
   formatRelativeWorkTime,
   getWorkKindLabel,
 } from "./WorkPreviewSurface";
+import { WorkSharePopover, type WorkShareContextProps } from "./works/WorkSharePopover";
 
 interface WorksLibraryProps {
   works: Work[];
@@ -23,6 +25,7 @@ interface WorksLibraryProps {
   onQuoteWork: (work: Work, version: WorkVersion) => void;
   onWorkUpdated: (work: Work) => void;
   onWorkDeleted: (workId: string) => void;
+  shareContext?: WorkShareContextProps;
 }
 
 const KIND_FILTER_KEYS: readonly ("all" | WorkKind)[] = [
@@ -206,17 +209,21 @@ export function WorksLibraryListView({
   works,
   agentMap,
   onSelectWork,
+  onShareWork,
+  activeShareWorkId,
 }: {
   works: Work[];
   agentMap: Map<string, Agent>;
   onSelectWork: (workId: string, version: number) => void;
+  onShareWork?: (work: Work, anchor: HTMLElement) => void;
+  activeShareWorkId?: string | null;
 }) {
-  const { resolvedLocale } = useI18n();
+  const { L, resolvedLocale } = useI18n();
   return (
     <div className="works-list">
       {works.map((w) => {
         const ag = w.agentId ? agentMap.get(w.agentId) : undefined;
-        return (
+        const row = (
           <button
             key={w.id}
             type="button"
@@ -235,6 +242,25 @@ export function WorksLibraryListView({
               {formatRelativeWorkTime(w.updatedAt, resolvedLocale)}
             </span>
           </button>
+        );
+        if (!onShareWork) return row;
+        return (
+          <div key={w.id} className="works-list-row-wrap">
+            {row}
+            <button
+              type="button"
+              className={`works-list-share-btn${activeShareWorkId === w.id ? " is-open" : ""}`}
+              title={L("发给好友或猫猫群", "Share to friend or cat group")}
+              aria-label={L(`分享作品「${w.title}」`, `Share “${w.title}”`)}
+              aria-expanded={activeShareWorkId === w.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                onShareWork(w, e.currentTarget);
+              }}
+            >
+              <Send size={13} />
+            </button>
+          </div>
         );
       })}
     </div>
@@ -284,11 +310,22 @@ export function WorksLibrary({
   onQuoteWork,
   onWorkUpdated,
   onWorkDeleted,
+  shareContext,
 }: WorksLibraryProps) {
   const [kindFilter, setKindFilter] = useState<"all" | WorkKind>("all");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [cardShare, setCardShare] = useState<{ work: Work; anchor: HTMLElement } | null>(null);
+
+  const canShare = Boolean(
+    shareContext &&
+      !relayClient.isRemoteMode() &&
+      ((shareContext.friends?.length ?? 0) > 0 || (shareContext.catGroups?.length ?? 0) > 0),
+  );
+  const toggleCardShare = (work: Work, anchor: HTMLElement) => {
+    setCardShare((curr) => (curr?.work.id === work.id ? null : { work, anchor }));
+  };
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const { projectNames, counts, filtered } = useFilteredWorks(works, kindFilter, projectFilter, query);
@@ -311,6 +348,7 @@ export function WorksLibrary({
           onWorkDeleted(deletedId);
           onSelectWork(null, null);
         }}
+        shareContext={shareContext}
       />
     );
   }
@@ -332,13 +370,37 @@ export function WorksLibrary({
         ) : viewMode === "grid" ? (
           <div className="works-grid">
             {filtered.map((w) => (
-              <WorkCard key={w.id} work={w} agent={w.agentId ? agentMap.get(w.agentId) : undefined} onClick={() => onSelectWork(w.id, w.latestVersion)} />
+              <WorkCard
+                key={w.id}
+                work={w}
+                agent={w.agentId ? agentMap.get(w.agentId) : undefined}
+                onClick={() => onSelectWork(w.id, w.latestVersion)}
+                onShareClick={canShare ? (anchor) => toggleCardShare(w, anchor) : undefined}
+                shareOpen={cardShare?.work.id === w.id}
+              />
             ))}
           </div>
         ) : (
-          <WorksLibraryListView works={filtered} agentMap={agentMap} onSelectWork={onSelectWork} />
+          <WorksLibraryListView
+            works={filtered}
+            agentMap={agentMap}
+            onSelectWork={onSelectWork}
+            onShareWork={canShare ? toggleCardShare : undefined}
+            activeShareWorkId={cardShare?.work.id ?? null}
+          />
         )}
       </div>
+      {canShare && shareContext && cardShare && (
+        <WorkSharePopover
+          {...shareContext}
+          open
+          anchorEl={cardShare.anchor}
+          workId={cardShare.work.id}
+          workTitle={cardShare.work.title}
+          version={cardShare.work.latestVersion}
+          onClose={() => setCardShare(null)}
+        />
+      )}
     </section>
   );
 }

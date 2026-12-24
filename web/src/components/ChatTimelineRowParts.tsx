@@ -4,11 +4,9 @@ import {
   Copy,
   CornerDownRight,
   CornerUpLeft,
-  Download,
-  FileText,
   GitBranch,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   api,
   STATUS_META,
@@ -27,20 +25,16 @@ import {
   type HumanDirectOutboundInfo,
 } from "../lib/friendDm";
 import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
-import {
-  copyImageUrlToClipboard,
-  getAttachmentCopyText,
-  getUserPrimaryCopyMode,
-  rememberCopiedUserMessage,
-  writeTextToClipboard,
-} from "../lib/messageCopy";
+import { getUserPrimaryCopyMode } from "../lib/messageCopy";
 import { useUserProfile } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { HumanAvatar } from "../ui/HumanAvatar";
-import { useFileActions } from "../ui/FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import { RefreshSpinner, WorkingIndicator } from "../ui/WorkingIndicator";
+import { formatAttSize, MessageAttachmentsStrip } from "./MessageAttachmentsStrip";
+
+export { formatAttSize, MessageAttachmentsStrip };
 
 export function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -80,12 +74,6 @@ export function summarizeReplySnippet(m: Message): string {
     return label.length <= 44 ? label : `${label.slice(0, 44)}…`;
   }
   return "";
-}
-
-export function formatAttSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function resolveReplyRefInfo(
@@ -199,270 +187,6 @@ export function SpawnedTopicLinks({
       })}
     </div>
   );
-}
-
-function useAttachmentCopyFeedback() {
-  const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
-  const attCopyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (attCopyTimerRef.current !== null) {
-        window.clearTimeout(attCopyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const flashAttachmentCopied = useCallback((attId: string) => {
-    setCopiedAttId(attId);
-    if (attCopyTimerRef.current !== null) {
-      window.clearTimeout(attCopyTimerRef.current);
-    }
-    attCopyTimerRef.current = window.setTimeout(() => {
-      setCopiedAttId((curr) => (curr === attId ? null : curr));
-    }, 1200);
-  }, []);
-
-  const handleCopyImageAttachment = useCallback(
-    async (att: Attachment) => {
-      let copied = false;
-      if (att.url) {
-        try {
-          copied = await copyImageUrlToClipboard(att.url, api.fetchAttachment);
-        } catch {
-          copied = false;
-        }
-      }
-      if (!copied) {
-        const fallbackText = getAttachmentCopyText(att);
-        copied = await writeTextToClipboard(fallbackText);
-        if (copied) {
-          rememberCopiedUserMessage(fallbackText, "", [att]);
-        }
-      }
-      if (copied) {
-        flashAttachmentCopied(att.id);
-      }
-    },
-    [flashAttachmentCopied],
-  );
-
-  const handleCopyFileAttachment = useCallback(
-    async (att: Attachment) => {
-      const copied = await writeTextToClipboard(getAttachmentCopyText(att));
-      if (copied) {
-        flashAttachmentCopied(att.id);
-      }
-    },
-    [flashAttachmentCopied],
-  );
-
-  return { copiedAttId, handleCopyImageAttachment, handleCopyFileAttachment };
-}
-
-function UserAttachmentImages({
-  imgAtts,
-  copiedAttId,
-  onOpenLightbox,
-  onCopyImage,
-}: {
-  imgAtts: Attachment[];
-  copiedAttId: string | null;
-  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
-  onCopyImage: (att: Attachment) => Promise<void>;
-}) {
-  const { L } = useI18n();
-  const fileActions = useFileActions();
-  if (imgAtts.length === 0) return null;
-  return (
-    <div className={`msg-att-imgs${imgAtts.length === 1 ? " is-single" : ""}`}>
-      {imgAtts.map((a) => {
-        const isAttCopied = copiedAttId === a.id;
-        return (
-          <div key={a.id} className="msg-att-img-wrap">
-            <button
-              type="button"
-              className="msg-att-img-btn"
-              title={`${a.name} (${formatAttSize(a.size)})`}
-              onClick={() => onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path })}
-              onContextMenu={(e) => {
-                if (!a.path || !fileActions) return;
-                const downloadHref = a.url
-                  ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
-                  : undefined;
-                fileActions.openContextMenu(e, {
-                  fileRef: a.path,
-                  label: a.name,
-                  imageSrc: a.url,
-                  downloadUrl: downloadHref,
-                  onOpenLightbox: () =>
-                    onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path }),
-                });
-              }}
-            >
-              <img src={a.url} alt={a.name} loading="lazy" />
-            </button>
-            <button
-              type="button"
-              className={`msg-att-img-copy${isAttCopied ? " is-copied" : ""}`}
-              title={
-                isAttCopied
-                  ? L("已复制图片", "Image copied")
-                  : L(`复制图片 ${a.name}`, `Copy image ${a.name}`)
-              }
-              aria-label={
-                isAttCopied
-                  ? L("已复制图片", "Image copied")
-                  : L(`复制图片 ${a.name}`, `Copy image ${a.name}`)
-              }
-              onClick={(e) => {
-                e.stopPropagation();
-                void onCopyImage(a);
-              }}
-            >
-              {isAttCopied ? <Check size={12.5} /> : <Copy size={12.5} />}
-            </button>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function UserAttachmentFiles({
-  fileAtts,
-  copiedAttId,
-  onOpenFile,
-  onCopyFile,
-}: {
-  fileAtts: Attachment[];
-  copiedAttId: string | null;
-  onOpenFile: (fileRef: string) => void;
-  onCopyFile: (att: Attachment) => Promise<void>;
-}) {
-  const { L } = useI18n();
-  const fileActions = useFileActions();
-  if (fileAtts.length === 0) return null;
-  return (
-    <div className="msg-att-files">
-      {fileAtts.map((a) => {
-        const canOpenInViewer = Boolean(a.path);
-        const isAttCopied = copiedAttId === a.id;
-        const downloadHref = a.url
-          ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
-          : undefined;
-        const copyLabel = isAttCopied
-          ? L("已复制路径", "Path copied")
-          : a.path
-            ? L("复制文件路径", "Copy file path")
-            : L("复制文件名", "Copy file name");
-        const chipInner = (
-          <>
-            <FileText size={13} className="msg-att-chip-ico" />
-            <span className="msg-att-chip-name">{a.name}</span>
-            <span className="msg-att-chip-meta">
-              {a.lines && a.lines > 0 ? L(`${a.lines} 行`, `${a.lines} lines`) : formatAttSize(a.size)}
-            </span>
-          </>
-        );
-        return (
-          <div
-            key={a.id}
-            className="msg-att-chip"
-            onContextMenu={(e) => {
-              if (!a.path || !fileActions) return;
-              fileActions.openContextMenu(e, {
-                fileRef: a.path,
-                label: a.name,
-                downloadUrl: downloadHref,
-              });
-            }}
-          >
-            {canOpenInViewer && a.path ? (
-              <button
-                type="button"
-                className="msg-att-chip-main"
-                title={L(
-                  `点击打开 ${a.name}（右键更多操作）`,
-                  `Open ${a.name} (right-click for more)`,
-                )}
-                onClick={() => onOpenFile(a.path!)}
-              >
-                {chipInner}
-              </button>
-            ) : downloadHref ? (
-              <a
-                href={downloadHref}
-                download={a.name}
-                className="msg-att-chip-main"
-                title={L(`点击下载 ${a.name}`, `Download ${a.name}`)}
-              >
-                {chipInner}
-              </a>
-            ) : (
-              <span className="msg-att-chip-main" title={`${a.name} (${formatAttSize(a.size)})`}>
-                {chipInner}
-              </span>
-            )}
-            <button
-              type="button"
-              className={`msg-att-chip-copy${isAttCopied ? " is-copied" : ""}`}
-              title={copyLabel}
-              aria-label={copyLabel}
-              onClick={() => void onCopyFile(a)}
-            >
-              {isAttCopied ? <Check size={12} /> : <Copy size={12} />}
-            </button>
-            {downloadHref && (
-              <a
-                href={downloadHref}
-                download={a.name}
-                className="msg-att-chip-dl"
-                title={L("下载文件", "Download file")}
-              >
-                <Download size={12} />
-              </a>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-export function MessageAttachmentsStrip({
-  attachments,
-  onOpenFile,
-  onOpenLightbox,
-  className,
-}: {
-  attachments: Attachment[];
-  onOpenFile: (fileRef: string) => void;
-  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
-  className?: string;
-}) {
-  const { copiedAttId, handleCopyImageAttachment, handleCopyFileAttachment } =
-    useAttachmentCopyFeedback();
-  if (attachments.length === 0) return null;
-  const imgAtts = attachments.filter((a) => a.isImage && a.url);
-  const fileAtts = attachments.filter((a) => !a.isImage || !a.url);
-  const content = (
-    <>
-      <UserAttachmentImages
-        imgAtts={imgAtts}
-        copiedAttId={copiedAttId}
-        onOpenLightbox={onOpenLightbox}
-        onCopyImage={handleCopyImageAttachment}
-      />
-      <UserAttachmentFiles
-        fileAtts={fileAtts}
-        copiedAttId={copiedAttId}
-        onOpenFile={onOpenFile}
-        onCopyFile={handleCopyFileAttachment}
-      />
-    </>
-  );
-  return className ? <div className={className}>{content}</div> : content;
 }
 
 function UserMessageEar({

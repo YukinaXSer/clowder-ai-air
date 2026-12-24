@@ -28,20 +28,33 @@ func runGroupCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintln(out, `用法: clowder group <子命令> [参数]
 
 子命令:
-  list                                   查看已加入的猫猫群与成员
-  create <群名> [--invite 好友1,好友2]   拉一个无群主猫猫群
-  invite <群ID或名> <好友1> [好友2...]   平等拉好友进群
-  send <群ID或名> [--file 路径]... "消息" 向群里发对话或加密文件
-  leave <群ID或名>                       退出群聊（全员退出自动解散）`)
+  list                                                      查看已加入的猫猫群与成员
+  create <群名> [--invite 好友1,好友2]                      拉一个无群主猫猫群
+  invite <群ID或名> <好友1> [好友2...]                      平等拉好友进群
+  send <群ID或名> [--file 路径]... [--work 作品]... [消息]  向群里发对话、加密文件或作品
+  leave <群ID或名>                                          退出群聊（全员退出自动解散）`)
 		return nil
+	}
+
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+	if len(rest) > 0 && (rest[0] == "-h" || rest[0] == "--help") {
+		switch sub {
+		case "send":
+			fmt.Fprintln(out, `用法: clowder group send <群ID或名> [--file 路径]... [--work <id|slug>[:vN]]... [消息]
+说明: --file 与 --work 可重复且可放在群名前或群名后。`)
+			return nil
+		case "create":
+			fmt.Fprintln(out, `用法: clowder group create <群名> [--invite 好友1,好友2]
+说明: --invite 可放在群名前或群名后。`)
+			return nil
+		}
 	}
 
 	apiBase := strings.TrimRight(resolvePeerAPIURL("", defaultDB), "/")
 	if apiBase == "" {
 		return fmt.Errorf("clowder 服务未运行（未检测到 CLOWDER_API_URL）")
 	}
-	sub := strings.ToLower(strings.TrimSpace(args[0]))
-	rest := args[1:]
 
 	switch sub {
 	case "list", "ls":
@@ -85,7 +98,12 @@ func runGroupCLI(args []string, defaultDB string, out io.Writer) error {
 		fs := flag.NewFlagSet("group create", flag.ContinueOnError)
 		fs.SetOutput(out)
 		inviteCSV := fs.String("invite", "", "comma-separated friend names or device IDs")
-		if err := fs.Parse(rest); err != nil {
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"-invite": true, "--invite": true,
+		}, map[string]bool{
+			"-h": true, "--help": true,
+		})
+		if err := fs.Parse(reordered); err != nil {
 			return err
 		}
 		name := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -128,13 +146,21 @@ func runGroupCLI(args []string, defaultDB string, out io.Writer) error {
 		fs := flag.NewFlagSet("group send", flag.ContinueOnError)
 		fs.SetOutput(out)
 		var files groupFileSliceFlag
+		var works groupFileSliceFlag
 		fs.Var(&files, "file", "local file path to encrypt and share into the group (repeatable)")
-		if err := fs.Parse(rest); err != nil {
+		fs.Var(&works, "work", "published work id/slug[:vN] to share into the group (repeatable)")
+		reordered := reorderFlagsFirst(rest, map[string]bool{
+			"-file": true, "--file": true,
+			"-work": true, "--work": true,
+		}, map[string]bool{
+			"-h": true, "--help": true,
+		})
+		if err := fs.Parse(reordered); err != nil {
 			return err
 		}
 		pos := fs.Args()
 		if len(pos) < 1 {
-			return fmt.Errorf("用法: clowder group send <群ID或名> [--file 路径]... \"消息\"")
+			return fmt.Errorf("用法: clowder group send <群ID或名> [--file 路径]... [--work 作品]... [消息]")
 		}
 		groupQuery := pos[0]
 		text := strings.TrimSpace(strings.Join(pos[1:], " "))
@@ -146,16 +172,23 @@ func runGroupCLI(args []string, defaultDB string, out io.Writer) error {
 			}
 			absFiles = append(absFiles, abs)
 		}
-		var res struct {
-			Seq   int64 `json:"seq"`
-			Files int   `json:"files"`
+		if text == "" && len(absFiles) == 0 && len(works) == 0 {
+			return fmt.Errorf("消息内容和附件不能同时为空")
 		}
-		if err := groupCLIRequest(http.MethodPost, apiBase+"/api/v1/groups/"+url.PathEscape(groupQuery)+"/messages", map[string]any{
+		payload := map[string]any{
 			"text":      text,
 			"filePaths": absFiles,
 			"agentId":   strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID")),
 			"topicId":   strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID")),
-		}, &res); err != nil {
+		}
+		if len(works) > 0 {
+			payload["workRefs"] = []string(works)
+		}
+		var res struct {
+			Seq   int64 `json:"seq"`
+			Files int   `json:"files"`
+		}
+		if err := groupCLIRequest(http.MethodPost, apiBase+"/api/v1/groups/"+url.PathEscape(groupQuery)+"/messages", payload, &res); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "已发送至猫猫群（seq=%d，附件=%d）\n", res.Seq, res.Files)

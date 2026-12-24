@@ -76,6 +76,34 @@ export interface WorkCover {
   bg?: string;
 }
 
+export interface WorkShareRequest {
+  targetKind: "friend" | "group";
+  targetId: string;
+  version?: number;
+  text?: string;
+  cat?: string;
+  topicId?: string;
+  directHuman?: boolean;
+}
+
+export interface WorkShareResult {
+  ok?: boolean;
+  status: "sent" | "pending_approval";
+  targetKind: "friend" | "group";
+  targetId: string;
+  targetName: string;
+  groupId?: string;
+  topicId?: string;
+  via?: string;
+  seq?: number;
+  files?: number;
+  workId?: string;
+  version?: number;
+  approvalId?: string;
+  offline?: boolean;
+  error?: string;
+}
+
 export function workVersionRawUrl(workId: string, version: number, download = false, target?: WorkTarget): string {
   const base = `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/raw`;
   const query = [download && "download=1", selection(target)].filter(Boolean).join("&");
@@ -125,4 +153,9 @@ export const worksApi = {
       `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/download/reveal`,
       { method: "POST", body: JSON.stringify({ index, ...target }) },
     ),
+  shareWork: (workId: string, payload: WorkShareRequest) =>
+    req<WorkShareResult>(`/api/v1/works/${encodeURIComponent(workId)}/share`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

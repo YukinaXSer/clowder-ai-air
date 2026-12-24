@@ -55,7 +55,7 @@ func printFriendUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder friend requests [--json]")
 	fmt.Fprintln(w, "  clowder friend accept <nameOrId> [--alias <name>] [--json]")
 	fmt.Fprintln(w, "  clowder friend reject <nameOrId> [--json]")
-	fmt.Fprintln(w, "  clowder friend send <friendNameOrId> [--cat <catName>] [--file <path>]... [--thread <id>] [message]")
+	fmt.Fprintln(w, "  clowder friend send <friendNameOrId> [--cat <catName>] [--file <path>]... [--work <id|slug>[:vN]]... [--thread <id>] [message]")
 	fmt.Fprintln(w, "  clowder friend rm <friendNameOrId>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder friend probe <friendNameOrId> [--json]")
 }

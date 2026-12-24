@@ -152,6 +152,7 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"POST /api/v1/groups/sync":                                relayPolicyLocalOnly,
 	"POST /api/v1/groups/{id}/messages":                       relayPolicyLocalOnly,
 	"GET /api/v1/groups/{id}/files/{fileId}":                  relayPolicyLocalOnly,
+	"POST /api/v1/groups/{id}/files/{fileId}/materialize":     relayPolicyLocalOnly,
 
 	// --- Workbench Entities (Migration, Agents, Projects, Topics, Search) ---
 	"GET /api/v1/migration/legacy-detect":                    relayPolicyLocalOnly,
@@ -258,6 +259,7 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"POST /api/v1/works":                                     relayPolicyAllowed,
 	"GET /api/v1/works/{id}":                                 relayPolicyAllowed,
 	"POST /api/v1/works/{id}/open":                           relayPolicyLocalOnly,
+	"POST /api/v1/works/{id}/share":                          relayPolicyLocalOnly,
 	"PATCH /api/v1/works/{id}":                               relayPolicyAllowed,
 	"DELETE /api/v1/works/{id}":                              relayPolicyAllowed,
 	"GET /api/v1/works/{id}/versions/{ver}/raw":              relayPolicyAllowed,

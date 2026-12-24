@@ -106,13 +106,13 @@ func TestArtifactsMCP(t *testing.T) {
 		}
 		return out
 	}
-	for _, a := range []obj{{}, {"html": "a", "file_path": db}, {"file_path": home}, {"file_path": "relative"}, {"html": strings.Repeat("x", maxWorkHTMLBytes+1)}} {
+	for _, a := range []obj{{}, {"html": "a", "file_path": db}, {"file_path": home}, {"file_path": "relative"}, {"html": strings.Repeat("x", maxInlineArtifactHTMLBytes+1)}} {
 		call("publish_artifact", a, true)
 	}
 	// JSON escaping expands this nearly 2 MiB page beyond 6 MiB on the wire.
-	page := strings.Repeat("<p>x</p>", (maxWorkHTMLBytes-1)/8)
+	page := strings.Repeat("<p>x</p>", (maxInlineArtifactHTMLBytes-1)/8)
 	call("publish_artifact", obj{"html": page}, false)
-	large := do("POST", obj{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": obj{"name": "publish_artifact", "arguments": obj{"html": strings.Repeat("<", maxWorkHTMLBytes)}}})
+	large := do("POST", obj{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": obj{"name": "publish_artifact", "arguments": obj{"html": strings.Repeat("<", maxInlineArtifactHTMLBytes)}}})
 	var rejected struct {
 		JSONRPC string
 		Error   *struct{ Code int }

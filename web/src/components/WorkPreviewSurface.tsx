@@ -34,6 +34,7 @@ import {
 } from "./works/workFormat";
 import { WorkGallery } from "./works/WorkGallery";
 import { WorkPreviewHeader } from "./works/WorkPreviewHeader";
+import type { WorkShareContextProps } from "./works/WorkSharePopover";
 
 export {
   formatRelativeWorkTime,
@@ -64,6 +65,7 @@ interface WorkPreviewSurfaceProps {
   onWorkUpdated?: (work: Work) => void;
   onWorkDeleted?: (workId: string) => void;
   onOpenWork?: (workId: string, version?: number) => void;
+  shareContext?: WorkShareContextProps;
 }
 
 function WorkPreviewUnavailableState({
@@ -466,6 +468,7 @@ interface WorkPreviewSurfaceFrameProps {
   onOpenWork?: (workId: string, version?: number) => void;
   onOpenImageZoom: () => void;
   onCloseImageZoom: () => void;
+  shareContext?: WorkShareContextProps;
 }
 
 function WorkPreviewSurfaceFrame(p: WorkPreviewSurfaceFrameProps) {
@@ -523,6 +526,7 @@ function WorkPreviewSurfaceFrame(p: WorkPreviewSurfaceFrameProps) {
         onDeleteWork={() => void data.deleteCurrentWork()}
         authorAgent={meta.authorAgent}
         authorName={meta.authorName}
+        shareContext={p.shareContext}
       />
       <div className="work-detail-stage-wrap">
         <div ref={fit.stageRef} className={`work-detail-stage${meta.isHtmlPreview && fit.htmlFit.scaled ? " is-fit-canvas" : ""}`}>
@@ -651,6 +655,7 @@ export function WorkPreviewSurface(props: WorkPreviewSurfaceProps) {
       onOpenWork={props.onOpenWork}
       onOpenImageZoom={() => setImageZoomOpen(true)}
       onCloseImageZoom={() => setImageZoomOpen(false)}
+      shareContext={props.shareContext}
     />
   );
 

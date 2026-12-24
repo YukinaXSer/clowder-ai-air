@@ -223,3 +223,22 @@ func (s *Server) handleGetGroupFile(w http.ResponseWriter, r *http.Request) {
 	}
 	http.ServeContent(w, r, safeName, info.ModTime(), f)
 }
+
+func (s *Server) handleMaterializeGroupFile(w http.ResponseWriter, r *http.Request) {
+	if s.remoteState.groups == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("cat groups unavailable"))
+		return
+	}
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	fileID := strings.TrimSpace(r.PathValue("fileId"))
+	if !friends.IsSafeGroupIdentifier(groupID) || !friends.IsSafeGroupIdentifier(fileID) {
+		writeErr(w, http.StatusBadRequest, friends.ErrInvalidGroupIdentifier)
+		return
+	}
+	att, err := s.remoteState.groups.DownloadGroupFile(r.Context(), groupID, fileID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, att)
+}

@@ -9,6 +9,18 @@
   overflow: hidden;
 }
 
+.center-viewer.is-window-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  width: auto;
+  height: auto;
+}
+
+.center-viewer.is-window-fullscreen .center-viewer-body {
+  margin-right: 0;
+}
+
 .center-viewer-bar {
   min-height: 40px;
   padding: 6px 14px;

@@ -261,8 +261,8 @@ func serveTopicFileRaw(
 	isSandboxMode, isHTML, isPreviewMedia, isImage bool,
 ) {
 	if isSandboxMode && isHTML {
-		if info.Size() > maxVisualHTMLBytes {
-			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("HTML file exceeds 512 KB preview limit"))
+		if info.Size() > maxHTMLFilePreviewBytes {
+			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("HTML file exceeds 20 MB preview limit"))
 			return
 		}
 		f, openErr := os.Open(resolved)
@@ -369,7 +369,7 @@ func serveTopicTextPreview(
 		"isBinary":    false,
 		"downloadUrl": downloadURL,
 	}
-	if isHTML && info.Size() <= maxVisualHTMLBytes {
+	if isHTML && info.Size() <= maxHTMLFilePreviewBytes {
 		previewKind = "html"
 		resp["sandboxUrl"] = rawURL + "&sandbox=1"
 	}

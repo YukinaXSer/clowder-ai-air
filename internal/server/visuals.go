@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	maxVisualHTMLBytes        = 512 * 1024       // 512 KB
+	maxVisualHTMLBytes        = 512 * 1024       // 512 KB (inline ::clowder-visual cards)
+	maxHTMLFilePreviewBytes   = 20 * 1024 * 1024 // 20 MiB (standalone HTML preview in sandbox tab)
 	maxVisualMediaBytes       = 8 * 1024 * 1024  // 8 MB
 	maxRawFileBytes           = 16 * 1024 * 1024 // 16 MB (images)
 	maxRichMediaBytes         = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)

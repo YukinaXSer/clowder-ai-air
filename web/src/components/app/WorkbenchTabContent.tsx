@@ -4,6 +4,7 @@ import { BrowserTabView } from "../BrowserTabView";
 import { CenterTabViewer, makeFileCenterTab, makeWorkCenterTab } from "../CenterTabViewer";
 import type { OpenWork } from "../../ui/MessageWorkCard";
 import { WorkPreviewSurface } from "../WorkPreviewSurface";
+import type { WorkShareContextProps } from "../../lib/workShare";
 import { HtmlVisualFrame } from "../markdown/HtmlVisualFrame";
 import type { Agent, Approval, ProjectWorktrees, Topic, Work } from "../../lib/api";
 
@@ -43,6 +44,7 @@ export interface WorkbenchTabContentProps {
   quoteInlineInChat: (token: string) => void;
   quoteInlineInChatRef: React.RefObject<(token: string) => void>;
   quoteInChat: (text: string) => void;
+  shareContext?: WorkShareContextProps;
 }
 
 type WorkTab = Extract<WorkbenchTab, { kind: "work" }>;
@@ -144,6 +146,7 @@ function WorkTabContent({
   openPreviewPlugins,
   focusApproval,
   quoteInlineInChat,
+  shareContext,
 }: {
   activeTopic: Topic;
   tab: WorkTab;
@@ -157,6 +160,7 @@ function WorkTabContent({
   openPreviewPlugins: WorkbenchTabContentProps["openPreviewPlugins"];
   focusApproval: WorkbenchTabContentProps["focusApproval"];
   quoteInlineInChat: WorkbenchTabContentProps["quoteInlineInChat"];
+  shareContext?: WorkShareContextProps;
 }) {
   return (
     <WorkPreviewSurface
@@ -190,6 +194,7 @@ function WorkTabContent({
       onOpenLibrary={openWorkLibrary}
       onOpenWork={openWorkView}
       onQuoteWork={(work, ver) => quoteInlineInChat(workQuote(work, ver.version))}
+      shareContext={shareContext}
     />
   );
 }
@@ -198,7 +203,7 @@ export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
   const {
     activeTopic, activeWorkbenchTab, agents, works, worktreeRepos = [], windowFixed, approvalPin, sourceApproval,
     workbenchByTopicRef, applyTopicWorkbench, openWorkbenchTab, openWorkView, openWorkLibrary,
-    openPreviewPlugins, focusApproval, quoteInlineInChat, quoteInlineInChatRef, quoteInChat,
+    openPreviewPlugins, focusApproval, quoteInlineInChat, quoteInlineInChatRef, quoteInChat, shareContext,
   } = props;
   if (!activeWorkbenchTab) return null;
 
@@ -243,6 +248,7 @@ export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
         openPreviewPlugins={openPreviewPlugins}
         focusApproval={focusApproval}
         quoteInlineInChat={quoteInlineInChat}
+        shareContext={shareContext}
       />
     );
   }
