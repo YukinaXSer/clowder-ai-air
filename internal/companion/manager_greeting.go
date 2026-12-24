@@ -85,7 +85,7 @@ func (m *Manager) SetGreeting(ctx context.Context, in SetGreetingInput) (Snapsho
 
 	agentName := ""
 	if agentID != "" && m.store != nil {
-		if a, gErr := m.store.GetAgent(ctx, agentID); gErr == nil {
+		if a, gErr := m.store.GetResolvedAgent(ctx, agentID); gErr == nil {
 			agentName = strings.TrimSpace(a.DisplayName)
 			if agentName == "" {
 				agentName = strings.TrimSpace(a.Name)

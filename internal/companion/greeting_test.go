@@ -123,3 +123,38 @@ func TestDraftGreetingLifecycleAndExpiry(t *testing.T) {
 		t.Fatalf("expected nil greeting after ClearGreeting, got %+v", cleared.Config.Greeting)
 	}
 }
+
+func TestDraftGreetingUsesResolvedStyleDisplayName(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "antigravity", Name: "antigravity", DisplayName: "Antigravity", Adapter: "antigravity", Available: true,
+	}); err != nil {
+		t.Fatalf("create antigravity: %v", err)
+	}
+	if err := st.SetUIStyle(ctx, store.UIStyleCatCafe); err != nil {
+		t.Fatalf("set ui_style: %v", err)
+	}
+	if err := st.SetLocalePref(ctx, i18n.LocalePref(i18n.LocaleZhCN)); err != nil {
+		t.Fatalf("set locale: %v", err)
+	}
+
+	mgr := NewManager(filepath.Join(tmp, "companion"), st, nil, nil)
+	snap, err := mgr.SetGreeting(ctx, SetGreetingInput{
+		Text:    "测试猫咖花名解析",
+		AgentID: "antigravity",
+	})
+	if err != nil {
+		t.Fatalf("SetGreeting: %v", err)
+	}
+	if snap.Config.Greeting == nil || snap.Config.Greeting.AgentName != "斑斑" {
+		t.Fatalf("expected resolved catcafe name 斑斑, got %+v", snap.Config.Greeting)
+	}
+}
