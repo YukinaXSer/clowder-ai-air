@@ -393,7 +393,9 @@ function useActiveHostLoader({
     setHostLoadError("");
     try {
       await relayClient.ensureSession(reqHostId);
-      if (isStale()) return;
+      // A render that started the handshake still owns its errors. Leave the
+      // snapshot to the ready render, after it has installed the subscription.
+      if (!activeHostSessionReady || isStale()) return;
       const stream = streamRef.current;
       const revision = stream?.hostId === reqHostId && relayClient.getSnapshot().hosts.length === 1
         ? await stream.beforeRead() : null;
@@ -438,7 +440,7 @@ function useActiveHostLoader({
       setHostLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [
-    activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown,
+    activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown, activeHostSessionReady,
     streamRef, activeHostIdRef, hostLoadSeqRef, onSelectDefaultTopicRef, onResetEmptyHostRef,
     applyHostStyleSnapshot, setAgents, setHarnesses, setProjects, setTopics,
     setGroupsSnapshot, setHostLoadError, setHandledApprovals, setPendingByHost,
@@ -447,7 +449,7 @@ function useActiveHostLoader({
   useEffect(() => {
     if (!activeHostId || (activeHostStatusKnown && !activeHostOnline)) return;
     void loadActiveHostData();
-  }, [activeHostId, activeHostOnline, activeHostStatusKnown, activeHostSessionReady, loadActiveHostData]);
+  }, [activeHostId, activeHostOnline, activeHostStatusKnown, loadActiveHostData]);
 
   return loadActiveHostData;
 }
