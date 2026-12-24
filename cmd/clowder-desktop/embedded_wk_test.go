@@ -38,7 +38,7 @@ func TestWKViewportAndWait(t *testing.T) {
 }
 
 func TestWKToolResults(t *testing.T) {
-	for _, tool := range []string{"browser_snapshot", "browser_evaluate", "browser_console", "browser_click", "browser_wait"} {
+	for _, tool := range []string{"browser_snapshot", "browser_evaluate", "browser_click", "browser_wait"} {
 		r := browserRequest{Tool: tool}
 		r.Args.Screenshot = tool == "browser_click"
 		r.Args.Text = "ready"
@@ -61,8 +61,6 @@ func TestWKToolResults(t *testing.T) {
 					return `{"value":"false"}`, nil
 				}
 				return `{"value":"true"}`, nil
-			case `"browser_console"`:
-				return `{"value":"[]"}`, nil
 			case `"browser_evaluate"`:
 				return `{"value":"42"}`, nil
 			case `"browser_click"`:
@@ -78,14 +76,29 @@ func TestWKToolResults(t *testing.T) {
 			if out["text"] != "42" {
 				t.Fatal(out)
 			}
-		case "browser_console":
-			if out["text"] != "[]" {
-				t.Fatal(out)
-			}
 		default:
 			if out["snapshot"] != "- button [ref=e1]" || r.Args.Screenshot && out["image"] == nil {
 				t.Fatal(tool, out)
 			}
 		}
+	}
+}
+
+func TestWKFilterConsoleAndIsolationContract(t *testing.T) {
+	raw := `[{"type":"log","text":"a"},{"type":"error","text":"boom"},{"type":"warn","text":"w"},{"type":"error","text":"boom2"}]`
+	got, err := wkFilterConsole(raw, "errors", 1)
+	if err != nil || got != `[{"type":"error","text":"boom2"}]` {
+		t.Fatalf("filtered errors = %q err=%v", got, err)
+	}
+	got, err = wkFilterConsole(raw, "", 2)
+	if err != nil || got != `[{"type":"warn","text":"w"},{"type":"error","text":"boom2"}]` {
+		t.Fatalf("limited all = %q err=%v", got, err)
+	}
+	got, err = wkFilterConsole("[]", "errors", 0)
+	if err != nil || got != "[]" {
+		t.Fatalf("empty = %q err=%v", got, err)
+	}
+	if strings.Contains(wkScript, "__clowderLogs") {
+		t.Fatal("embedded_wk.js must not rely on page-world window.__clowderLogs")
 	}
 }

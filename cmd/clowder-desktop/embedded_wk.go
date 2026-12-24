@@ -44,6 +44,38 @@ func wkCheck(r browserRequest) error {
 	return nil
 }
 
+type wkConsoleEntry struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+func wkFilterConsole(raw, level string, limit int) (string, error) {
+	var entries []wkConsoleEntry
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return "", err
+	}
+	if level == "errors" {
+		filtered := make([]wkConsoleEntry, 0, len(entries))
+		for _, e := range entries {
+			if e.Type == "error" {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if len(entries) > limit {
+		entries = entries[len(entries)-limit:]
+	}
+	if entries == nil {
+		entries = []wkConsoleEntry{}
+	}
+	out, err := json.Marshal(entries)
+	return string(out), err
+}
+
 func wkExecute(ctx context.Context, r browserRequest, out browserMap, run wkRun) error {
 	if err := wkCheck(r); err != nil {
 		return err

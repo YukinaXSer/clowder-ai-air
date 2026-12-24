@@ -28,6 +28,7 @@ type fakeDarwinBrowserNative struct {
 	reloadChecks   int
 	shown          []string
 	answered       []string
+	consoleLogs    map[string]string
 }
 
 func newFakeDarwinBrowserNative() *fakeDarwinBrowserNative {
@@ -290,6 +291,43 @@ func TestDarwinManagedSession(t *testing.T) {
 }
 
 func (f *fakeDarwinBrowserNative) Show(tab, info string) { f.shown = append(f.shown, tab) }
+
+func (f *fakeDarwinBrowserNative) ConsoleLogs(tab string) (string, bool) {
+	if f.consoleLogs == nil {
+		return "[]", true
+	}
+	v, ok := f.consoleLogs[tab]
+	return v, ok
+}
+
+func TestDarwinConsoleReadsNativeStore(t *testing.T) {
+	fn := newFakeDarwinBrowserNative()
+	fn.consoleLogs = map[string]string{
+		"a": `[{"type":"log","text":"hello"},{"type":"error","text":"err1"}]`,
+	}
+	h := &browserHost{
+		native:    fn,
+		tabs:      map[string]*browserTab{},
+		relayHost: relayHost{dispatch: func(fn func()) { fn() }},
+	}
+	tab := &browserTab{
+		host:         h,
+		browserState: browserState{TabID: "a", URL: "https://example.org/"},
+		created:      true,
+	}
+	h.addTab(tab)
+	defer h.shutdown()
+
+	out := browserMap{}
+	req := browserRequest{Tool: "browser_console"}
+	req.Args.Level = "errors"
+	if err := tab.execute(t.Context(), req, false, out); err != nil {
+		t.Fatal(err)
+	}
+	if out["text"] != `[{"type":"error","text":"err1"}]` {
+		t.Fatalf("unexpected console logs: %v", out["text"])
+	}
+}
 
 func TestDarwinUserDialogDuringCollabHoldGoesToNativeSheet(t *testing.T) {
 	fn := newFakeDarwinBrowserNative()

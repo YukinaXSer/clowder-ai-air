@@ -58,6 +58,7 @@ type darwinBrowserNative interface {
 	Show(tab, info string)
 	Run(tab, script string, id uint64)
 	Answer(tab string, accept bool, text string) bool
+	ConsoleLogs(tab string) (string, bool)
 	Install(nsWindow unsafe.Pointer, handleID uintptr) bool
 	HostFrame() (originX, originY, width, height int32, flipped bool, ok bool)
 	CreateTab(tabID, rawURL string) bool
@@ -222,7 +223,11 @@ func clowderEBEventCallback(
 		ErrDomain:  C.GoString(errDomainC),
 		ErrDesc:    C.GoString(errDescC),
 	}
-	application.InvokeAsync(func() {
+	dispatch := h.dispatch
+	if dispatch == nil {
+		dispatch = application.InvokeAsync
+	}
+	dispatch(func() {
 		h.handleEvent(ev)
 	})
 }

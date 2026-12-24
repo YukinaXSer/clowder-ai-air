@@ -91,9 +91,6 @@
       }
       case 'browser_wait': return result((!a.Text||text().includes(a.Text)) && (!a.TextGone||!text().includes(a.TextGone)) && location.href.includes(a.URL))
       case 'browser_text': return result(text().slice(0,a.MaxChars>0?a.MaxChars:40000))
-      case 'browser_console':
-        if (!Array.isArray(window.__clowderLogs)) throw Error('UNSUPPORTED: console unavailable, use the external Chrome extension')
-        return result(JSON.stringify(window.__clowderLogs.filter(e=>a.Level!=='errors'||e.type==='error').slice(-(a.Limit||50))))
       default: throw Error('UNSUPPORTED: use the external Chrome extension')
     }
     return result('ok')

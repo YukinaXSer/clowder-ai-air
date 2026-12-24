@@ -8,6 +8,7 @@ package main
 void clowderEBShow(void*,const char*,const char*);
 void clowderEBRun(void*,const char*,const char*,uint64_t);
 int clowderEBAnswer(void*,const char*,int,const char*);
+char *clowderEBConsoleLogs(void*,const char*);
 */
 import "C"
 import (
@@ -64,6 +65,14 @@ func (t *browserTab) clearDialog() {
 	}
 }
 func (t *browserTab) execute(ctx context.Context, r browserRequest, created bool, out browserMap) error {
+	if r.Tool == "browser_console" {
+		if err := wkCheck(r); err != nil {
+			return err
+		}
+		v, err := t.readConsoleLogs(ctx, r.Args.Level, r.Args.Limit)
+		out["text"] = v
+		return err
+	}
 	if r.Tool == "browser_navigate" && !created {
 		err := t.host.onUI(ctx, func() error {
 			if err := t.available(); err != nil {
@@ -161,6 +170,31 @@ func clowderEBAllowed(id C.uintptr_t, raw *C.char) C.int {
 	}
 	return 0
 }
+func (t *browserTab) readConsoleLogs(ctx context.Context, level string, limit int) (string, error) {
+	if err := t.ready(ctx); err != nil {
+		return "", err
+	}
+	var raw string
+	err := t.host.onUI(ctx, func() error {
+		if err := t.available(); err != nil {
+			return err
+		}
+		if len(t.engine.Dialog()) != 0 {
+			return errModal
+		}
+		logs, ok := t.host.native.ConsoleLogs(t.TabID)
+		if !ok {
+			return errors.New("UNSUPPORTED: console unavailable, use the external Chrome extension")
+		}
+		raw = logs
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return wkFilterConsole(raw, level, limit)
+}
+
 func (n *cgoDarwinBrowserNative) Run(tab, script string, id uint64) {
 	k := C.CString(tab)
 	defer C.free(unsafe.Pointer(k))
@@ -178,6 +212,20 @@ func (n *cgoDarwinBrowserNative) Answer(tab string, accept bool, text string) bo
 		yes = 1
 	}
 	return C.clowderEBAnswer(n.ptr, k, yes, s) != 0
+}
+
+func (n *cgoDarwinBrowserNative) ConsoleLogs(tab string) (string, bool) {
+	if n.ptr == nil {
+		return "", false
+	}
+	k := C.CString(tab)
+	defer C.free(unsafe.Pointer(k))
+	raw := C.clowderEBConsoleLogs(n.ptr, k)
+	if raw == nil {
+		return "", false
+	}
+	defer C.free(unsafe.Pointer(raw))
+	return C.GoString(raw), true
 }
 
 func (n *cgoDarwinBrowserNative) Show(tab, info string) {

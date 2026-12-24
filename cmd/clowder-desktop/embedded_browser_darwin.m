@@ -63,10 +63,19 @@ typedef struct ClowderEBHost {
 @property (nonatomic, assign) BOOL disposed;
 @property (nonatomic, retain) NSAlert *sheet;
 @property (nonatomic, copy) void (^answer)(BOOL, NSString *);
+@property (nonatomic, retain) NSMutableArray<NSDictionary *> *consoleLogs;
 @end
 
 @implementation ClowderEBTab
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _consoleLogs = [[NSMutableArray alloc] init];
+    }
+    return self;
+}
 - (void)dealloc {
+    [_consoleLogs release];
     [_sheet release];
     [_answer release];
     [_tabID release];
@@ -141,13 +150,43 @@ static void clowderEBRestoreMainFocus(ClowderEBHost *host, WKWebView *leaving) {
     }
 }
 
-@interface ClowderEBTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+@interface ClowderEBTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (nonatomic, assign) ClowderEBHost *host;
 @property (nonatomic, assign) ClowderEBTab *tab;
 @end
 
 #include "embedded_wk_darwin.h"
 @implementation ClowderEBTabDelegate
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (!self.host || self.host->closed || !self.tab || self.tab.disposed) return;
+    if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *body = (NSDictionary *)message.body;
+    id rawReset = body[@"reset"];
+    if (rawReset != nil) {
+        if (![rawReset isKindOfClass:[NSNumber class]] || ![(NSNumber *)rawReset boolValue]) return;
+        if (@available(macOS 11.0, *)) {
+            if (message.world != [WKContentWorld defaultClientWorld]) return;
+            [self.tab.consoleLogs removeAllObjects];
+        }
+        return;
+    }
+    id rawType = body[@"type"];
+    id rawText = body[@"text"];
+    if (![rawType isKindOfClass:[NSString class]] || ![rawText isKindOfClass:[NSString class]]) return;
+    static NSSet<NSString *> *allowedTypes = nil;
+    if (!allowedTypes) {
+        allowedTypes = [[NSSet alloc] initWithObjects:@"log", @"info", @"debug", @"warn", @"error", nil];
+    }
+    if (![allowedTypes containsObject:(NSString *)rawType]) return;
+    NSString *text = (NSString *)rawText;
+    if (text.length > 4096) {
+        text = [text substringToIndex:4096];
+    }
+    [self.tab.consoleLogs addObject:@{@"type": (NSString *)rawType, @"text": text}];
+    if (self.tab.consoleLogs.count > 200) {
+        [self.tab.consoleLogs removeObjectAtIndex:0];
+    }
+}
 - (void)holdDialog:(NSString *)kind message:(NSString *)message initial:(NSString *)initial answer:(void (^)(BOOL, NSString *))answer {
     if (!self.host || self.host->closed || !self.tab || self.tab.disposed || self.tab.answer) {
         answer(NO, nil);
@@ -250,12 +289,14 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
     clowderEBClearDialog(self.tab);
+    [self.tab.consoleLogs removeAllObjects];
     clowderEBEmitTabEvent(self.host,self.tab,"terminated",nil,0,0,nil,nil);
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
     if (self.host == NULL || self.host->closed || self.tab == nil || self.tab.disposed) return;
     self.tab.pendingURL = nil;
+    [self.tab.consoleLogs removeAllObjects];
     clowderEBEmitTabEvent(self.host, self.tab, "metadata", nil, 1, 0, nil, nil);
 }
 
@@ -349,6 +390,7 @@ static void clowderEBDisposeTabInternal(ClowderEBHost *host, ClowderEBTab *tab) 
     clowderEBDetachKVO(tab);
     if (tab.webView != nil) {
         clowderEBRestoreMainFocus(host, tab.webView);
+        clowderEBRemoveConsole(tab.webView.configuration.userContentController);
         [tab.webView stopLoading];
         tab.webView.navigationDelegate = nil;
         tab.webView.UIDelegate = nil;
@@ -515,22 +557,8 @@ int clowderEBCreateTab(void *hostPtr, const char *tabIDC, const char *urlC) {
                 return;
             }
 
-            WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
-            if (host->dataStore != nil) {
-                cfg.websiteDataStore = host->dataStore;
-            }
-            clowderEBConsole(cfg);
-            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:cfg];
-            [cfg release];
-            [wv setHidden:YES];
-            wv.allowsBackForwardNavigationGestures = YES;
-            wv.wantsLayer = YES;
-            wv.layer.cornerRadius = 6.0;
-            wv.layer.masksToBounds = YES;
-
             ClowderEBTab *tab = [[ClowderEBTab alloc] init];
             tab.tabID = tabID;
-            tab.webView = wv;
             tab.lastURL = urlStr;
             tab.pendingURL = urlStr;
             tab.lastTitle = @"";
@@ -540,6 +568,20 @@ int clowderEBCreateTab(void *hostPtr, const char *tabIDC, const char *urlC) {
             del.tab = tab;
             tab.delegate = del;
 
+            WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+            if (host->dataStore != nil) {
+                cfg.websiteDataStore = host->dataStore;
+            }
+            clowderEBConsole(cfg, del);
+            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:cfg];
+            [cfg release];
+            [wv setHidden:YES];
+            wv.allowsBackForwardNavigationGestures = YES;
+            wv.wantsLayer = YES;
+            wv.layer.cornerRadius = 6.0;
+            wv.layer.masksToBounds = YES;
+
+            tab.webView = wv;
             wv.navigationDelegate = del;
             wv.UIDelegate = del;
 

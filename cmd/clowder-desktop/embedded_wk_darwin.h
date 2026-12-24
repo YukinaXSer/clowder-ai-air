@@ -2,17 +2,68 @@
 extern int clowderEBAllowed(uintptr_t, const char *);
 extern void clowderEBResult(uint64_t, const char *, const char *);
 
-static void clowderEBConsole(WKWebViewConfiguration *cfg) {
-    NSString *source = @"(()=>{const entries=window.__clowderLogs=[];"
-        "function add(type,args){try{entries.push({type,text:args.map(String).join(' ').slice(0,4096)});"
-        "if(entries.length>200)entries.shift()}catch{}}"
+static void clowderEBConsole(WKWebViewConfiguration *cfg, id<WKScriptMessageHandler> handler) {
+    NSString *const name = @"clowderConsole";
+    NSString *pageSource = @"(()=>{const h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.clowderConsole;"
+        "if(!h)return;const post=h.postMessage.bind(h),str=String;"
+        "function add(type,args){try{let text='';for(let i=0;i<args.length;i++){if(i)text+=' ';try{text+=str(args[i])}catch{}}"
+        "post({type,text:text.slice(0,4096)})}catch{}}"
         "for(const k of ['log','info','debug','warn','error']){const orig=console[k];"
         "console[k]=function(...args){add(k,args);return orig.apply(console,args)}}"
         "addEventListener('error',e=>add('error',[e.message]));"
         "addEventListener('unhandledrejection',e=>add('error',[e.reason]))})()";
-    WKUserScript *script = [[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
-    [cfg.userContentController addUserScript:script];
-    [script release];
+    if (@available(macOS 11.0, *)) {
+        [cfg.userContentController addScriptMessageHandler:handler contentWorld:[WKContentWorld defaultClientWorld] name:name];
+        [cfg.userContentController addScriptMessageHandler:handler contentWorld:[WKContentWorld pageWorld] name:name];
+        NSString *clientSource = @"(()=>{const h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.clowderConsole;"
+            "if(!h)return;const post=h.postMessage.bind(h),str=String;"
+            "try{post({reset:true})}catch{}"
+            "addEventListener('pageshow',e=>{if(e.persisted){try{post({reset:true})}catch{}}});"
+            "function add(type,args){try{let text='';for(let i=0;i<args.length;i++){if(i)text+=' ';try{text+=str(args[i])}catch{}}"
+            "post({type,text:text.slice(0,4096)})}catch{}}"
+            "for(const k of ['log','info','debug','warn','error']){const orig=console[k];"
+            "console[k]=function(...args){add(k,args);return orig.apply(console,args)}}})()";
+        WKUserScript *clientScript = [[WKUserScript alloc] initWithSource:clientSource injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:[WKContentWorld defaultClientWorld]];
+        [cfg.userContentController addUserScript:clientScript];
+        [clientScript release];
+        WKUserScript *pageScript = [[WKUserScript alloc] initWithSource:pageSource injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:[WKContentWorld pageWorld]];
+        [cfg.userContentController addUserScript:pageScript];
+        [pageScript release];
+    } else {
+        [cfg.userContentController addScriptMessageHandler:handler name:name];
+        WKUserScript *script = [[WKUserScript alloc] initWithSource:pageSource injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+        [cfg.userContentController addUserScript:script];
+        [script release];
+    }
+}
+
+static void clowderEBRemoveConsole(WKUserContentController *ucc) {
+    if (ucc == nil) return;
+    NSString *const name = @"clowderConsole";
+    if (@available(macOS 11.0, *)) {
+        [ucc removeScriptMessageHandlerForName:name contentWorld:[WKContentWorld pageWorld]];
+        [ucc removeScriptMessageHandlerForName:name contentWorld:[WKContentWorld defaultClientWorld]];
+    } else {
+        [ucc removeScriptMessageHandlerForName:name];
+    }
+    [ucc removeAllUserScripts];
+}
+
+char *clowderEBConsoleLogs(void *ptr, const char *key) {
+    __block char *out = NULL;
+    clowderEBRunOnMainSync(^{
+        @autoreleasepool {
+            ClowderEBHost *host = ptr;
+            ClowderEBTab *tab = host && !host->closed && key ? host->tabs[[NSString stringWithUTF8String:key]] : nil;
+            if (!tab || tab.disposed) return;
+            NSData *data = [NSJSONSerialization dataWithJSONObject:(tab.consoleLogs ?: @[]) options:0 error:nil];
+            if (!data) return;
+            NSString *json = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+            const char *utf8 = json ? json.UTF8String : "[]";
+            out = strdup(utf8);
+        }
+    });
+    return out;
 }
 
 static void clowderEBClearDialog(ClowderEBTab *tab) {
@@ -98,10 +149,16 @@ void clowderEBRun(void *ptr, const char *key, const char *script, uint64_t ticke
             return;
         }
         if (*script) {
-            [tab.webView evaluateJavaScript:[NSString stringWithUTF8String:script] completionHandler:^(id result, NSError *error) {
+            NSString *js = [NSString stringWithUTF8String:script];
+            void (^done)(id, NSError *) = ^(id result, NSError *error) {
                 NSString *value = [result isKindOfClass:[NSString class]] ? result : nil;
                 clowderEBResult(ticket, value.UTF8String, error ? error.localizedDescription.UTF8String : (value ? NULL : "missing script result"));
-            }];
+            };
+            if (@available(macOS 11.0, *)) {
+                [tab.webView evaluateJavaScript:js inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld] completionHandler:done];
+            } else {
+                [tab.webView evaluateJavaScript:js completionHandler:done];
+            }
         } else {
             WKSnapshotConfiguration *config = [[[WKSnapshotConfiguration alloc] init] autorelease];
             if (@available(macOS 10.15, *)) config.afterScreenUpdates = !tab.webView.hidden;
