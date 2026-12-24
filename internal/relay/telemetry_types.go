@@ -123,6 +123,26 @@ func IsDevTelemetryVersion(version string) bool {
 	return !reTelemetryReleaseVer.MatchString(v)
 }
 
+// IsTestTelemetryVersion reports whether version is a local dev build or synthetic test tag
+// (e.g. "dev", "v2.9.9-test", "v0.0.0-test.1").
+func IsTestTelemetryVersion(version string) bool {
+	if IsDevTelemetryVersion(version) {
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(version))
+	idx := strings.IndexByte(low, '-')
+	if idx < 0 {
+		return false
+	}
+	pre := low[idx+1:]
+	for _, part := range strings.FieldsFunc(pre, func(r rune) bool { return r == '.' || r == '-' || r == '_' }) {
+		if part == "test" || strings.HasPrefix(part, "test") {
+			return true
+		}
+	}
+	return false
+}
+
 // NormalizeTelemetryPayload validates and canonicalizes an inbound or outbound payload.
 func NormalizeTelemetryPayload(p TelemetryPayload) (TelemetryPayload, error) {
 	if p.SchemaVersion == 0 {

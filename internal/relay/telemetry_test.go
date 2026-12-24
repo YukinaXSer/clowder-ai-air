@@ -361,3 +361,145 @@ func TestHubTelemetryIngestHTTPGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestIsTestTelemetryVersion(t *testing.T) {
+	for _, v := range []string{"", "dev", "v2.0.51-dirty", "v2.0.51-3-gabcdef", "v2.9.9-test", "v2.9.9-test.1", "v2.0.51-beta.test"} {
+		if !IsTestTelemetryVersion(v) {
+			t.Errorf("expected IsTestTelemetryVersion(%q)=true", v)
+		}
+	}
+	for _, v := range []string{"v2.0.51", "2.0.51", "v2.0.51-beta.5", "v2.0.51-rc.1"} {
+		if IsTestTelemetryVersion(v) {
+			t.Errorf("expected IsTestTelemetryVersion(%q)=false", v)
+		}
+	}
+}
+
+func TestTelemetryQuerySummaryAndPrune(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	if _, err := OpenTelemetryStoreReadOnly(missingDir); err == nil {
+		t.Fatalf("expected error opening missing telemetry db read-only")
+	}
+
+	dir := t.TempDir()
+	ts, err := OpenTelemetryStore(dir)
+	if err != nil {
+		t.Fatalf("OpenTelemetryStore: %v", err)
+	}
+	defer ts.Close()
+
+	ctx := context.Background()
+	idReal1, _ := NewTelemetryInstallID()
+	idReal2, _ := NewTelemetryInstallID()
+	idTest, _ := NewTelemetryInstallID()
+
+	t1 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 24, 1, 30, 0, 0, time.UTC)
+
+	if err := ts.Record(ctx, TelemetryPayload{
+		InstallID:   idReal1,
+		Version:     "v2.0.51-beta.3",
+		OS:          "windows",
+		Arch:        "amd64",
+		Mode:        "desktop",
+		Locale:      "zh-CN",
+		EnabledCLIs: []string{"codex", "deepseek"},
+		Stats: TelemetryStats{
+			TopicsTotal:        10,
+			ActiveTopics24h:    4,
+			ProjectsTotal:      2,
+			AgentsTotal:        5,
+			MessagesTotal:      100,
+			AgentTurns24h:      40,
+			TokensTotal:        500000,
+			Tokens24h:          200000,
+			InputTokens24h:     30000,
+			OutputTokens24h:    10000,
+			CacheReadTokens24h: 160000,
+			CLITokens24h:       map[string]int64{"codex": 120000, "deepseek": 80000},
+		},
+	}, t1); err != nil {
+		t.Fatalf("Record real1: %v", err)
+	}
+	if err := ts.Record(ctx, TelemetryPayload{
+		InstallID:   idReal2,
+		Version:     "v2.0.51-beta.5",
+		OS:          "darwin",
+		Arch:        "arm64",
+		Mode:        "cli",
+		Locale:      "zh-CN",
+		EnabledCLIs: []string{"codex"},
+		Stats: TelemetryStats{
+			TopicsTotal:     2,
+			ActiveTopics24h: 1,
+			ProjectsTotal:   1,
+			AgentsTotal:     3,
+			MessagesTotal:   5,
+			AgentTurns24h:   2,
+			TokensTotal:     10000,
+			Tokens24h:       10000,
+			CLITokens24h:    map[string]int64{"codex": 10000},
+		},
+	}, t2); err != nil {
+		t.Fatalf("Record real2: %v", err)
+	}
+	if err := ts.Record(ctx, TelemetryPayload{
+		InstallID:   idTest,
+		Version:     "v2.9.9-test",
+		OS:          "darwin",
+		Arch:        "arm64",
+		Mode:        "cli",
+		Locale:      "zh-CN",
+		EnabledCLIs: []string{"codex"},
+	}, t1); err != nil {
+		t.Fatalf("Record test: %v", err)
+	}
+
+	ro, err := OpenTelemetryStoreReadOnly(dir)
+	if err != nil {
+		t.Fatalf("OpenTelemetryStoreReadOnly: %v", err)
+	}
+	defer ro.Close()
+
+	now := time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC)
+	sum, err := ro.QuerySummary(ctx, TelemetryQueryOptions{Days: 7, Now: now})
+	if err != nil {
+		t.Fatalf("QuerySummary: %v", err)
+	}
+	if sum.Overview.TotalInstalls != 2 || sum.ExcludedTestCount != 1 {
+		t.Fatalf("unexpected counts: total=%d excluded=%d", sum.Overview.TotalInstalls, sum.ExcludedTestCount)
+	}
+	if sum.Overview.Active1d != 2 || sum.Overview.TokensTotal != 510000 || sum.Overview.Tokens24hLatest != 210000 {
+		t.Fatalf("unexpected overview: %+v", sum.Overview)
+	}
+	if len(sum.Daily) != 2 || sum.Daily[0].Day != "2026-12-24" || sum.Daily[1].Day != "2026-12-23" {
+		t.Fatalf("unexpected daily rollups: %+v", sum.Daily)
+	}
+	if len(sum.ByCLITokens24h) != 2 || sum.ByCLITokens24h[0].CLI != "codex" || sum.ByCLITokens24h[0].Tokens != 130000 {
+		t.Fatalf("unexpected cli tokens breakdown: %+v", sum.ByCLITokens24h)
+	}
+
+	sumAll, err := ro.QuerySummary(ctx, TelemetryQueryOptions{Days: 7, IncludeTest: true, Now: now})
+	if err != nil {
+		t.Fatalf("QuerySummary includeTest: %v", err)
+	}
+	if sumAll.Overview.TotalInstalls != 3 || sumAll.ExcludedTestCount != 0 {
+		t.Fatalf("unexpected includeTest counts: total=%d excluded=%d", sumAll.Overview.TotalInstalls, sumAll.ExcludedTestCount)
+	}
+
+	pruned, err := ts.PruneTestVersions(ctx)
+	if err != nil {
+		t.Fatalf("PruneTestVersions: %v", err)
+	}
+	if pruned.DeletedInstalls != 1 || pruned.DeletedDaily != 1 || len(pruned.PrunedVersions) != 1 || pruned.PrunedVersions[0] != "v2.9.9-test" {
+		t.Fatalf("unexpected prune result: %+v", pruned)
+	}
+
+	after, err := ro.QuerySummary(ctx, TelemetryQueryOptions{Days: 7, IncludeTest: true, Now: now})
+	if err != nil {
+		t.Fatalf("QuerySummary after prune: %v", err)
+	}
+	if after.Overview.TotalInstalls != 2 {
+		t.Fatalf("expected 2 installs remaining after prune, got %d", after.Overview.TotalInstalls)
+	}
+}

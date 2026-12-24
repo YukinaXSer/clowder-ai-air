@@ -1,4 +1,4 @@
-.PHONY: test test-fmt test-web test-windows-compile test-windows test-windows-changed build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local verify-release deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
+.PHONY: test test-fmt test-web test-windows-compile test-windows test-windows-changed build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local verify-release deploy-relay telemetry health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -218,6 +218,11 @@ deploy-relay: $(WEB_BUILD_DEP)
 	scp bin/clowder-linux-amd64 "$(RELAY_HOST):/tmp/clowder-linux-amd64"
 	ssh "$(RELAY_HOST)" 'set -euo pipefail; sudo install -m 0755 /tmp/clowder-linux-amd64 /usr/local/bin/.clowder.tmp; sudo mv -f /usr/local/bin/.clowder.tmp /usr/local/bin/clowder; rm -f /tmp/clowder-linux-amd64; sudo systemctl restart clowder-relay.service; sleep 1; sudo systemctl is-active clowder-relay.service; curl -fsS http://127.0.0.1:8787/relay/health; echo ""'
 	rm -f bin/clowder-linux-amd64
+
+# Query anonymous usage telemetry on the official relay host.
+# Usage: make telemetry [RELAY_HOST=shanghaigo] [FLAGS="--days 14 --limit 0 --include-test --json --prune-test"]
+telemetry:
+	ssh "$(RELAY_HOST)" 'sudo env CLOWDER_LOCALE=$(or $(CLOWDER_LOCALE),zh) TZ=$(or $(TZ),Asia/Shanghai) /usr/local/bin/clowder relay telemetry --dir /var/lib/clowder-relay/telemetry --health-url http://127.0.0.1:8787/relay/health $(FLAGS)'
 
 # Run fast (~60ms) anti-rot ratchet guard against current workspace (hard-fail on new bloat/regression).
 health-check:

@@ -68,8 +68,9 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_daily_day ON telemetry_daily(day);
 // TelemetryStore persists strictly anonymous, aggregated heartbeats in <dir>/telemetry.db.
 // No IP addresses, usernames, hostnames, paths, or message contents are ever stored.
 type TelemetryStore struct {
-	mu sync.Mutex
-	db *sql.DB
+	mu     sync.Mutex
+	db     *sql.DB
+	dbPath string
 }
 
 // OpenTelemetryStore opens (or creates) <dir>/telemetry.db in WAL mode.
@@ -92,7 +93,7 @@ func OpenTelemetryStore(dir string) (*TelemetryStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init telemetry schema: %w", err)
 	}
-	return &TelemetryStore{db: db}, nil
+	return &TelemetryStore{db: db, dbPath: dbPath}, nil
 }
 
 // Close closes the underlying SQLite database.

@@ -19,6 +19,9 @@ import (
 )
 
 func runRelayCLI(args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "telemetry" {
+		return runRelayTelemetryCLI(args[1:], out)
+	}
 	fs := flag.NewFlagSet("relay", flag.ContinueOnError)
 	fs.SetOutput(out)
 	addr := fs.String("addr", "127.0.0.1:8787", "HTTP listen address (put behind Nginx/Caddy HTTPS)")
