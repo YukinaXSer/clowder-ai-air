@@ -346,6 +346,35 @@ test("layout shrink clamping scrollTop downward at bottom keeps pinned-bottom in
   assert.deepEqual(genuineUp.machine.state, { mode: "free" });
 });
 
+test("queued scroll event arriving after layout growth while pinned-bottom (unchanged scrollTop) keeps pin for ResizeObserver", () => {
+  // Layout shrank and clamped scrollTop to 1857 (dist=0), then content grew by 391px before the
+  // queued async scroll event fired (Step 11 runs before ResizeObserver Step 14).
+  const machine = createInitialScrollMachine();
+  const growthBeforeRo = transitionOnScroll(machine, {
+    scrollTop: 1857,
+    distanceFromBottom: 391,
+    now: 1400,
+    prevScrollTop: 1857,
+    prevDistanceFromBottom: 0,
+  });
+  assert.equal(growthBeforeRo.ignored, true);
+  assert.deepEqual(growthBeforeRo.machine.state, { mode: "pinned-bottom" });
+  assert.equal(growthBeforeRo.showJumpToBottom, false);
+  assert.equal(growthBeforeRo.shouldPersistSnapshot, false);
+
+  // If the user actually scrolled upward (scrollTop decreased), pin is immediately released even if content grew.
+  const userUpDuringGrowth = transitionOnScroll(machine, {
+    scrollTop: 1780,
+    distanceFromBottom: 468,
+    now: 1410,
+    prevScrollTop: 1857,
+    prevDistanceFromBottom: 0,
+  });
+  assert.equal(userUpDuringGrowth.ignored, false);
+  assert.deepEqual(userUpDuringGrowth.machine.state, { mode: "free" });
+  assert.equal(userUpDuringGrowth.showJumpToBottom, true);
+});
+
 test("hasTailMessageAppended detects normal appends, first message, and same-length seq advances without false positives", () => {
   // Normal append in same topic.
   assert.equal(

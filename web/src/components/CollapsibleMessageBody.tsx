@@ -72,6 +72,7 @@ function updateHeightAcrossThreshold(
 }
 
 function useMeasuredContentHeight(
+  clipRef: RefObject<HTMLDivElement | null>,
   contentRef: RefObject<HTMLDivElement | null>,
   settled: boolean,
   syncMeasureBeforePaint: boolean,
@@ -80,13 +81,22 @@ function useMeasuredContentHeight(
   const [height, setHeight] = useState(0);
 
   // Measure synchronously before paint for replies that default to collapsed so entering
-  // a topic in "first-only" mode never flashes one frame of fully expanded prose.
+  // a topic or prepending history in "first-only" mode never flashes expanded prose or
+  // inflates parent useLayoutEffect scrollHeight / anchor measurements before Render 2.
   useLayoutEffect(() => {
     if (!settled || !syncMeasureBeforePaint) return;
     const el = contentRef.current;
     if (!el || document.body.classList.contains("is-col-resizing")) return;
-    updateHeightAcrossThreshold(setHeight, el.offsetHeight);
-  }, [blockKey, contentRef, settled, syncMeasureBeforePaint]);
+    const rounded = Math.round(el.offsetHeight);
+    if (rounded > FOLD_THRESHOLD_PX) {
+      const clip = clipRef.current;
+      if (clip) {
+        clip.classList.add("reply-clipped");
+        clip.style.maxHeight = `${FOLD_HEIGHT}px`;
+      }
+    }
+    updateHeightAcrossThreshold(setHeight, rounded);
+  }, [blockKey, clipRef, contentRef, settled, syncMeasureBeforePaint]);
 
   useEffect(() => {
     if (!settled) return;
@@ -133,6 +143,7 @@ export function CollapsibleMessageBody({
 }: Props) {
   const { L } = useI18n();
   const id = useId();
+  const clip = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [override, setOverride] = useState(() => getSessionFoldOverride(blockKey));
   const [keepOpen, setKeepOpen] = useState(streaming || firstView);
@@ -158,14 +169,15 @@ export function CollapsibleMessageBody({
     }
   }, [searchHit, blockKey]);
 
-  const effectiveOverride = override ?? (searchHit ? true : undefined);
+  const effectiveOverride = searchHit ? true : override;
+  const effectiveKeepOpen = (keepOpen || streaming || firstView) && currentTurn;
   const defaultCollapsed =
     settled &&
     foldMode === "first-only" &&
-    !(keepOpen && currentTurn) &&
+    !effectiveKeepOpen &&
     effectiveOverride !== true;
-  const height = useMeasuredContentHeight(content, settled, defaultCollapsed, blockKey);
-  const mode = messageFold(height, settled, keepOpen && currentTurn, effectiveOverride, foldMode);
+  const height = useMeasuredContentHeight(clip, content, settled, defaultCollapsed, blockKey);
+  const mode = messageFold(height, settled, effectiveKeepOpen, effectiveOverride, foldMode);
   const folded = mode === "collapsed";
   const expanded = mode === "expanded";
   const toggle = () => {
@@ -178,6 +190,7 @@ export function CollapsibleMessageBody({
   return (
     <div className="reply-fold">
       <div
+        ref={clip}
         id={id}
         className={folded ? "reply-clipped" : undefined}
         style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}

@@ -11,12 +11,16 @@ import {
 } from "react";
 import type { Message } from "../../lib/api";
 import {
-  HISTORY_WINDOW_INITIAL,
   HISTORY_WINDOW_STEP,
   computeExpandedWindowCount,
   computeWindowBounds,
+  createInitialTimelineWindowState,
   findTimelineItemIndex,
   focusWindow,
+  getTimelineItemId,
+  makeTimelineWindowState,
+  resolveEffectiveWindowCount,
+  type TimelineWindowState,
 } from "../../lib/historyWindow";
 import {
   flushTopicScrollSnapshots,
@@ -79,7 +83,6 @@ interface ScrollRuntime {
   } | null;
   highlightTimer: number | null;
   persistScrollTimer: number | null;
-  prevTimelineInfo: { topicId: string; len: number };
   prevTail: TailMessageMarker;
   timelineItems: TimelineItem[];
   activeWindowCount: number;
@@ -90,7 +93,7 @@ interface ScrollRuntime {
   setHighlightedMsgId: Dispatch<SetStateAction<string | null>>;
   setShowJumpToBottom: Dispatch<SetStateAction<boolean>>;
   setHasUnreadBelow: Dispatch<SetStateAction<boolean>>;
-  setWindowState: Dispatch<SetStateAction<{ topicId: string; count: number }>>;
+  setWindowState: Dispatch<SetStateAction<TimelineWindowState>>;
 }
 
 function syncScrollGeometry(rt: ScrollRuntime, el: HTMLElement | null) {
@@ -101,6 +104,17 @@ function syncScrollGeometry(rt: ScrollRuntime, el: HTMLElement | null) {
   }
   rt.lastScrollTop = el.scrollTop;
   rt.lastDistanceFromBottom = distanceFromBottom(el);
+}
+
+function beginHistoryPrepend(
+  rt: ScrollRuntime,
+  el: HTMLElement,
+  topicId: string,
+  source: "window" | "server",
+  nextCount: number,
+) {
+  rt.pendingPrepend = { topicId, prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop, source };
+  rt.setWindowState(makeTimelineWindowState(topicId, nextCount, rt.timelineItems));
 }
 
 function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: MutableRefObject<string>) {
@@ -214,7 +228,7 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
       const needed = computeExpandedWindowCount(rt.timelineItems.length, rt.activeWindowCount, idx);
       if (needed !== null) {
         rt.pendingJump = { topicId: topicIdRef.current, targetId, behavior, block };
-        rt.setWindowState({ topicId: topicIdRef.current, count: needed });
+        rt.setWindowState(makeTimelineWindowState(topicIdRef.current, needed, rt.timelineItems));
         return;
       }
       executeDomJump(targetId, behavior, block, onDone);
@@ -228,23 +242,11 @@ function useScrollActions(rt: ScrollRuntime, topicId: string, topicIdRef: Mutabl
     const total = rt.timelineItems.length;
     const cur = rt.activeWindowCount;
     if (cur < total) {
-      rt.pendingPrepend = {
-        topicId: topicIdRef.current,
-        prevScrollHeight: el.scrollHeight,
-        prevScrollTop: el.scrollTop,
-        source: "window",
-      };
-      rt.setWindowState({ topicId: topicIdRef.current, count: Math.min(total, cur + HISTORY_WINDOW_STEP) });
+      beginHistoryPrepend(rt, el, topicIdRef.current, "window", Math.min(total, cur + HISTORY_WINDOW_STEP));
       return;
     }
     if (rt.hasMoreOnServer && !rt.loadingOlderMessages && rt.onLoadOlderMessages) {
-      rt.pendingPrepend = {
-        topicId: topicIdRef.current,
-        prevScrollHeight: el.scrollHeight,
-        prevScrollTop: el.scrollTop,
-        source: "server",
-      };
-      rt.setWindowState({ topicId: topicIdRef.current, count: cur + HISTORY_WINDOW_STEP });
+      beginHistoryPrepend(rt, el, topicIdRef.current, "server", cur + HISTORY_WINDOW_STEP);
       rt.onLoadOlderMessages();
     }
   }, [rt, topicIdRef]);
@@ -313,34 +315,35 @@ function useScrollObserversAndWindow(
   actions: ReturnType<typeof useScrollActions>,
 ) {
   useLayoutEffect(() => {
-    const prev = rt.prevTimelineInfo;
-    if (prev.topicId !== topicId) {
-      rt.prevTimelineInfo = { topicId, len: timelineLength };
-      return;
-    }
-    if (messagesLoaded && prev.len > 0 && timelineLength > prev.len && timelineLength > rt.activeWindowCount) {
-      const delta = timelineLength - prev.len;
-      rt.setWindowState((curr) => ({
-        topicId,
-        count: (curr.topicId === topicId ? curr.count : HISTORY_WINDOW_INITIAL) + delta,
-      }));
-    }
-    if (messagesLoaded) rt.prevTimelineInfo = { topicId, len: timelineLength };
+    if (!messagesLoaded || timelineLength === 0) return;
+    rt.setWindowState((curr) => {
+      const headId = getTimelineItemId(rt.timelineItems[0]);
+      if (curr.topicId === topicId && curr.knownLen > 0 && curr.headId === headId) {
+        return curr;
+      }
+      const nextCount = resolveEffectiveWindowCount(curr, topicId, rt.timelineItems, messagesLoaded);
+      return makeTimelineWindowState(topicId, nextCount, rt.timelineItems);
+    });
   }, [rt, topicId, messagesLoaded, timelineLength]);
 
   useLayoutEffect(() => {
     const prepend = rt.pendingPrepend;
     if (!prepend || prepend.topicId !== topicId) return;
+    if (prepend.source === "server" && loadingOlderMessages) return;
     rt.pendingPrepend = null;
     const el = rt.timelineRef.current;
     if (!el) return;
+    if (rt.machine.state.mode === "pinned-bottom") {
+      actions.pinToBottomInstant();
+      return;
+    }
     const delta = el.scrollHeight - prepend.prevScrollHeight;
     if (delta > 0) {
       const appliedTop = writeProgrammaticScrollTop(el, prepend.prevScrollTop + delta);
       syncScrollGeometry(rt, el);
       rt.machine = recordProgrammaticScroll(rt.machine, appliedTop);
     }
-  }, [rt, topicId, visibleLength]);
+  }, [rt, topicId, visibleLength, loadingOlderMessages, actions.pinToBottomInstant]);
 
   useEffect(() => {
     const finishedServerLoad = rt.wasLoadingOlder && !loadingOlderMessages;
@@ -360,7 +363,7 @@ function useScrollObserversAndWindow(
     if (!document.getElementById(`msg-${pending.targetId}`)) {
       const idx = findTimelineItemIndex(rt.timelineItems, pending.targetId);
       const needed = computeExpandedWindowCount(rt.timelineItems.length, rt.activeWindowCount, idx);
-      if (needed !== null) rt.setWindowState({ topicId, count: needed });
+      if (needed !== null) rt.setWindowState(makeTimelineWindowState(topicId, needed, rt.timelineItems));
       return;
     }
     rt.pendingJump = null;
@@ -467,7 +470,7 @@ function useScrollRestoreAndFollow(
       const idx = findTimelineItemIndex(timelineItems, neededAnchorId);
       const needed = computeExpandedWindowCount(timelineItems.length, activeWindowCount, idx);
       if (needed !== null) {
-        rt.setWindowState({ topicId, count: needed });
+        rt.setWindowState(makeTimelineWindowState(topicId, needed, timelineItems));
         return;
       }
     }
@@ -502,7 +505,7 @@ function useScrollRestoreAndFollow(
     }
     const { target, expandTo } = focusWindow(timelineItems, activeWindowCount, focusMessageId, redirects);
     if (expandTo !== null) {
-      rt.setWindowState({ topicId, count: expandTo });
+      rt.setWindowState(makeTimelineWindowState(topicId, expandTo, timelineItems));
       return;
     }
     let cancelled = false;
@@ -566,17 +569,21 @@ export function useChatTimelineScroll({
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
-  const [windowState, setWindowState] = useState<{ topicId: string; count: number }>({
-    topicId,
-    count: HISTORY_WINDOW_INITIAL,
-  });
+  const [windowState, setWindowState] = useState<TimelineWindowState>(() =>
+    createInitialTimelineWindowState(topicId),
+  );
 
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const { items: timelineItems, redirects } = useMemo(
     () => groupTimelineItems(orderedMessages, topicExternalKey),
     [orderedMessages, topicExternalKey],
   );
-  const activeWindowCount = windowState.topicId === topicId ? windowState.count : HISTORY_WINDOW_INITIAL;
+  const activeWindowCount = resolveEffectiveWindowCount(
+    windowState,
+    topicId,
+    timelineItems,
+    messagesLoaded,
+  );
   const { startIndex: visibleStartIndex, hiddenCount } = computeWindowBounds(timelineItems.length, activeWindowCount);
   const visibleItems = useMemo(
     () => (hiddenCount > 0 ? timelineItems.slice(visibleStartIndex) : timelineItems),
@@ -599,7 +606,6 @@ export function useChatTimelineScroll({
       pendingJump: null,
       highlightTimer: null,
       persistScrollTimer: null,
-      prevTimelineInfo: { topicId, len: 0 },
       prevTail: {
         topicId,
         id: orderedMessages[orderedMessages.length - 1]?.id ?? null,

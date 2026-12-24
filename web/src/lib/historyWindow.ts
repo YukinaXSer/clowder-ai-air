@@ -63,6 +63,65 @@ export interface WindowableItem {
   messages?: readonly { id: string }[];
 }
 
+export interface TimelineWindowState {
+  topicId: string;
+  count: number;
+  headId: string | null;
+  knownLen: number;
+}
+
+export function getTimelineItemId(item: WindowableItem | undefined): string | null {
+  if (!item) return null;
+  return item.kind === "message" ? (item.message?.id ?? null) : (item.id ?? null);
+}
+
+export function makeTimelineWindowState(
+  topicId: string,
+  count: number,
+  items: readonly WindowableItem[],
+): TimelineWindowState {
+  return {
+    topicId,
+    count,
+    headId: getTimelineItemId(items[0]),
+    knownLen: items.length,
+  };
+}
+
+export function createInitialTimelineWindowState(topicId: string): TimelineWindowState {
+  return {
+    topicId,
+    count: HISTORY_WINDOW_INITIAL,
+    headId: null,
+    knownLen: 0,
+  };
+}
+
+/**
+ * Computes the effective history window count synchronously during render so tail appends
+ * never evict and re-mount top visible items for a frame, while front prepends (older
+ * history pages) still respect the requested window step.
+ */
+export function resolveEffectiveWindowCount(
+  state: TimelineWindowState,
+  topicId: string,
+  items: readonly WindowableItem[],
+  messagesLoaded: boolean,
+): number {
+  if (!messagesLoaded || items.length === 0) return HISTORY_WINDOW_INITIAL;
+  if (state.topicId !== topicId || state.knownLen <= 0) return HISTORY_WINDOW_INITIAL;
+  let prependedCount = 0;
+  if (state.headId !== null) {
+    const currentHeadId = getTimelineItemId(items[0]);
+    if (currentHeadId !== state.headId) {
+      const movedIdx = findTimelineItemIndex(items, state.headId);
+      if (movedIdx > 0) prependedCount = movedIdx;
+    }
+  }
+  const tailDelta = Math.max(0, items.length - prependedCount - state.knownLen);
+  return state.count + tailDelta;
+}
+
 export function findTimelineItemIndex(
   items: readonly WindowableItem[],
   targetId: string,

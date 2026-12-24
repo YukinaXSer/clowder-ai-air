@@ -138,6 +138,25 @@ export function transitionOnScroll(
     };
   }
 
+  // If we were already pinned at the bottom and a queued scroll event arrives after content grew
+  // (before ResizeObserver re-pins), scrollTop has not moved upward at all — do not release pin.
+  if (
+    working.state.mode === "pinned-bottom" &&
+    !nearBottom &&
+    metrics.prevScrollTop !== undefined &&
+    metrics.scrollTop >= metrics.prevScrollTop - 0.5 &&
+    metrics.prevDistanceFromBottom !== undefined &&
+    metrics.prevDistanceFromBottom <= BOTTOM_PIN_THRESHOLD
+  ) {
+    return {
+      machine: working,
+      ignored: true,
+      showJumpToBottom: false,
+      clearUnreadBelow: false,
+      shouldPersistSnapshot: false,
+    };
+  }
+
   const scrollingUp =
     metrics.prevScrollTop !== undefined &&
     metrics.scrollTop < metrics.prevScrollTop - 0.5 &&
