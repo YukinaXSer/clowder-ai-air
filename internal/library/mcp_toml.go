@@ -198,7 +198,7 @@ func tomlMCPServerName(tableKey string) (name string, isSubtable bool, ok bool) 
 		if err != nil {
 			return "", false, false
 		}
-		tail := rest[end+1:]
+		tail := strings.TrimSpace(rest[end+1:])
 		if tail == "" {
 			return unquoted, false, true
 		}
@@ -207,8 +207,23 @@ func tomlMCPServerName(tableKey string) (name string, isSubtable bool, ok bool) 
 		}
 		return "", false, false
 	}
+	if strings.HasPrefix(rest, "'") {
+		end := strings.IndexByte(rest[1:], '\'')
+		if end < 0 {
+			return "", false, false
+		}
+		name = rest[1 : end+1]
+		tail := strings.TrimSpace(rest[end+2:])
+		if tail == "" {
+			return name, false, true
+		}
+		if strings.HasPrefix(tail, ".") {
+			return name, true, true
+		}
+		return "", false, false
+	}
 	parts := strings.Split(rest, ".")
-	return parts[0], len(parts) > 1, true
+	return strings.TrimSpace(parts[0]), len(parts) > 1, true
 }
 
 func formatTOMLKeyPart(k string) string {
