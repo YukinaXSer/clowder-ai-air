@@ -121,6 +121,18 @@ func (m *Manager) resolvePeerWaiter(reqID string, rep peerReply) {
 	}
 }
 
+// Peer file delivery waits for the recipient to fetch and persist the batch.
+// Only the outer packet kind is visible here. Text and handshake deadlines stay short.
+const PeerFileMessageKind = "file_message"
+const PeerFileDeliveryTimeout = 90 * time.Second
+
+func IsPeerFileMessage(raw []byte) bool {
+	var envelope struct {
+		Kind string `json:"kind"`
+	}
+	return json.Unmarshal(raw, &envelope) == nil && envelope.Kind == PeerFileMessageKind
+}
+
 func (m *Manager) handlePeerRecv(ctx context.Context, conn *websocket.Conn, env Envelope) {
 	m.mu.RLock()
 	fn := m.onPeerRecvFn
@@ -134,7 +146,11 @@ func (m *Manager) handlePeerRecv(ctx context.Context, conn *websocket.Conn, env 
 		})
 		return
 	}
-	hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	timeout := 12 * time.Second
+	if IsPeerFileMessage(env.Payload) {
+		timeout = PeerFileDeliveryTimeout
+	}
+	hctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ackPayload, err := fn(hctx, env.FromDeviceID, env.Payload)
 	if err != nil {

@@ -25,9 +25,15 @@ var (
 	ErrNoExposedCat        = errors.New("no exposed cat available for this friend")
 	ErrTargetCatNotExposed = errors.New("requested cat is not exposed to this friend")
 	ErrRateLimited         = errors.New("friend message rate limit exceeded")
+	ErrTooManyFriendFiles  = errors.New("单条好友消息最多发送 8 个附件")
+	ErrFriendFileNotFound  = errors.New("好友文件不存在或已过期")
+	ErrFriendFileForbidden = errors.New("无权访问该好友文件")
 )
 
 const (
+	MaxFriendFilesPerMessage     = 8
+	PeerFileTransportLAN         = "lan"
+	PeerFileTransportRelay       = "relay"
 	dedupCacheTTL                = 10 * time.Minute
 	dedupCacheMaxItems           = 512
 	defaultFriendMsgRateLimit    = 60
@@ -125,19 +131,42 @@ type SnapshotView struct {
 	OutgoingRequests    []FriendRequestView `json:"outgoingRequests"`
 }
 
-// SendRequest describes a local request to send a plain-text message to a friend's cat.
+// PeerFileRef carries end-to-end encrypted file metadata inside a 1v1 friend message.
+type PeerFileRef struct {
+	FileID     string `json:"fileId"`
+	Transport  string `json:"transport"` // "lan" | "relay"
+	HubURL     string `json:"hubUrl,omitempty"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256"`
+	FileKeyB64 string `json:"fileKey"`
+	NonceB64   string `json:"nonce"`
+}
+
+// SendRequest describes a local request to send a text and/or file message to a friend's cat.
 type SendRequest struct {
-	FriendDeviceID string `json:"-"`
-	FriendQuery    string `json:"friend"`
-	TargetCat      string `json:"cat,omitempty"`
-	Text           string `json:"text"`
-	ThreadID       string `json:"threadId,omitempty"`
-	LocalTopicID   string `json:"topicId,omitempty"`
-	LocalAgentID   string `json:"agentId,omitempty"`
-	LocalCatName   string `json:"catName,omitempty"`
-	IsFriendTopic  bool   `json:"isFriendTopic,omitempty"`
-	DirectHuman    bool   `json:"directHuman,omitempty"`
-	Hop            int    `json:"hop,omitempty"`
+	FileNames      []string `json:"-"`
+	ApprovedSHA256 []string `json:"-"`
+	FriendDeviceID string   `json:"-"`
+	FriendQuery    string   `json:"friend"`
+	TargetCat      string   `json:"cat,omitempty"`
+	Text           string   `json:"text"`
+	FilePaths      []string `json:"filePaths,omitempty"`
+	ThreadID       string   `json:"threadId,omitempty"`
+	LocalTopicID   string   `json:"topicId,omitempty"`
+	LocalAgentID   string   `json:"agentId,omitempty"`
+	LocalCatName   string   `json:"catName,omitempty"`
+	IsFriendTopic  bool     `json:"isFriendTopic,omitempty"`
+	DirectHuman    bool     `json:"directHuman,omitempty"`
+	Hop            int      `json:"hop,omitempty"`
+}
+
+// SentFile deliberately omits private decryption material from CLI and approval receipts.
+type SentFile struct {
+	FileID    string `json:"fileId"`
+	Transport string `json:"transport"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
 }
 
 // SendResult reports synchronous delivery outcome.
@@ -150,6 +179,7 @@ type SendResult struct {
 	ThreadID       string       `json:"threadId"`
 	Via            TransportVia `json:"via"`
 	LatencyMS      int64        `json:"latencyMs,omitempty"`
+	Files          []SentFile   `json:"files,omitempty"`
 	Error          string       `json:"error,omitempty"`
 }
 
@@ -161,6 +191,7 @@ type IncomingMessage struct {
 	TargetCatID        string
 	TargetCatName      string
 	Text               string
+	Files              []PeerFileRef
 	ThreadID           string
 	Hop                int
 	Via                TransportVia
@@ -238,17 +269,18 @@ type pingPayload struct {
 }
 
 type messagePayload struct {
-	ReqID          string      `json:"reqId"`
-	ThreadID       string      `json:"threadId"`
-	Hop            int         `json:"hop"`
-	FromCatName    string      `json:"fromCatName,omitempty"`
-	FromHuman      bool        `json:"fromHuman,omitempty"`
-	ToCatName      string      `json:"toCatName,omitempty"`
-	Text           string      `json:"text"`
-	SenderName     string      `json:"senderName,omitempty"`
-	SenderAvatar   string      `json:"senderAvatar,omitempty"`
-	SenderLANAddrs []string    `json:"senderLanAddrs,omitempty"`
-	SenderCats     []FriendCat `json:"senderCats"`
+	ReqID          string        `json:"reqId"`
+	ThreadID       string        `json:"threadId"`
+	Hop            int           `json:"hop"`
+	FromCatName    string        `json:"fromCatName,omitempty"`
+	FromHuman      bool          `json:"fromHuman,omitempty"`
+	ToCatName      string        `json:"toCatName,omitempty"`
+	Text           string        `json:"text"`
+	Files          []PeerFileRef `json:"files,omitempty"`
+	SenderName     string        `json:"senderName,omitempty"`
+	SenderAvatar   string        `json:"senderAvatar,omitempty"`
+	SenderLANAddrs []string      `json:"senderLanAddrs,omitempty"`
+	SenderCats     []FriendCat   `json:"senderCats"`
 }
 
 type messageAckPayload struct {
@@ -262,19 +294,40 @@ type messageAckPayload struct {
 
 type dedupEntry struct {
 	reply     []byte
-	err       error
 	expiresAt time.Time
 }
 
 type dedupFlight struct {
 	done  chan struct{}
 	reply []byte
-	err   error
 }
 
 // IsSafeIdentifier reports whether s is a safe ASCII identifier usable in protocol IDs and CLI flags.
 func IsSafeIdentifier(s string) bool {
 	return reSafeIdentifier.MatchString(strings.TrimSpace(s))
+}
+
+func sanitizeFriendCats(in []FriendCat) []FriendCat {
+	if in == nil {
+		return nil
+	}
+	out := make([]FriendCat, 0, len(in))
+	for _, c := range in {
+		name := sanitizeDisplayLabel(c.Name, 32)
+		if name == "" {
+			continue
+		}
+		out = append(out, FriendCat{
+			ID:        sanitizeDisplayLabel(c.ID, 48),
+			Name:      name,
+			Role:      sanitizeDisplayLabel(c.Role, 64),
+			Color:     sanitizeDisplayLabel(c.Color, 24),
+			Avatar:    sanitizeFriendCatAvatar(c.Avatar),
+			Adapter:   sanitizeDisplayLabel(c.Adapter, 32),
+			IsDefault: c.IsDefault,
+		})
+	}
+	return out
 }
 
 func sanitizeDisplayLabel(s string, maxRunes int) string {

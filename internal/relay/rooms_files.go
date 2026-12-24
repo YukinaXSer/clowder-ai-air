@@ -23,6 +23,48 @@ func (rs *RoomStore) PutFile(ctx context.Context, roomID, uploaderDeviceID strin
 	return rs.PutFileWithDigest(ctx, roomID, uploaderDeviceID, body, "")
 }
 
+func writeEncryptedBlob(dir, fileID string, body io.Reader, maxBytes int64, expectedSHA256 string) (string, int64, string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", 0, "", err
+	}
+	tmpPath := filepath.Join(dir, "."+fileID+".tmp")
+	finalPath := filepath.Join(dir, fileID+".enc")
+
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", 0, "", err
+	}
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(body, maxBytes+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = procutil.Remove(tmpPath)
+		return "", 0, "", copyErr
+	}
+	if closeErr != nil {
+		_ = procutil.Remove(tmpPath)
+		return "", 0, "", closeErr
+	}
+	if written == 0 {
+		_ = procutil.Remove(tmpPath)
+		return "", 0, "", errors.New("empty file payload")
+	}
+	if written > maxBytes {
+		_ = procutil.Remove(tmpPath)
+		return "", 0, "", ErrRoomFileTooLarge
+	}
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if exp := strings.TrimSpace(expectedSHA256); exp != "" && !strings.EqualFold(exp, actualHash) {
+		_ = procutil.Remove(tmpPath)
+		return "", 0, "", ErrRoomFileDigestMismatch
+	}
+	if err := procutil.RenameWithRetry(tmpPath, finalPath); err != nil {
+		_ = procutil.Remove(tmpPath)
+		return "", 0, "", err
+	}
+	return finalPath, written, actualHash, nil
+}
+
 // PutFileWithDigest streams an opaque encrypted file blob to disk and verifies expectedSHA256 (when non-empty)
 // before committing the file or inserting metadata, leaving zero orphaned blobs or DB rows on mismatch.
 func (rs *RoomStore) PutFileWithDigest(ctx context.Context, roomID, uploaderDeviceID string, body io.Reader, expectedSHA256 string) (RoomFileMeta, error) {
@@ -38,44 +80,8 @@ func (rs *RoomStore) PutFileWithDigest(ctx context.Context, roomID, uploaderDevi
 		return RoomFileMeta{}, err
 	}
 	fileID := "rf_" + B64U(rawID)
-	roomBlobDir := filepath.Join(rs.blobDir, roomID)
-	if err := os.MkdirAll(roomBlobDir, 0o700); err != nil {
-		return RoomFileMeta{}, err
-	}
-	tmpPath := filepath.Join(roomBlobDir, "."+fileID+".tmp")
-	finalPath := filepath.Join(roomBlobDir, fileID+".enc")
-
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	finalPath, written, actualHash, err := writeEncryptedBlob(filepath.Join(rs.blobDir, roomID), fileID, body, rs.opts.MaxFileBytes, expectedSHA256)
 	if err != nil {
-		return RoomFileMeta{}, err
-	}
-	hasher := sha256.New()
-	limited := io.LimitReader(body, rs.opts.MaxFileBytes+1)
-	written, copyErr := io.Copy(io.MultiWriter(f, hasher), limited)
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = procutil.Remove(tmpPath)
-		return RoomFileMeta{}, copyErr
-	}
-	if closeErr != nil {
-		_ = procutil.Remove(tmpPath)
-		return RoomFileMeta{}, closeErr
-	}
-	if written == 0 {
-		_ = procutil.Remove(tmpPath)
-		return RoomFileMeta{}, errors.New("empty file payload")
-	}
-	if written > rs.opts.MaxFileBytes {
-		_ = procutil.Remove(tmpPath)
-		return RoomFileMeta{}, ErrRoomFileTooLarge
-	}
-	actualHash := hex.EncodeToString(hasher.Sum(nil))
-	if exp := strings.TrimSpace(expectedSHA256); exp != "" && !strings.EqualFold(exp, actualHash) {
-		_ = procutil.Remove(tmpPath)
-		return RoomFileMeta{}, ErrRoomFileDigestMismatch
-	}
-	if err := procutil.RenameWithRetry(tmpPath, finalPath); err != nil {
-		_ = procutil.Remove(tmpPath)
 		return RoomFileMeta{}, err
 	}
 

@@ -282,6 +282,7 @@ function MobileTimelineMessages({
               agents={mentionAgents ?? agents}
               agentById={agentById}
               onOpenFile={onOpenFile}
+              onOpenLightbox={onOpenLightbox}
               onFillComposer={onFillComposer}
               onSelectTopic={onSelectTopic}
               onSelectFriendTopic={onSelectFriendTopic}

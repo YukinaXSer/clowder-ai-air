@@ -257,6 +257,7 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
         agents={effectiveMentionAgents}
         agentMap={agentById}
         onOpenFile={onOpenFile}
+        onOpenLightbox={onOpenLightbox}
         onFillComposer={onFillComposer}
       />
     );
@@ -356,6 +357,7 @@ export interface MobileDmGroupRowProps {
   agents: Agent[];
   agentById: Map<string, Agent>;
   onOpenFile: (path: string) => void;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic: (topicId: string) => void;
   onSelectFriendTopic: (topic: Topic) => void;
@@ -368,6 +370,7 @@ function MobileDmEntryCard({
   agents,
   agentById,
   onOpenFile,
+  onOpenLightbox,
   onFillComposer,
   onSelectTopic,
   onSelectFriendTopic,
@@ -377,6 +380,7 @@ function MobileDmEntryCard({
   agents: Agent[];
   agentById: Map<string, Agent>;
   onOpenFile: (path: string) => void;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic: (topicId: string) => void;
   onSelectFriendTopic: (topic: Topic) => void;
@@ -431,6 +435,16 @@ function MobileDmEntryCard({
           />
         </div>
       )}
+      {dm.attachments && dm.attachments.length > 0 && (
+        <div className="dm-item-atts">
+          <MobileMessageAttachments
+            attachments={dm.attachments}
+            onOpenLightbox={onOpenLightbox}
+            onOpenFile={onOpenFile}
+            onCopyText={(text) => void writeTextToClipboard(text)}
+          />
+        </div>
+      )}
       {dm.errorText && <div className="msg-error">{msgErrorText(dm.errorText)}</div>}
     </div>
   );
@@ -442,6 +456,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
   agents,
   agentById,
   onOpenFile,
+  onOpenLightbox,
   onFillComposer,
   onSelectTopic,
   onSelectFriendTopic,
@@ -467,6 +482,7 @@ export const MobileDmGroupRow = memo(function MobileDmGroupRow({
             agents={agents}
             agentById={agentById}
             onOpenFile={onOpenFile}
+            onOpenLightbox={onOpenLightbox}
             onFillComposer={onFillComposer}
             onSelectTopic={onSelectTopic}
             onSelectFriendTopic={onSelectFriendTopic}

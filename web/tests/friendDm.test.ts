@@ -99,6 +99,41 @@ test("resolveFriendOutboundResendInfo only returns payload for undelivered outgo
     null,
   );
 
+  // File-only undelivered outgoing friend DM preserves attachment paths for resend.
+  const fileOnlyUndelivered = makeFriendDM({
+    content: "【未送达 · 泽丰 当前离线，消息未送达】",
+    attachments: [
+      {
+        id: "att-1",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        size: 1024,
+        path: "/tmp/topic/att-1__report.pdf",
+        isImage: false,
+        isText: false,
+        url: "/api/v1/topics/t1/attachments/att-1",
+      },
+    ],
+  });
+  assert.deepEqual(resolveFriendOutboundResendInfo(fileOnlyUndelivered), {
+    friendDeviceId: "dev-peer-1",
+    threadId: "ft_thread_1",
+    targetCat: "砚砚",
+    text: "",
+    filePaths: ["/tmp/topic/att-1__report.pdf"],
+    agentId: "banban",
+  });
+
+  const differentFile = makeFriendDM({
+    content: "",
+    attachments: [{ ...fileOnlyUndelivered.attachments![0], name: "other.pdf" }],
+    eventMeta: { ...fileOnlyUndelivered.eventMeta!, topicKey: "ft_thread_1|via=lan|cat=砚砚" },
+  });
+  const retry = resolveFriendOutboundResendInfo(fileOnlyUndelivered)!;
+  assert.equal(isFriendOutboundAlreadyResent([fileOnlyUndelivered, differentFile], 0, retry), false);
+  assert.equal(isFriendOutboundAlreadyResent([fileOnlyUndelivered,
+    { ...differentFile, attachments: fileOnlyUndelivered.attachments }], 0, retry), true);
+
   // Non-friend cross-topic DM must not show resend.
   assert.equal(
     resolveFriendOutboundResendInfo(

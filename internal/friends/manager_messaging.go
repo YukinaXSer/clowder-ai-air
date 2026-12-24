@@ -14,7 +14,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 )
 
-// SendMessage synchronously delivers a plain-text message to a friend's cat (LAN first when enabled,
+// SendMessage synchronously delivers a text and/or file message to a friend's cat (LAN first when enabled,
 // relay fallback). Every response must pass strict E2EE signature + ReqID + Accepted verification.
 func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult, error) {
 	id, err := m.identity()
@@ -22,8 +22,12 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 		return SendResult{}, err
 	}
 	text := strings.TrimSpace(req.Text)
-	if text == "" {
-		return SendResult{}, errors.New("消息内容不能为空")
+	filePaths := cleanFilePaths(req.FilePaths)
+	if text == "" && len(filePaths) == 0 {
+		return SendResult{}, errors.New("消息内容和附件不能同时为空")
+	}
+	if len(filePaths) > MaxFriendFilesPerMessage {
+		return SendResult{}, ErrTooManyFriendFiles
 	}
 	f, err := m.resolveSendFriend(req)
 	if err != nil {
@@ -42,33 +46,8 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 	if err != nil {
 		return SendResult{}, err
 	}
-	reqID, packet, err := m.sealOutgoingMessagePacket(myCats, id, f.DeviceID, peerPubRaw, req, text, threadID, hop)
-	if err != nil {
-		return SendResult{}, err
-	}
 
-	var verifiedAck messageAckPayload
-	verifyResp := func(respRaw []byte) error {
-		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
-		if oerr != nil || opened.Kind != KindReply {
-			return ErrInvalidReply
-		}
-		var ack messageAckPayload
-		if err := json.Unmarshal(opened.Plaintext, &ack); err != nil || ack.ReqID != reqID || !ack.Accepted {
-			return ErrInvalidReply
-		}
-		verifiedAck = ack
-		return nil
-	}
-
-	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, candidateLANAddrs(f), packet, true, verifyResp)
-	if err != nil && errors.Is(err, ErrFriendOffline) && m.canRetryRelayDelivery() {
-		if serr := sleepWithContext(ctx, m.sendRetryDelay()); serr != nil {
-			return SendResult{}, serr
-		}
-		_, via, latency, activeAddr, err = m.dispatchPacket(ctx, f.DeviceID, candidateLANAddrs(f), packet, true, verifyResp)
-	}
-	if err != nil {
+	sendFailure := func(err error) (SendResult, error) {
 		if errors.Is(err, ErrFriendOffline) {
 			m.recordLiveState(f.DeviceID, ViaOffline, 0, "", false)
 			m.notifyUpdated()
@@ -84,6 +63,33 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 			}, ErrFriendOffline
 		}
 		return SendResult{}, err
+	}
+	if len(filePaths) > 0 {
+		req.FilePaths = filePaths
+		return m.sendMessageWithFiles(ctx, id, f, peerPubRaw, myCats, req, text, threadID, hop, origin, sendFailure)
+	}
+
+	reqID, err := newReqID("fm_")
+	if err != nil {
+		return SendResult{}, err
+	}
+	packet, err := m.sealOutgoingMessagePacket(reqID, myCats, id, f.DeviceID, peerPubRaw, req, text, nil, threadID, hop)
+	if err != nil {
+		return SendResult{}, err
+	}
+	var verifiedAck messageAckPayload
+	verifyResp := makeMessageAckVerifier(id, peerPubRaw, reqID, &verifiedAck)
+
+	lanAddrs := candidateLANAddrs(f)
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, lanAddrs, packet, true, verifyResp)
+	if err != nil && errors.Is(err, ErrFriendOffline) && m.canRetryRelayDelivery() {
+		if serr := sleepWithContext(ctx, m.sendRetryDelay()); serr != nil {
+			return SendResult{}, serr
+		}
+		_, via, latency, activeAddr, err = m.dispatchPacket(ctx, f.DeviceID, lanAddrs, packet, true, verifyResp)
+	}
+	if err != nil {
+		return sendFailure(err)
 	}
 
 	return m.finalizeOutgoingSend(f, req, threadID, hop, origin, verifiedAck, via, latency, activeAddr), nil
@@ -118,19 +124,33 @@ func (m *Manager) resolveOutgoingThread(friendDeviceID string, req SendRequest) 
 	return threadID, 1, origin, nil
 }
 
+func makeMessageAckVerifier(id *relay.IdentityKey, peerPubRaw []byte, reqID string, out *messageAckPayload) func([]byte) error {
+	return func(respRaw []byte) error {
+		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+		if oerr != nil || opened.Kind != KindReply {
+			return ErrInvalidReply
+		}
+		var ack messageAckPayload
+		if err := json.Unmarshal(opened.Plaintext, &ack); err != nil || ack.ReqID != reqID || !ack.Accepted {
+			return ErrInvalidReply
+		}
+		*out = ack
+		return nil
+	}
+}
+
 func (m *Manager) sealOutgoingMessagePacket(
+	reqID string,
 	myCats []FriendCat,
 	id *relay.IdentityKey,
 	friendDeviceID string,
 	peerPubRaw []byte,
 	req SendRequest,
-	text, threadID string,
+	text string,
+	files []PeerFileRef,
+	threadID string,
 	hop int,
-) (string, []byte, error) {
-	reqID, err := newReqID("fm_")
-	if err != nil {
-		return "", nil, err
-	}
+) ([]byte, error) {
 	st := m.store.snapshot()
 	fromCat := ""
 	if !req.DirectHuman {
@@ -144,19 +164,22 @@ func (m *Manager) sealOutgoingMessagePacket(
 		FromHuman:      req.DirectHuman,
 		ToCatName:      sanitizeDisplayLabel(req.TargetCat, 48),
 		Text:           text,
+		Files:          files,
 		SenderName:     st.Profile.DisplayName,
 		SenderAvatar:   st.Profile.Avatar,
 		SenderLANAddrs: m.localLANAddrs(),
 		SenderCats:     myCats,
 	})
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	packet, err := SealPacket(id, friendDeviceID, peerPubRaw, KindMessage, payloadBytes)
-	if err != nil {
-		return "", nil, err
+	// Text-only peers must reject the whole message rather than acknowledge
+	// a JSON payload whose unknown files field they silently ignore.
+	kind := KindMessage
+	if len(files) > 0 {
+		kind = KindFileMessage
 	}
-	return reqID, packet, nil
+	return SealPacket(id, friendDeviceID, peerPubRaw, kind, payloadBytes)
 }
 
 func (m *Manager) finalizeOutgoingSend(
@@ -206,13 +229,6 @@ func (m *Manager) finalizeOutgoingSend(
 	}
 }
 
-func candidateLANAddrs(f Friend) []string {
-	combined := make([]string, 0, len(f.ManualLANAddrs)+len(f.LANAddrs))
-	combined = append(combined, f.ManualLANAddrs...)
-	combined = append(combined, f.LANAddrs...)
-	return cleanAddrList(combined)
-}
-
 func (m *Manager) dispatchPacket(
 	ctx context.Context,
 	targetDeviceID string,
@@ -242,6 +258,17 @@ func (m *Manager) dispatchPacket(
 		}
 	}
 
+	return m.dispatchViaRelay(ctx, targetDeviceID, rawPacket, waitForRelay, lanProtocolErr, verifyResp)
+}
+
+func (m *Manager) dispatchViaRelay(
+	ctx context.Context,
+	targetDeviceID string,
+	rawPacket []byte,
+	waitForRelay bool,
+	lanProtocolErr error,
+	verifyResp func([]byte) error,
+) ([]byte, TransportVia, time.Duration, string, error) {
 	if m.relayMgr == nil {
 		if lanProtocolErr != nil {
 			return nil, ViaLAN, 0, "", lanProtocolErr
@@ -261,7 +288,11 @@ func (m *Manager) dispatchPacket(
 	}
 
 	start := time.Now()
-	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeout := 10 * time.Second
+	if relay.IsPeerFileMessage(rawPacket) {
+		timeout = relay.PeerFileDeliveryTimeout + 5*time.Second
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := m.relayMgr.SendPeer(rctx, targetDeviceID, json.RawMessage(rawPacket))
 	dur := time.Since(start)
@@ -286,8 +317,11 @@ func (m *Manager) handleLANPacket(ctx context.Context, raw []byte) ([]byte, int,
 	resp, err := m.handleIncomingPacket(ctx, raw, ViaLAN)
 	if err != nil {
 		status := http.StatusForbidden
-		if errors.Is(err, ErrRateLimited) {
+		switch {
+		case errors.Is(err, ErrRateLimited):
 			status = http.StatusTooManyRequests
+		case errors.Is(err, relay.ErrRoomFileTooLarge):
+			status = http.StatusRequestEntityTooLarge
 		}
 		return nil, status, err
 	}
@@ -347,25 +381,29 @@ func (m *Manager) recordLiveState(deviceID string, via TransportVia, latency tim
 	m.mu.Unlock()
 }
 
-// runDeduped deduplicates incoming message deliveries by (fromDeviceID, reqID), coalescing
-// concurrent duplicates and returning the cached signed reply for subsequent retries.
-func (m *Manager) runDeduped(key string, fn func() ([]byte, error)) ([]byte, error) {
-	if key == "" {
-		return fn()
-	}
-	now := time.Now()
+// Only successful deliveries can be shared. A concurrent retry can have a
+// complete body (or relay references) even if the first stream was truncated.
+func (m *Manager) runDeduped(ctx context.Context, key string, fn func() ([]byte, error)) ([]byte, error) {
 	m.dedupMu.Lock()
-	if ent, ok := m.recentReplies[key]; ok {
-		if now.Before(ent.expiresAt) {
+	for {
+		if ent, ok := m.recentReplies[key]; ok && time.Now().Before(ent.expiresAt) {
 			m.dedupMu.Unlock()
-			return ent.reply, ent.err
+			return ent.reply, nil
 		}
-		delete(m.recentReplies, key)
-	}
-	if fl, ok := m.inFlight[key]; ok {
+		fl := m.inFlight[key]
+		if fl == nil {
+			break
+		}
 		m.dedupMu.Unlock()
-		<-fl.done
-		return fl.reply, fl.err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-fl.done:
+			if fl.reply != nil {
+				return fl.reply, nil
+			}
+		}
+		m.dedupMu.Lock()
 	}
 	fl := &dedupFlight{done: make(chan struct{})}
 	m.inFlight[key] = fl
@@ -374,11 +412,9 @@ func (m *Manager) runDeduped(key string, fn func() ([]byte, error)) ([]byte, err
 	reply, err := fn()
 
 	m.dedupMu.Lock()
-	fl.reply = reply
-	fl.err = err
-	close(fl.done)
 	delete(m.inFlight, key)
 	if err == nil {
+		fl.reply = reply
 		if len(m.recentReplies) >= dedupCacheMaxItems {
 			cutoff := time.Now()
 			for k, v := range m.recentReplies {
@@ -393,8 +429,9 @@ func (m *Manager) runDeduped(key string, fn func() ([]byte, error)) ([]byte, err
 				delete(m.recentReplies, k)
 			}
 		}
-		m.recentReplies[key] = dedupEntry{reply: reply, err: nil, expiresAt: time.Now().Add(dedupCacheTTL)}
+		m.recentReplies[key] = dedupEntry{reply: reply, expiresAt: time.Now().Add(dedupCacheTTL)}
 	}
+	close(fl.done)
 	m.dedupMu.Unlock()
 	return reply, err
 }
@@ -504,16 +541,27 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		}
 		return SealPacket(id, friend.DeviceID, expectedPub, KindReply, repBytes)
 
-	case KindMessage:
+	case KindMessage, KindFileMessage:
 		var req messagePayload
 		if err := json.Unmarshal(opened.Plaintext, &req); err != nil {
 			return nil, errors.New("invalid message payload")
+		}
+		if (opened.Kind == KindFileMessage) != (len(req.Files) > 0) {
+			return nil, errors.New("inconsistent friend message type")
 		}
 		if req.ThreadID != "" && !IsSafeIdentifier(req.ThreadID) {
 			return nil, errors.New("invalid threadId")
 		}
 		if req.ReqID != "" && !IsSafeIdentifier(req.ReqID) {
 			return nil, errors.New("invalid reqId")
+		}
+		// Validate the delivery path even on a cache hit, before returning a signed Ack.
+		req.Files, err = sanitizeIncomingPeerFiles(req.Files)
+		if err != nil {
+			return nil, err
+		}
+		if err := bindIncomingLANBundleStream(ctx, req.Files, via); err != nil {
+			return nil, err
 		}
 		dedupKey := ""
 		if req.ReqID != "" {
@@ -522,7 +570,7 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 			sum := sha256.Sum256(raw)
 			dedupKey = friend.DeviceID + ":raw:" + hex.EncodeToString(sum[:])
 		}
-		return m.runDeduped(dedupKey, func() ([]byte, error) {
+		return m.runDeduped(ctx, dedupKey, func() ([]byte, error) {
 			return m.processIncomingMessage(ctx, id, friend, expectedPub, req, via)
 		})
 
@@ -541,6 +589,9 @@ func (m *Manager) processIncomingMessage(
 ) ([]byte, error) {
 	if !m.allowIncomingFriendMessage(friend.DeviceID, time.Now()) {
 		return nil, ErrRateLimited
+	}
+	if strings.TrimSpace(req.Text) == "" && len(req.Files) == 0 {
+		return nil, errors.New("empty incoming message")
 	}
 	_ = m.store.syncPeerInfo(friend.DeviceID, "", req.SenderAvatar, req.SenderLANAddrs, sanitizeFriendCats(req.SenderCats), true)
 	if refreshed, exists := m.store.getFriend(friend.DeviceID); exists {
@@ -570,6 +621,9 @@ func (m *Manager) processIncomingMessage(
 	fromCatClean := sanitizeDisplayLabel(req.FromCatName, 48)
 	matchedDirectHuman := matched != nil && matched.DirectHuman
 	var res IncomingResult
+	if handler == nil && len(req.Files) > 0 {
+		return nil, errors.New("friend file receiver unavailable")
+	}
 	if handler != nil {
 		var herr error
 		res, herr = handler(ctx, IncomingMessage{
@@ -579,6 +633,7 @@ func (m *Manager) processIncomingMessage(
 			TargetCatID:        targetCatID,
 			TargetCatName:      targetCatName,
 			Text:               req.Text,
+			Files:              req.Files,
 			ThreadID:           req.ThreadID,
 			Hop:                effectiveHop,
 			Via:                via,
@@ -587,6 +642,11 @@ func (m *Manager) processIncomingMessage(
 		})
 		if herr != nil {
 			return nil, herr
+		}
+	}
+	if stream := lanBundleStreamFromContext(ctx); stream != nil {
+		if err := stream.verifyComplete(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -666,29 +726,6 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
-}
-
-func sanitizeFriendCats(in []FriendCat) []FriendCat {
-	if in == nil {
-		return nil
-	}
-	out := make([]FriendCat, 0, len(in))
-	for _, c := range in {
-		name := sanitizeDisplayLabel(c.Name, 32)
-		if name == "" {
-			continue
-		}
-		out = append(out, FriendCat{
-			ID:        sanitizeDisplayLabel(c.ID, 48),
-			Name:      name,
-			Role:      sanitizeDisplayLabel(c.Role, 64),
-			Color:     sanitizeDisplayLabel(c.Color, 24),
-			Avatar:    sanitizeFriendCatAvatar(c.Avatar),
-			Adapter:   sanitizeDisplayLabel(c.Adapter, 32),
-			IsDefault: c.IsDefault,
-		})
-	}
-	return out
 }
 
 func resolveSenderCatName(requestedName, requestedAgentID string, exposed []FriendCat) string {

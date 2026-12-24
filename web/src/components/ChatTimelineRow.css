@@ -77,6 +77,11 @@
   margin-top: 4px;
 }
 
+.dm-item-atts,
+.friend-glass-atts {
+  margin-top: 6px;
+}
+
 .msg-block > .msg-user-note,
 .msg-block > .msg-spawned-links.is-user {
   padding-right: 47px;

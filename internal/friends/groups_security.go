@@ -143,11 +143,15 @@ func sameOriginURL(a, b string) bool {
 	return oka && okb && sa == sb && ha == hb && pa == pb
 }
 
-func (m *GroupManager) defaultHubURL() string {
-	if m.relayMgr == nil {
+func defaultRelayHubURL(relayMgr *relay.Manager) string {
+	if relayMgr == nil {
 		return ""
 	}
-	return strings.TrimRight(strings.TrimSpace(m.relayMgr.EffectiveRelayURL()), "/")
+	return strings.TrimRight(strings.TrimSpace(relayMgr.EffectiveRelayURL()), "/")
+}
+
+func (m *GroupManager) defaultHubURL() string {
+	return defaultRelayHubURL(m.relayMgr)
 }
 
 // HasHub reports whether a relay hub URL is currently available for Cat Groups under active host policy.
@@ -160,13 +164,13 @@ func (m *GroupManager) PublicRelayDisabled() bool {
 	return m.relayMgr != nil && m.relayMgr.Policy().DisablePublicRelay
 }
 
-func (m *GroupManager) validateHubURL(rawURL string) (string, error) {
-	defaultHub := m.defaultHubURL()
+func validateRelayHubURL(relayMgr *relay.Manager, rawURL string) (string, error) {
+	defaultHub := defaultRelayHubURL(relayMgr)
 	base := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	if base == "" {
 		base = defaultHub
 	}
-	if m.relayMgr != nil && m.relayMgr.Policy().DisablePublicRelay {
+	if relayMgr != nil && relayMgr.Policy().DisablePublicRelay {
 		if defaultHub == "" {
 			return "", relay.ErrPublicRelayDisabled
 		}
@@ -195,13 +199,16 @@ func (m *GroupManager) validateHubURL(rawURL string) (string, error) {
 	return base, nil
 }
 
-// attachHubAuth attaches RelayAuthToken ONLY when targetBase matches the trusted defaultHubURL origin.
-func (m *GroupManager) attachHubAuth(req *http.Request, targetBase string) {
-	if m.relayMgr == nil {
+func (m *GroupManager) validateHubURL(rawURL string) (string, error) {
+	return validateRelayHubURL(m.relayMgr, rawURL)
+}
+
+func attachRelayHubAuth(relayMgr *relay.Manager, req *http.Request, targetBase string) {
+	if relayMgr == nil {
 		return
 	}
-	tok := strings.TrimSpace(m.relayMgr.RelayAuthToken())
-	defaultHub := m.defaultHubURL()
+	tok := strings.TrimSpace(relayMgr.RelayAuthToken())
+	defaultHub := defaultRelayHubURL(relayMgr)
 	if tok == "" || defaultHub == "" {
 		return
 	}
@@ -210,14 +217,19 @@ func (m *GroupManager) attachHubAuth(req *http.Request, targetBase string) {
 	}
 }
 
-func (m *GroupManager) hubHTTPClient(targetBase string, timeout time.Duration) *http.Client {
+// attachHubAuth attaches RelayAuthToken ONLY when targetBase matches the trusted defaultHubURL origin.
+func (m *GroupManager) attachHubAuth(req *http.Request, targetBase string) {
+	attachRelayHubAuth(m.relayMgr, req, targetBase)
+}
+
+func newRelayHubHTTPClient(relayMgr *relay.Manager, targetBase string, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = httpRequestTimeout
 	}
-	defaultHub := m.defaultHubURL()
+	defaultHub := defaultRelayHubURL(relayMgr)
 	trustedSameOrigin := defaultHub != "" && sameOriginURL(targetBase, defaultHub)
 	noRedirect := func(req *http.Request, via []*http.Request) error {
-		return errors.New("redirects are not allowed for group hub requests")
+		return errors.New("redirects are not allowed for hub requests")
 	}
 	if trustedSameOrigin {
 		return &http.Client{
@@ -282,6 +294,10 @@ func (m *GroupManager) hubHTTPClient(targetBase string, timeout time.Duration) *
 	}
 }
 
+func (m *GroupManager) hubHTTPClient(targetBase string, timeout time.Duration) *http.Client {
+	return newRelayHubHTTPClient(m.relayMgr, targetBase, timeout)
+}
+
 func evalPathOrCleanAbs(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -306,6 +322,12 @@ func isFilesystemRoot(p string) bool {
 // credential/config directories (~/.clowder-l, current data directory, ~/.ssh, ~/.aws,
 // ~/.gnupg, ~/.kube, etc.) while allowing normal files in the instance's attachments/visuals directories.
 func (m *GroupManager) ValidateUploadPath(localPath string) (string, error) {
+	return ValidateUploadPathWithDirs(localPath, m.DataDir(), m.attachmentsDir, m.VisualsDir())
+}
+
+// ValidateUploadPathWithDirs is the shared upload path security check used by both Cat Groups
+// and 1v1 Cat Friends file transfers.
+func ValidateUploadPathWithDirs(localPath, dataDir, attachmentsDir, visualsDir string) (string, error) {
 	raw := strings.TrimSpace(localPath)
 	if raw == "" {
 		return "", errors.New("文件路径不能为空")
@@ -371,12 +393,12 @@ func (m *GroupManager) ValidateUploadPath(localPath string) (string, error) {
 
 	// Exempt files inside the instance's own attachment/visual directories (excluding .group_files.json already blocked above).
 	exemptDirs := make([]string, 0, 2)
-	if att := strings.TrimSpace(m.attachmentsDir); att != "" {
+	if att := strings.TrimSpace(attachmentsDir); att != "" {
 		if resolved := evalPathOrCleanAbs(att); resolved != "" && !isFilesystemRoot(resolved) {
 			exemptDirs = append(exemptDirs, resolved)
 		}
 	}
-	if vis := strings.TrimSpace(m.VisualsDir()); vis != "" {
+	if vis := strings.TrimSpace(visualsDir); vis != "" {
 		if resolved := evalPathOrCleanAbs(vis); resolved != "" && !isFilesystemRoot(resolved) {
 			exemptDirs = append(exemptDirs, resolved)
 		}
@@ -395,8 +417,8 @@ func (m *GroupManager) ValidateUploadPath(localPath string) (string, error) {
 				return "", fmt.Errorf("%w: ~/.clowder-l", ErrSensitiveUploadPath)
 			}
 		}
-		if dataDir := evalPathOrCleanAbs(m.DataDir()); dataDir != "" && !isFilesystemRoot(dataDir) {
-			if procutil.HasPathPrefix(realPath, dataDir) {
+		if resolvedData := evalPathOrCleanAbs(dataDir); resolvedData != "" && !isFilesystemRoot(resolvedData) {
+			if procutil.HasPathPrefix(realPath, resolvedData) {
 				return "", fmt.Errorf("%w: current clowder data directory", ErrSensitiveUploadPath)
 			}
 		}

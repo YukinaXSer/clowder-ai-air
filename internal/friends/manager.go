@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,10 @@ type Manager struct {
 	msgRateLimit          int
 	msgRateWindow         time.Duration
 	sendOfflineRetryDelay time.Duration
+
+	dataDir        string
+	attachmentsDir string
+	visualsDir     string
 }
 
 // NewManager initializes the friends manager backed by <dataDir>/friends.json.
@@ -52,6 +57,10 @@ func NewManager(configPath string, relayMgr *relay.Manager, agentsFn AgentProvid
 	fs, err := newFileStore(configPath)
 	if err != nil {
 		return nil, err
+	}
+	baseDir := ""
+	if strings.TrimSpace(configPath) != "" {
+		baseDir = filepath.Dir(filepath.Clean(configPath))
 	}
 	m := &Manager{
 		store:           fs,
@@ -64,6 +73,7 @@ func NewManager(configPath string, relayMgr *relay.Manager, agentsFn AgentProvid
 		msgRateByPeer:   make(map[string][]time.Time),
 		msgRateLimit:    defaultFriendMsgRateLimit,
 		msgRateWindow:   defaultFriendMsgRateWindow,
+		dataDir:         baseDir,
 	}
 	if relayMgr != nil {
 		relayMgr.SetPeerHandlers(m.handleRelayPacket, m.handleRelayPeerStatus)

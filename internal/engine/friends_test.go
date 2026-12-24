@@ -455,19 +455,23 @@ func TestFriendSameThreadSteersActiveTurn(t *testing.T) {
 		ThreadID:       "ft_SAME",
 		Hop:            1,
 		Text:           "同线程补充信息",
+		Attachments:    []store.Attachment{{ID: "att2", Name: "steer.png", Path: "steer.png", MimeType: "image/png", IsImage: true}},
 	}); err != nil {
 		t.Fatalf("deliver 2: %v", err)
 	}
 
 	select {
 	case got := <-steeredCh:
-		if !strings.Contains(got, "同线程补充信息") {
+		if !strings.Contains(got, "同线程补充信息") || !strings.Contains(got, "steer.png") {
 			t.Fatalf("expected follow-up text in steer payload, got:\n%s", got)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected same-thread follow-up to steer active turn")
 	}
 	eng.Wait()
+	if len(mock.SteerAttachments) != 1 || len(mock.SteerAttachments[0]) != 1 || mock.SteerAttachments[0][0].Path != "steer.png" {
+		t.Errorf("missing steer attachment: %+v", mock.SteerAttachments)
+	}
 	if got := turnCount.Load(); got != 1 {
 		t.Fatalf("same-thread follow-up must steer into 1 turn, got %d turns", got)
 	}
@@ -585,5 +589,77 @@ func TestFriendRoutingNoteConciseAndNoPromptLeak(t *testing.T) {
 		if !strings.Contains(p, "<friend_message ") || !strings.Contains(p, "</friend_message>") || !strings.Contains(p, "friend send peer_dev_note") {
 			t.Fatalf("turn %d model prompt missing friend_message envelope or reply hint:\n%s", i+1, p)
 		}
+	}
+}
+
+func TestFriendIncomingAttachmentsVisibleInFirstTurnPrompt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var (
+		mu             sync.Mutex
+		prompts        []string
+		gotAttachments [][]runtime.Attachment
+	)
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		prompts = append(prompts, req.Prompt)
+		gotAttachments = append(gotAttachments, append([]runtime.Attachment(nil), req.Attachments...))
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已收到附件"})
+		emit(runtime.Event{Kind: runtime.EventDone})
+	})
+	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", filepath.Join(t.TempDir(), "test.db"))
+
+	workTopic, err := st.CreateTopic(ctx, store.Topic{Title: "附件唤醒测试"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var savedPath string
+	_, err = eng.DeliverFriendIncoming(ctx, FriendIncomingDelivery{
+		FriendDeviceID: "peer_att_1",
+		FriendName:     "泽丰",
+		FromCatName:    "砚砚",
+		TargetAgentID:  "claude",
+		TargetCatName:  "Claude",
+		Via:            "lan",
+		ThreadID:       "ft_att_1",
+		Hop:            1,
+		Text:           "",
+		MatchedOrigin:  true,
+		MatchedTopicID: workTopic.ID,
+		PrepareAttachments: func(topicID string) ([]store.Attachment, error) {
+			dir, derr := eng.TopicAttachmentsDir(topicID)
+			if derr != nil {
+				return nil, derr
+			}
+			savedPath = filepath.Join(dir, "att1__diagram.png")
+			return []store.Attachment{{
+				ID:       "att1",
+				Name:     "diagram.png",
+				MimeType: "image/png",
+				Size:     128,
+				Path:     savedPath,
+				IsImage:  true,
+				URL:      "/api/v1/topics/" + topicID + "/attachments/att1",
+			}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("DeliverFriendIncoming with attachments: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 1 {
+		t.Fatalf("expected 1 model turn, got %d", len(prompts))
+	}
+	if !strings.Contains(prompts[0], savedPath) || !strings.Contains(prompts[0], "diagram.png") {
+		t.Fatalf("expected first-turn prompt to include decrypted local attachment path %q:\n%s", savedPath, prompts[0])
+	}
+	if len(gotAttachments) != 1 || len(gotAttachments[0]) != 1 || gotAttachments[0][0].Path != savedPath {
+		t.Fatalf("expected runtime multimodal image attachment %q on first turn, got %+v", savedPath, gotAttachments)
 	}
 }

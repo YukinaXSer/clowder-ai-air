@@ -34,6 +34,7 @@ const (
 	KindFriendReject  = "friend_reject"
 	KindFriendCancel  = "friend_cancel"
 	KindMessage       = "message"
+	KindFileMessage   = relay.PeerFileMessageKind
 	KindPing          = "ping"
 	KindReply         = "reply"
 	KindGroupInvite   = "group_invite"

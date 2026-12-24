@@ -84,13 +84,25 @@ type RoomFileMeta struct {
 	ExpiresAt        string `json:"expiresAt"`
 }
 
+// PeerFileMeta describes one opaque encrypted 1v1 peer file blob stored on disk.
+type PeerFileMeta struct {
+	FileID            string `json:"fileId"`
+	UploaderDeviceID  string `json:"uploaderDeviceId"`
+	RecipientDeviceID string `json:"recipientDeviceId"`
+	SizeBytes         int64  `json:"sizeBytes"`
+	SHA256            string `json:"sha256"`
+	CreatedAt         string `json:"createdAt"`
+	ExpiresAt         string `json:"expiresAt"`
+}
+
 // RoomStore persists ownerless E2EE group rooms, members, encrypted message streams,
 // and TTL-bounded encrypted blob files for `clowder relay`.
 type RoomStore struct {
-	mu      sync.Mutex
-	db      *sql.DB
-	blobDir string
-	opts    RoomStoreOptions
+	peerExpiry *time.Timer
+	mu         sync.Mutex
+	db         *sql.DB
+	blobDir    string
+	opts       RoomStoreOptions
 }
 
 // OpenRoomStore initializes <dir>/rooms.db and <dir>/blobs for encrypted group room storage.
@@ -150,6 +162,7 @@ func OpenRoomStore(dir string, opts ...RoomStoreOptions) (*RoomStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	rs.peerExpiry = time.AfterFunc(min(time.Hour, opt.FileTTL), rs.expirePeerFiles)
 	return rs, nil
 }
 
@@ -157,6 +170,12 @@ func OpenRoomStore(dir string, opts ...RoomStoreOptions) (*RoomStore, error) {
 func (rs *RoomStore) Close() error {
 	if rs == nil || rs.db == nil {
 		return nil
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.peerExpiry != nil {
+		rs.peerExpiry.Stop()
+		rs.peerExpiry = nil
 	}
 	return rs.db.Close()
 }
@@ -230,6 +249,20 @@ CREATE TABLE IF NOT EXISTS peer_mailbox (
 
 CREATE INDEX IF NOT EXISTS idx_peer_mailbox_to ON peer_mailbox(to_device_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_peer_mailbox_expires ON peer_mailbox(expires_at);
+
+CREATE TABLE IF NOT EXISTS peer_files (
+	file_id TEXT PRIMARY KEY,
+	uploader_device_id TEXT NOT NULL,
+	recipient_device_id TEXT NOT NULL,
+	size_bytes INTEGER NOT NULL,
+	sha256 TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_files_uploader_created ON peer_files(uploader_device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_peer_files_recipient ON peer_files(recipient_device_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_peer_files_expires ON peer_files(expires_at);
 `
 	_, err := rs.db.Exec(schema)
 	return err

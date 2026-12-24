@@ -3,39 +3,35 @@ package friends
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 )
 
 const (
 	lanPacketPath     = "/friends/v1/packet"
+	lanBundlePath     = "/friends/v1/bundle"
 	lanHeaderMarker   = "X-Clowder-Friends"
 	lanDialTimeout    = 400 * time.Millisecond
 	lanRequestTimeout = 3 * time.Second
+	lanBundleTimeout  = 2 * time.Minute
 )
 
-// isUsableLANIPv4 filters out non-LAN, loopback, link-local, unspecified, and RFC 2544
-// benchmark / TUN fake-IP ranges (198.18.0.0/15 used by Clash/Mihomo/Surge virtual NICs).
-func isUsableLANIPv4(ip4 net.IP) bool {
-	if ip4 == nil {
-		return false
-	}
-	ip4 = ip4.To4()
-	if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsLinkLocalMulticast() || ip4.IsUnspecified() {
-		return false
-	}
-	if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
-		return false
-	}
-	return true
+// Automatic discovery is limited to private IPv4 and CGNAT (including Tailscale).
+func isUsableLANIPv4(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && (v4.IsPrivate() || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127))
 }
 
 // filterLANAddrsExcluding removes addresses belonging to exclude (e.g. local listener addresses)
@@ -204,6 +200,48 @@ func startLANServer(port int, onPacket func(ctx context.Context, raw []byte) ([]
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(respBytes)
 	})
+	mux.HandleFunc("POST "+lanBundlePath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(lanHeaderMarker, "1")
+		rc := http.NewResponseController(w)
+		deadline := time.Now().Add(lanBundleTimeout)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+
+		var lenBuf [4]byte
+		if _, err := io.ReadFull(r.Body, lenBuf[:]); err != nil {
+			http.Error(w, "invalid bundle header", http.StatusBadRequest)
+			return
+		}
+		packetLen := binary.BigEndian.Uint32(lenBuf[:])
+		if packetLen == 0 || packetLen > maxWirePacketBytes {
+			http.Error(w, "invalid bundle packet length", http.StatusBadRequest)
+			return
+		}
+		rawPacket := make([]byte, packetLen)
+		if _, err := io.ReadFull(r.Body, rawPacket); err != nil {
+			http.Error(w, "invalid bundle packet", http.StatusBadRequest)
+			return
+		}
+		if !relay.IsPeerFileMessage(rawPacket) {
+			http.Error(w, "bundle requires file_message packet", http.StatusBadRequest)
+			return
+		}
+
+		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		defer cancel()
+		ctx = withLANBundleStream(ctx, &lanBundleStream{r: r.Body})
+		respBytes, statusCode, err := onPacket(ctx, rawPacket)
+		if err != nil {
+			if statusCode == 0 {
+				statusCode = http.StatusForbidden
+			}
+			http.Error(w, err.Error(), statusCode)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respBytes)
+	})
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -228,7 +266,30 @@ func (l *lanServer) Close() {
 	_ = l.ln.Close()
 }
 
+// Only the local user can opt into DNS, loopback or public addresses via
+// ManualLANAddrs. Remote announcements are limited to LAN/VPN IPv4 endpoints.
+func candidateLANAddrs(f Friend) []string {
+	combined := append([]string(nil), f.ManualLANAddrs...)
+	for _, addr := range f.LANAddrs {
+		host, port, err := net.SplitHostPort(addr)
+		ip := net.ParseIP(host)
+		n, perr := strconv.ParseUint(port, 10, 16)
+		if err != nil || perr != nil || n == 0 {
+			continue
+		}
+		if isUsableLANIPv4(ip) {
+			combined = append(combined, addr)
+		}
+	}
+	return cleanAddrList(combined)
+}
+
+func rejectLANRedirect(_ *http.Request, _ []*http.Request) error {
+	return errors.New("redirects are not allowed for LAN requests")
+}
+
 var lanHTTPClient = &http.Client{
+	CheckRedirect: rejectLANRedirect,
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   lanDialTimeout,
@@ -237,6 +298,137 @@ var lanHTTPClient = &http.Client{
 		ResponseHeaderTimeout: 2500 * time.Millisecond,
 		DisableKeepAlives:     true,
 	},
+}
+
+var lanFileHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   lanDialTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: lanBundleTimeout + 5*time.Second,
+		DisableKeepAlives:     true,
+	},
+	CheckRedirect: rejectLANRedirect,
+}
+
+func sendLANBundle(
+	ctx context.Context,
+	hostPort string,
+	rawPacket []byte,
+	files []preparedPeerFile,
+) ([]byte, time.Duration, error) {
+	hp := normalizeLANAddr(hostPort)
+	if hp == "" {
+		return nil, 0, errors.New("invalid lan address")
+	}
+	opened := make([]*os.File, 0, len(files))
+	defer func() {
+		for _, f := range opened {
+			_ = f.Close()
+		}
+	}()
+
+	var pktHdr [4]byte
+	binary.BigEndian.PutUint32(pktHdr[:], uint32(len(rawPacket)))
+	readers := make([]io.Reader, 0, 2+len(files)*2)
+	readers = append(readers, bytes.NewReader(pktHdr[:]), bytes.NewReader(rawPacket))
+	totalLen := int64(4 + len(rawPacket))
+
+	for _, pf := range files {
+		f, err := os.Open(pf.tmpPath)
+		if err != nil {
+			return nil, 0, err
+		}
+		opened = append(opened, f)
+		var segHdr [8]byte
+		binary.BigEndian.PutUint64(segHdr[:], uint64(pf.cipherSize))
+		readers = append(readers, bytes.NewReader(segHdr[:]), io.LimitReader(f, pf.cipherSize))
+		totalLen += 8 + pf.cipherSize
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, lanBundleTimeout+5*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://"+hp+lanBundlePath, io.MultiReader(readers...))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.ContentLength = totalLen
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	resp, err := lanFileHTTPClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+
+	isClowder := strings.TrimSpace(resp.Header.Get(lanHeaderMarker)) == "1"
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWirePacketBytes))
+	if err != nil {
+		return nil, 0, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = fmt.Sprintf("http %d", resp.StatusCode)
+		}
+		return nil, 0, &lanHTTPError{status: resp.StatusCode, msg: msg, isClowder: isClowder}
+	}
+	if !isClowder {
+		return nil, 0, errors.New("unexpected non-clowder response on lan bundle endpoint")
+	}
+	return body, time.Since(start), nil
+}
+
+func tryLANBundleAddrs(
+	ctx context.Context,
+	addrs []string,
+	rawPacket []byte,
+	files []preparedPeerFile,
+	verifyResp func([]byte) error,
+) ([]byte, time.Duration, string, error) {
+	if len(addrs) == 0 {
+		return nil, 0, "", errors.New("no lan addresses")
+	}
+	candidates := rankReachableLANAddrs(ctx, addrs)
+	if len(candidates) == 0 {
+		return nil, 0, "", errors.New("no reachable lan addresses")
+	}
+
+	var lastErr error
+	var protocolErr error
+	for _, addr := range candidates {
+		resp, dur, err := sendLANBundle(ctx, addr, rawPacket, files)
+		if err != nil {
+			var httpErr *lanHTTPError
+			if errors.As(err, &httpErr) && httpErr.isClowder {
+				if httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusRequestEntityTooLarge {
+					return nil, dur, addr, err
+				}
+				if (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusBadRequest) && protocolErr == nil {
+					protocolErr = err
+				}
+			}
+			lastErr = err
+			continue
+		}
+		if verifyResp != nil {
+			if verr := verifyResp(resp); verr != nil {
+				lastErr = verr
+				continue
+			}
+		}
+		return resp, dur, addr, nil
+	}
+	if protocolErr != nil {
+		return nil, 0, "", protocolErr
+	}
+	if lastErr == nil {
+		lastErr = errors.New("lan bundle delivery failed")
+	}
+	return nil, 0, "", lastErr
 }
 
 func sendLANPacket(ctx context.Context, hostPort string, rawPacket []byte) ([]byte, time.Duration, error) {

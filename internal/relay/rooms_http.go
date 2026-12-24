@@ -36,13 +36,23 @@ func BuildRoomAuthTranscript(method, reqPath, ts, bodySHA256 string) []byte {
 	))
 }
 
+// RequestAuthTranscript binds the peer upload recipient to the signed request.
+// Existing room and mailbox calls have no recipient header and retain their wire format.
+func RequestAuthTranscript(req *http.Request, ts, bodySHA256 string) []byte {
+	transcript := BuildRoomAuthTranscript(req.Method, req.URL.Path, ts, bodySHA256)
+	if to := strings.TrimSpace(req.Header.Get(HeaderPeerFileRecipient)); to != "" {
+		transcript = append(transcript, "|recipient="+to...)
+	}
+	return transcript
+}
+
 // SignRoomRequest attaches stateless P-256 device authentication headers onto an outbound HTTP request.
 func SignRoomRequest(req *http.Request, id *IdentityKey, bodySHA256 string) error {
 	if id == nil {
 		return errors.New("missing device identity")
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	transcript := BuildRoomAuthTranscript(req.Method, req.URL.Path, ts, bodySHA256)
+	transcript := RequestAuthTranscript(req, ts, bodySHA256)
 	sig, err := id.Sign(transcript)
 	if err != nil {
 		return err
@@ -72,11 +82,8 @@ func (h *Hub) authenticateRoomRequest(r *http.Request, bodySHA256 string) (devic
 	if err != nil {
 		return "", "", false, http.StatusUnauthorized, "invalid timestamp"
 	}
-	skew := time.Now().Unix() - ts
-	if skew < 0 {
-		skew = -skew
-	}
-	if time.Duration(skew)*time.Second > roomAuthClockSkew {
+	now, window := time.Now().Unix(), int64(roomAuthClockSkew/time.Second)
+	if ts < now-window || ts > now+window {
 		return "", "", false, http.StatusUnauthorized, "request timestamp expired"
 	}
 	pubRaw, err := DecodeB64U(pubB64)
@@ -87,11 +94,11 @@ func (h *Hub) authenticateRoomRequest(r *http.Request, bodySHA256 string) (devic
 	if err != nil {
 		return "", "", false, http.StatusUnauthorized, "invalid signature encoding"
 	}
-	transcript := BuildRoomAuthTranscript(r.Method, r.URL.Path, tsStr, bodySHA256)
+	transcript := RequestAuthTranscript(r, tsStr, bodySHA256)
 	if !VerifyRawSignature(pubRaw, transcript, sigRaw) {
 		return "", "", false, http.StatusUnauthorized, "invalid signature"
 	}
-	if !h.recordRoomReplay(devID, sigB64, time.Now()) {
+	if !h.recordRoomReplay(devID, B64U(sigRaw), time.Now()) {
 		return "", "", false, http.StatusUnauthorized, "replayed request signature"
 	}
 	return devID, pubB64, true, http.StatusOK, ""
@@ -217,6 +224,7 @@ func (h *Hub) registerRoomRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /relay/rooms/{id}/working", h.handleRoomWorking)
 	mux.HandleFunc("POST /relay/rooms/{id}/files", h.handleRoomUploadFile)
 	mux.HandleFunc("GET /relay/rooms/{id}/files/{fileId}", h.handleRoomDownloadFile)
+	h.registerPeerFileRoutes(mux)
 }
 
 func (h *Hub) pushRoomEvent(deviceIDs []string, excludeDeviceID, op string, payload any) {

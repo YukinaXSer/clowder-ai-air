@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
@@ -56,7 +55,7 @@ func printFriendUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder friend requests [--json]")
 	fmt.Fprintln(w, "  clowder friend accept <nameOrId> [--alias <name>] [--json]")
 	fmt.Fprintln(w, "  clowder friend reject <nameOrId> [--json]")
-	fmt.Fprintln(w, "  clowder friend send <friendNameOrId> [--cat <catName>] [--thread <id>] <message>")
+	fmt.Fprintln(w, "  clowder friend send <friendNameOrId> [--cat <catName>] [--file <path>]... [--thread <id>] [message]")
 	fmt.Fprintln(w, "  clowder friend rm <friendNameOrId>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder friend probe <friendNameOrId> [--json]")
 }
@@ -132,166 +131,6 @@ func runFriendListCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "- %s (%s) [%s] · 公开猫：%s\n", f.Name, f.DeviceID, statusLabel, catsStr)
 	}
-	return nil
-}
-
-type friendSendArgs struct {
-	apiFlag             string
-	targetCat           string
-	threadID            string
-	boundThreadID       string
-	boundFriendDeviceID string
-	topicID             string
-	agentID             string
-	asJSON              bool
-	showHelp            bool
-	pos                 []string
-}
-
-func parseFriendSendArgs(args []string) friendSendArgs {
-	envTopicID := strings.TrimSpace(os.Getenv("CLOWDER_TOPIC_ID"))
-	envAgentID := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
-	out := friendSendArgs{
-		topicID: envTopicID,
-		agentID: envAgentID,
-	}
-	explicitThread := false
-	explicitTopic := false
-	explicitAgent := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--api" && i+1 < len(args):
-			i++
-			out.apiFlag = args[i]
-		case strings.HasPrefix(a, "--api="):
-			out.apiFlag = strings.TrimPrefix(a, "--api=")
-		case a == "--cat" && i+1 < len(args):
-			i++
-			out.targetCat = args[i]
-		case strings.HasPrefix(a, "--cat="):
-			out.targetCat = strings.TrimPrefix(a, "--cat=")
-		case a == "--thread" && i+1 < len(args):
-			i++
-			out.threadID = strings.TrimSpace(args[i])
-			explicitThread = out.threadID != ""
-		case strings.HasPrefix(a, "--thread="):
-			out.threadID = strings.TrimSpace(strings.TrimPrefix(a, "--thread="))
-			explicitThread = out.threadID != ""
-		case a == "--topic" && i+1 < len(args):
-			i++
-			out.topicID = strings.TrimSpace(args[i])
-			explicitTopic = true
-		case strings.HasPrefix(a, "--topic="):
-			out.topicID = strings.TrimSpace(strings.TrimPrefix(a, "--topic="))
-			explicitTopic = true
-		case a == "--agent" && i+1 < len(args):
-			i++
-			out.agentID = strings.TrimSpace(args[i])
-			explicitAgent = true
-		case strings.HasPrefix(a, "--agent="):
-			out.agentID = strings.TrimSpace(strings.TrimPrefix(a, "--agent="))
-			explicitAgent = true
-		case a == "--json":
-			out.asJSON = true
-		case a == "-h" || a == "--help":
-			out.showHelp = true
-			return out
-		default:
-			out.pos = append(out.pos, a)
-		}
-	}
-	topicSwitched := explicitTopic && out.topicID != envTopicID
-	agentSwitched := explicitAgent && out.agentID != envAgentID
-	if !explicitThread && !topicSwitched && !agentSwitched {
-		bt := strings.TrimSpace(os.Getenv("CLOWDER_FRIEND_THREAD_ID"))
-		bf := strings.TrimSpace(os.Getenv("CLOWDER_FRIEND_DEVICE_ID"))
-		if bt != "" && bf != "" {
-			out.boundThreadID = bt
-			out.boundFriendDeviceID = bf
-		}
-	}
-	return out
-}
-
-func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
-	// Allow flags interleaved with positional arguments (e.g. `friend send 泽丰 --cat 砚砚 "hi"`).
-	parsed := parseFriendSendArgs(args)
-	if parsed.showHelp {
-		printFriendUsage(out)
-		return nil
-	}
-	if len(parsed.pos) < 1 {
-		printFriendUsage(out)
-		return errors.New("missing friend name or device ID")
-	}
-	text := strings.TrimSpace(strings.Join(parsed.pos[1:], " "))
-	if text == "" && stdin != nil {
-		if fi, err := os.Stdin.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
-			if b, rerr := io.ReadAll(stdin); rerr == nil {
-				text = strings.TrimSpace(string(b))
-			}
-		}
-	}
-	if text == "" {
-		return errors.New("消息内容不能为空")
-	}
-
-	apiURL := resolvePeerAPIURL(parsed.apiFlag, defaultDB)
-	if apiURL == "" {
-		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
-	}
-	payload := map[string]any{
-		"friend":   strings.TrimSpace(parsed.pos[0]),
-		"cat":      parsed.targetCat,
-		"text":     text,
-		"threadId": parsed.threadID,
-		"topicId":  parsed.topicID,
-		"agentId":  parsed.agentID,
-	}
-	if parsed.boundThreadID != "" && parsed.boundFriendDeviceID != "" {
-		payload["boundThreadId"] = parsed.boundThreadID
-		payload["boundFriendDeviceId"] = parsed.boundFriendDeviceID
-	}
-	body, _ := json.Marshal(payload)
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Post(apiURL+"/api/v1/friends/send", "application/json", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-
-	if parsed.asJSON {
-		_, _ = out.Write(raw)
-		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
-			_, _ = fmt.Fprintln(out)
-		}
-		if resp.StatusCode >= 300 {
-			return fmt.Errorf("friend send failed (%d)", resp.StatusCode)
-		}
-		return nil
-	}
-
-	if resp.StatusCode == http.StatusAccepted {
-		_, err := fmt.Fprintln(out, "已提交给主人确认，消息尚未发送，请等待审批结果，勿重复发送。")
-		return err
-	}
-	var res friends.SendResult
-	if json.Unmarshal(raw, &res) == nil && res.Offline {
-		return fmt.Errorf("对方离线，消息未送达：%s（请等对方上线后重试）", res.Error)
-	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("发送失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	viaText := "腾讯云中继"
-	if res.Via == friends.ViaLAN {
-		viaText = "内网直连"
-	}
-	catText := res.TargetCat
-	if catText == "" {
-		catText = "默认接待猫"
-	}
-	fmt.Fprintf(out, "已送达 %s · %s（%s %dms，thread=%s）\n", res.FriendName, catText, viaText, res.LatencyMS, res.ThreadID)
 	return nil
 }
 

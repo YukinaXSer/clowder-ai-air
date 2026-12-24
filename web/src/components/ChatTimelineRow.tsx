@@ -541,6 +541,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
         isHighlighted={props.isHighlighted}
         onOpenFile={actions.onOpenFile}
         onOpenWork={actions.onOpenWork}
+        onOpenLightbox={actions.onOpenLightbox}
         onFillComposer={actions.onFillComposer}
       />
     );

@@ -25,6 +25,9 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 	if len(reserved) > 0 {
 		mgr.SetReservedPorts(reserved...)
 	}
+	if dataDir, attDir, visDir := s.resolveStorageDirsForUpload(); dataDir != "" || attDir != "" || visDir != "" {
+		mgr.SetStorageDirs(dataDir, attDir, visDir)
+	}
 	// Sync persisted user profile (settings table) into friends.json on startup if set.
 	if prof, err := s.store.GetUserProfile(context.Background()); err == nil && (prof.Name != "" || prof.Avatar != "") {
 		var namePtr, avatarPtr *string
@@ -48,6 +51,15 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				matchedAgentID = msg.MatchedRoute.LocalAgentID
 				matchedOrigin = msg.MatchedRoute.Origin
 			}
+			var prepareAtts func(topicID string) ([]store.Attachment, error)
+			var prepared []store.Attachment
+			if len(msg.Files) > 0 {
+				prepareAtts = func(topicID string) ([]store.Attachment, error) {
+					var err error
+					prepared, err = s.materializeIncomingFriendAttachments(ctx, mgr, msg.Friend.DeviceID, topicID, msg.Files)
+					return prepared, err
+				}
+			}
 			out, err := s.engine.DeliverFriendIncoming(ctx, engine.FriendIncomingDelivery{
 				FriendDeviceID:     msg.Friend.DeviceID,
 				FriendName:         msg.Friend.Name,
@@ -59,12 +71,14 @@ func (s *Server) SetFriendsManager(mgr *friends.Manager) {
 				ThreadID:           msg.ThreadID,
 				Hop:                msg.Hop,
 				Text:               msg.Text,
+				PrepareAttachments: prepareAtts,
 				MatchedTopicID:     matchedTopicID,
 				MatchedAgentID:     matchedAgentID,
 				MatchedOrigin:      matchedOrigin,
 				MatchedDirectHuman: msg.MatchedDirectHuman,
 			})
 			if err != nil {
+				removeFriendAttachments(prepared)
 				return friends.IncomingResult{}, err
 			}
 			// Keep dedicated friend topic pointer in sync if message landed in it.
@@ -583,19 +597,35 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		Friend              string `json:"friend"`
-		Cat                 string `json:"cat,omitempty"`
-		Text                string `json:"text"`
-		DisplayContent      string `json:"displayContent,omitempty"`
-		ThreadID            string `json:"threadId,omitempty"`
-		BoundThreadID       string `json:"boundThreadId,omitempty"`
-		BoundFriendDeviceID string `json:"boundFriendDeviceId,omitempty"`
-		TopicID             string `json:"topicId,omitempty"`
-		AgentID             string `json:"agentId,omitempty"`
-		DirectHuman         bool   `json:"directHuman,omitempty"`
+		Friend              string   `json:"friend"`
+		Cat                 string   `json:"cat,omitempty"`
+		Text                string   `json:"text"`
+		FilePaths           []string `json:"filePaths,omitempty"`
+		DisplayContent      string   `json:"displayContent,omitempty"`
+		ThreadID            string   `json:"threadId,omitempty"`
+		BoundThreadID       string   `json:"boundThreadId,omitempty"`
+		BoundFriendDeviceID string   `json:"boundFriendDeviceId,omitempty"`
+		TopicID             string   `json:"topicId,omitempty"`
+		AgentID             string   `json:"agentId,omitempty"`
+		DirectHuman         bool     `json:"directHuman,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
+		return
+	}
+
+	rawFiles := make([]string, 0, len(body.FilePaths))
+	for _, fp := range body.FilePaths {
+		if trimmed := strings.TrimSpace(fp); trimmed != "" {
+			rawFiles = append(rawFiles, trimmed)
+		}
+	}
+	if len(rawFiles) > friends.MaxFriendFilesPerMessage {
+		writeErr(w, http.StatusBadRequest, friends.ErrTooManyFriendFiles)
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" && len(rawFiles) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("消息内容和附件不能同时为空"))
 		return
 	}
 
@@ -636,6 +666,22 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, errors.New("目标好友与当前好友话题不匹配"))
 		return
 	}
+
+	validatedFiles := make([]string, 0, len(rawFiles))
+	for _, fp := range rawFiles {
+		var realPath string
+		if !body.DirectHuman {
+			realPath, err = s.validateAgentFriendUploadPath(r.Context(), body.TopicID, fp)
+		} else {
+			realPath, err = s.validateFriendUploadPath(fp)
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		validatedFiles = append(validatedFiles, realPath)
+	}
+
 	resolvedThreadID := strings.TrimSpace(body.ThreadID)
 	if !body.DirectHuman && resolvedThreadID == "" {
 		boundThread := strings.TrimSpace(body.BoundThreadID)
@@ -652,6 +698,7 @@ func (s *Server) handleSendFriendMessage(w http.ResponseWriter, r *http.Request)
 		FriendDeviceID: f.DeviceID,
 		TargetCat:      body.Cat,
 		Text:           strings.TrimSpace(body.Text),
+		FilePaths:      validatedFiles,
 		ThreadID:       resolvedThreadID,
 	}
 	if !body.DirectHuman && friends.EffectiveReplyPolicy(f) == friends.ReplyPolicyAskBeforeSend {
@@ -701,19 +748,31 @@ func (s *Server) sendFriendMessageWithOpts(ctx context.Context, p friendSendPayl
 		}
 	}
 
-	res, err := s.remoteState.friends.SendMessage(ctx, friends.SendRequest{
+	req := friends.SendRequest{
+		ApprovedSHA256: p.FileSHA256,
 		FriendDeviceID: p.FriendDeviceID,
 		TargetCat:      p.TargetCat,
 		Text:           p.Text,
+		FilePaths:      append([]string(nil), p.FilePaths...),
 		ThreadID:       p.ThreadID,
 		LocalTopicID:   topicID,
 		LocalAgentID:   agentID,
 		LocalCatName:   fromCatName,
 		IsFriendTopic:  isFriendTopic,
 		DirectHuman:    directHuman,
-	})
-	if s.engine != nil && strings.TrimSpace(topicID) != "" && (err == nil || !approved && errors.Is(err, friends.ErrFriendOffline)) {
-		_, _ = s.engine.RecordFriendOutbound(ctx, engine.FriendOutboundRecord{
+	}
+	var outboundAtts []store.Attachment
+	record := s.engine != nil && strings.TrimSpace(topicID) != ""
+	if record && len(req.FilePaths) > 0 {
+		var err error
+		outboundAtts, err = s.snapshotFriendAttachments(topicID, &req)
+		if err != nil {
+			return friends.SendResult{}, err
+		}
+	}
+	res, err := s.remoteState.friends.SendMessage(ctx, req)
+	if record && (err == nil || !approved && errors.Is(err, friends.ErrFriendOffline)) {
+		_, recordErr := s.engine.RecordFriendOutbound(ctx, engine.FriendOutboundRecord{
 			TopicID:        topicID,
 			FromAgentID:    agentID,
 			FromCatName:    fromCatName,
@@ -725,10 +784,15 @@ func (s *Server) sendFriendMessageWithOpts(ctx context.Context, p friendSendPayl
 			ThreadID:       res.ThreadID,
 			Text:           p.Text,
 			DisplayContent: displayContent,
+			Attachments:    outboundAtts,
 			DirectHuman:    directHuman,
 			Offline:        res.Offline,
 			ErrorText:      res.Error,
 		})
+		if recordErr == nil {
+			return res, err
+		}
 	}
+	removeFriendAttachments(outboundAtts)
 	return res, err
 }

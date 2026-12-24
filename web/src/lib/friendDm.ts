@@ -5,6 +5,7 @@ export interface FriendOutboundResendInfo {
   threadId?: string;
   targetCat?: string;
   text: string;
+  filePaths?: string[];
   agentId?: string;
 }
 
@@ -92,13 +93,18 @@ export function resolveFriendOutboundResendInfo(dm: Message): FriendOutboundRese
   if (via !== "offline") return null;
 
   const text = extractFriendOutboundBody(dm.content);
-  if (!text) return null;
+  const filePaths = (dm.attachments ?? [])
+    .map((a) => a.path?.trim() ?? "")
+    .filter((p) => p.length > 0);
+  if (filePaths.length !== (dm.attachments?.length ?? 0)) return null;
+  if (!text && filePaths.length === 0) return null;
 
   return {
     friendDeviceId,
     threadId: threadId || undefined,
     targetCat: catName || undefined,
     text,
+    ...(filePaths.length > 0 ? { filePaths } : {}),
     agentId: dm.agentId?.trim() || undefined,
   };
 }
@@ -162,7 +168,13 @@ export function isFriendOutboundAlreadyResent(
     const meta = parseFriendEventTopicKey(later.eventMeta?.topicKey);
     if (meta.via === "offline") continue;
     if (info.threadId && meta.threadId && meta.threadId !== info.threadId) continue;
-    if (later.content.trim() === info.text) return true;
+    if (later.content.trim() !== info.text) continue;
+    const originals = messages[index]?.attachments ?? [];
+    const delivered = later.attachments ?? [];
+    if (
+      originals.length === delivered.length &&
+      originals.every((a, i) => a.name === delivered[i].name && a.size === delivered[i].size)
+    ) return true;
   }
   return false;
 }

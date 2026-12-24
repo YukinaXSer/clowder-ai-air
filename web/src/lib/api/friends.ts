@@ -245,6 +245,7 @@ export const friendsApi = {
     friend: string;
     cat?: string;
     text: string;
+    filePaths?: string[];
     displayContent?: string;
     threadId?: string;
     topicId?: string;

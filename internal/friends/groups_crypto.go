@@ -215,10 +215,7 @@ func EncryptFileStream(src io.Reader, dst io.Writer) (EncryptedFileResult, error
 			return EncryptedFileResult{}, rerr
 		}
 		final := rerr == io.EOF || rerr == io.ErrUnexpectedEOF
-		if n == 0 && chunkIdx > 0 {
-			// Emit explicit empty final terminator only if previous chunk wasn't marked final.
-			break
-		}
+		// An exact multiple of the chunk size needs an empty final chunk.
 		plainChunk := buf[:n]
 		plainSize += int64(n)
 		_, _ = plainHasher.Write(plainChunk)

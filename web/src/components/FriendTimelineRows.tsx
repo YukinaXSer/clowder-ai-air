@@ -11,7 +11,7 @@ import { useI18n } from "../lib/i18n";
 import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import { WorkingIndicator } from "../ui/WorkingIndicator";
-import { formatTime, summarizeDMPreview } from "./ChatTimelineRowParts";
+import { formatTime, MessageAttachmentsStrip, summarizeDMPreview } from "./ChatTimelineRowParts";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export function FriendPeerTopicChip({
@@ -87,6 +87,7 @@ export function FriendGlassBoxRow({
   isHighlighted,
   onOpenFile,
   onOpenWork,
+  onOpenLightbox,
   onFillComposer,
 }: {
   m: Message;
@@ -97,6 +98,7 @@ export function FriendGlassBoxRow({
   isHighlighted?: boolean;
   onOpenFile: (fileRef: string) => void;
   onOpenWork?: OpenWork;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onFillComposer: (text: string) => void;
 }) {
   const { L } = useI18n();
@@ -146,6 +148,14 @@ export function FriendGlassBoxRow({
           />}
         </div>
       )}
+      {m.attachments && m.attachments.length > 0 && (
+        <MessageAttachmentsStrip
+          attachments={m.attachments}
+          onOpenFile={onOpenFile}
+          onOpenLightbox={onOpenLightbox}
+          className="friend-glass-atts"
+        />
+      )}
       {m.errorText && <div className="msg-error">{m.errorText}</div>}
     </div>
   );
@@ -175,7 +185,15 @@ export function resolveDmGroupSummary(
   }
   const streaming = messages.some((dm) => dm.status === "streaming");
   const lastDM = messages[messages.length - 1];
-  const preview = lastDM?.content ? previewText(lastDM.content) : "";
+  const lastAtts = lastDM?.attachments ?? [];
+  const preview = lastDM?.content
+    ? previewText(lastDM.content)
+    : lastAtts.length > 0
+      ? L(
+          lastAtts.length === 1 ? `[附件: ${lastAtts[0].name}]` : `[${lastAtts.length} 个附件]`,
+          lastAtts.length === 1 ? `[File: ${lastAtts[0].name}]` : `[${lastAtts.length} files]`,
+        )
+      : "";
   const hasCrossTopic = peerTopicLabels.length > 0;
   const isFriendGroup = messages.some(isFriendDMMessage);
   const foldTitle = isFriendGroup

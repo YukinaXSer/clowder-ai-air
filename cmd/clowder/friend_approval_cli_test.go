@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,5 +95,61 @@ func TestFriendSendCLIBoundThreadEnvPropagationAndOverrides(t *testing.T) {
 	}
 	if _, hasBound := lastBody["boundThreadId"]; hasBound {
 		t.Fatalf("overriding --agent must suppress boundThreadId: %+v", lastBody)
+	}
+}
+
+func TestFriendSendCLIFileFlagsAndFileOnlyMode(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "a.txt")
+	f2 := filepath.Join(dir, "b.png")
+	_ = os.WriteFile(f1, []byte("hello"), 0o600)
+	_ = os.WriteFile(f2, []byte("img"), 0o600)
+
+	var lastBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		lastBody = nil
+		if err := json.Unmarshal(raw, &lastBody); err != nil {
+			t.Errorf("unmarshal body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"delivered":true,"friendName":"泽丰","targetCat":"斑斑","via":"lan","latencyMs":4,"threadId":"ft_F1","files":[{"fileId":"lf_1","transport":"lan","name":"a.txt"}]}`)
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	// 1) Repeatable --file and --file= interleaved with text.
+	if err := runFriendSendCLI([]string{"--api", srv.URL, "泽丰", "--file", f1, "--file=" + f2, "请查收"}, "", strings.NewReader(""), &out); err != nil {
+		t.Fatalf("send with files failed: %v", err)
+	}
+	gotFiles, _ := lastBody["filePaths"].([]any)
+	if len(gotFiles) != 2 || gotFiles[0] != f1 || gotFiles[1] != f2 || lastBody["text"] != "请查收" {
+		t.Fatalf("unexpected file payload: %+v", lastBody)
+	}
+	if !strings.Contains(out.String(), "附件=1") {
+		t.Fatalf("expected attachment count in CLI output, got %q", out.String())
+	}
+
+	// 2) File-only send (no text argument) succeeds.
+	out.Reset()
+	if err := runFriendSendCLI([]string{"--api", srv.URL, "泽丰", "--file", f1}, "", strings.NewReader(""), &out); err != nil {
+		t.Fatalf("file-only send failed: %v", err)
+	}
+	gotFiles, _ = lastBody["filePaths"].([]any)
+	if len(gotFiles) != 1 || gotFiles[0] != f1 || lastBody["text"] != "" {
+		t.Fatalf("unexpected file-only payload: %+v", lastBody)
+	}
+
+	// 3) Neither text nor files fails cleanly.
+	if err := runFriendSendCLI([]string{"--api", srv.URL, "泽丰"}, "", strings.NewReader(""), &out); err == nil {
+		t.Fatal("expected error when both text and --file are omitted")
+	}
+
+	for _, flag := range []string{"--file", "--file="} {
+		if err := runFriendSendCLI([]string{"--api", srv.URL, "泽丰", "hi", flag}, "", strings.NewReader(""), &out); err == nil {
+			t.Fatalf("%s without a path must fail before sending text", flag)
+		}
 	}
 }

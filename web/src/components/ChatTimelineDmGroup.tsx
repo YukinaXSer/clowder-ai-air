@@ -10,7 +10,7 @@ import { useI18n } from "../lib/i18n";
 import type { OpenWork } from "../ui/MessageWorkCard";
 import { RefreshSpinner } from "../ui/WorkingIndicator";
 import { useTimelineActions, useTimelineEnv } from "./ChatTimelineContext";
-import { formatTime } from "./ChatTimelineRowParts";
+import { formatTime, MessageAttachmentsStrip } from "./ChatTimelineRowParts";
 import { FriendPeerTopicChip, resolveDmGroupSummary } from "./FriendTimelineRows";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -40,6 +40,7 @@ function TimelineDmItem({
   alreadyResent,
   onOpenFile,
   onOpenWork,
+  onOpenLightbox,
   onFillComposer,
   onSelectTopic,
 }: {
@@ -53,6 +54,7 @@ function TimelineDmItem({
   alreadyResent: boolean;
   onOpenFile: (fileRef: string) => void;
   onOpenWork?: OpenWork;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onFillComposer: (text: string) => void;
   onSelectTopic?: (topicId: string) => void;
 }) {
@@ -102,6 +104,9 @@ function TimelineDmItem({
         friend: resendInfo.friendDeviceId,
         cat: resendInfo.targetCat,
         text: resendInfo.text,
+        ...(resendInfo.filePaths && resendInfo.filePaths.length > 0
+          ? { filePaths: resendInfo.filePaths }
+          : {}),
         threadId: resendInfo.threadId,
         topicId,
         agentId: resendInfo.agentId,
@@ -172,6 +177,14 @@ function TimelineDmItem({
           />
         </div>
       )}
+      {dm.attachments && dm.attachments.length > 0 && (
+        <MessageAttachmentsStrip
+          attachments={dm.attachments}
+          onOpenFile={onOpenFile}
+          onOpenLightbox={onOpenLightbox}
+          className="dm-item-atts"
+        />
+      )}
       {resendError && (
         <div className="dm-resend-error" role="status">
           {resendError}
@@ -226,6 +239,7 @@ export const TimelineDmGroupRow = memo(
                 alreadyResent={alreadyResent}
                 onOpenFile={actions.onOpenFile}
                 onOpenWork={actions.onOpenWork}
+                onOpenLightbox={actions.onOpenLightbox}
                 onFillComposer={actions.onFillComposer}
                 onSelectTopic={onSelectTopic}
               />

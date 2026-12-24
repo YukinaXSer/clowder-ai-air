@@ -2,24 +2,30 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/friends"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 const friendSendAction = "friend.send"
 
 type friendSendPayload struct {
-	FriendDeviceID string `json:"friendDeviceId"`
-	TargetCat      string `json:"targetCat"`
-	Text           string `json:"text"`
-	ThreadID       string `json:"threadId,omitempty"`
+	FriendDeviceID string   `json:"friendDeviceId"`
+	TargetCat      string   `json:"targetCat"`
+	Text           string   `json:"text"`
+	FileSHA256     []string `json:"fileSHA256,omitempty"`
+	FilePaths      []string `json:"filePaths,omitempty"`
+	ThreadID       string   `json:"threadId,omitempty"`
 }
 
 type friendSendHandler struct{ s *Server }
@@ -30,7 +36,7 @@ func (friendSendHandler) DefaultWakePolicy() store.ApprovalWakePolicy {
 	return store.ApprovalWakeOnReject
 }
 
-func (h friendSendHandler) Validate(_ context.Context, tp store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
+func (h friendSendHandler) Validate(ctx context.Context, tp store.Topic, raw json.RawMessage) (engine.ApprovalValidation, error) {
 	var p friendSendPayload
 	var result engine.ApprovalValidation
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -39,11 +45,22 @@ func (h friendSendHandler) Validate(_ context.Context, tp store.Topic, raw json.
 	p.Text = strings.TrimSpace(p.Text)
 	p.TargetCat = strings.TrimSpace(p.TargetCat)
 	p.ThreadID = strings.TrimSpace(p.ThreadID)
-	if p.Text == "" {
-		return result, errors.New("消息内容不能为空")
+	rawFiles := make([]string, 0, len(p.FilePaths))
+	for _, fp := range p.FilePaths {
+		if trimmed := strings.TrimSpace(fp); trimmed != "" {
+			rawFiles = append(rawFiles, trimmed)
+		}
 	}
-	if err := store.CheckMaxRunes("text", p.Text, store.MaxSummaryRunes); err != nil {
-		return result, err
+	if len(rawFiles) > friends.MaxFriendFilesPerMessage {
+		return result, friends.ErrTooManyFriendFiles
+	}
+	if p.Text == "" && len(rawFiles) == 0 {
+		return result, errors.New("消息内容和附件不能同时为空")
+	}
+	if p.Text != "" {
+		if err := store.CheckMaxRunes("text", p.Text, store.MaxSummaryRunes); err != nil {
+			return result, err
+		}
 	}
 	if h.s.remoteState.friends == nil {
 		return result, errors.New("friends manager unavailable")
@@ -52,6 +69,34 @@ func (h friendSendHandler) Validate(_ context.Context, tp store.Topic, raw json.
 	if !ok {
 		return result, friends.ErrFriendNotFound
 	}
+	p.FileSHA256 = nil
+	resolvedFiles := make([]string, 0, len(rawFiles))
+	fileLabels := make([]string, 0, len(rawFiles))
+	for _, fp := range rawFiles {
+		realPath, err := h.s.validateAgentFriendUploadPath(ctx, tp.ID, fp)
+		if err != nil {
+			return result, err
+		}
+		resolvedFiles = append(resolvedFiles, realPath)
+		src, err := os.Open(realPath)
+		if err != nil {
+			return result, err
+		}
+		digest := sha256.New()
+		size, err := io.Copy(digest, io.LimitReader(src, relay.DefaultMaxRoomFileBytes+1))
+		_ = src.Close()
+		if err != nil {
+			return result, err
+		}
+		if size > relay.DefaultMaxRoomFileBytes {
+			return result, relay.ErrRoomFileTooLarge
+		}
+		p.FileSHA256 = append(p.FileSHA256, fmt.Sprintf("%x", digest.Sum(nil)))
+		label := fmt.Sprintf("%s (%s)", friendAttachmentName(realPath), formatApprovalFileSize(size))
+		fileLabels = append(fileLabels, label)
+	}
+	p.FilePaths = resolvedFiles
+
 	resolvedThreadID, err := h.s.remoteState.friends.ResolveOutgoingThread(friends.SendRequest{
 		FriendDeviceID: f.DeviceID,
 		ThreadID:       p.ThreadID,
@@ -66,15 +111,39 @@ func (h friendSendHandler) Validate(_ context.Context, tp store.Topic, raw json.
 	if target == "" {
 		target = "默认接待猫"
 	}
-	result.Title = fmt.Sprintf("发送消息给「%s」", f.Name)
+	switch {
+	case len(fileLabels) > 0 && p.Text == "":
+		result.Title = fmt.Sprintf("发送 %d 个附件给「%s」", len(fileLabels), f.Name)
+	case len(fileLabels) > 0:
+		result.Title = fmt.Sprintf("发送消息及 %d 个附件给「%s」", len(fileLabels), f.Name)
+	default:
+		result.Title = fmt.Sprintf("发送消息给「%s」", f.Name)
+	}
 	result.OverrideMetadata = true
-	result.Preview = []store.ApprovalPreviewRow{
+	preview := []store.ApprovalPreviewRow{
 		{Label: "收件人", Value: f.Name + " · " + f.DeviceID},
 		{Label: "目标猫", Value: target},
-		{Label: "待发正文", Value: p.Text, Mono: true},
 	}
+	if p.Text != "" {
+		preview = append(preview, store.ApprovalPreviewRow{Label: "待发正文", Value: p.Text, Mono: true})
+	}
+	if len(fileLabels) > 0 {
+		preview = append(preview, store.ApprovalPreviewRow{Label: "待发附件", Value: strings.Join(fileLabels, "、"), Mono: true})
+	}
+	result.Preview = preview
 	result.NormalizedPayload, err = json.Marshal(p)
 	return result, err
+}
+
+func formatApprovalFileSize(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
 }
 
 func (h friendSendHandler) Execute(ctx context.Context, a store.Approval) (any, string, error) {
@@ -91,6 +160,20 @@ func (h friendSendHandler) Execute(ctx context.Context, a store.Approval) (any, 
 	}
 	if h.s.remoteState.friends == nil || p.FriendDeviceID == "" {
 		return nil, "", friends.ErrFriendNotFound
+	}
+	if len(p.FilePaths) > 0 {
+		if len(p.FileSHA256) != len(p.FilePaths) {
+			return nil, "", errors.New("缺少附件摘要，请重新提交审批")
+		}
+		revalidated := make([]string, 0, len(p.FilePaths))
+		for _, fp := range p.FilePaths {
+			realPath, err := h.s.validateAgentFriendUploadPath(ctx, tp.ID, fp)
+			if err != nil {
+				return nil, "", err
+			}
+			revalidated = append(revalidated, realPath)
+		}
+		p.FilePaths = revalidated
 	}
 	res, err := h.s.sendFriendMessage(ctx, p, tp.ID, a.AgentID, true)
 	if err != nil {
