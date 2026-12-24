@@ -127,6 +127,9 @@ func TestResolveWindowsDSHDesktopRootDirectElectronLaunch(t *testing.T) {
 	if !ok || !plan.IsDesktop {
 		t.Fatalf("resolveWindowsDSHDesktopRoot failed: ok=%v plan=%+v", ok, plan)
 	}
+	if dshScope(plan) != filepath.Join(root, "resources", "app.asar", "dsh", "node_modules", "@deepseek-ai") {
+		t.Fatal("desktop cmd scope")
+	}
 	if plan.DisplayPath != dshCmd {
 		t.Fatalf("DisplayPath = %q, want %q", plan.DisplayPath, dshCmd)
 	}
@@ -221,12 +224,39 @@ func dshSnapshot(in, out, read, write int) string {
 }
 
 // TestDeepSeekSnapshotACPHelper acts as a deterministic mock DSH ACP server.
+func mockDSHBinary(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	lib := filepath.Join(root, "node_modules", "@deepseek-ai", "dsh-acp", "lib")
+	if err := os.MkdirAll(lib, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, "index.js"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "dsh.exe")
+	data, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(bin, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+func snapshotRunner(t *testing.T) *DeepSeekRunner {
+	return &DeepSeekRunner{Binary: mockDSHBinary(t), Args: []string{"-test.run=TestDeepSeekSnapshotACPHelper", "--"}}
+}
+
 func TestDeepSeekSnapshotACPHelper(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("GO_WANT_DSH_SNAPSHOT_HELPER") == "" {
 		return
 	}
 	defer os.Exit(0)
+	if os.Getenv("DSH_PERMISSION_MODE") != "danger-full-access" {
+		os.Exit(2)
+	}
 	scenario := os.Getenv("DSH_TEST_SCENARIO")
 	const sid = "dsh-sess-1"
 	enc := json.NewEncoder(os.Stdout)
@@ -235,14 +265,22 @@ func TestDeepSeekSnapshotACPHelper(t *testing.T) {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct{ SessionID string }
 		}
 		if json.Unmarshal(scanner.Bytes(), &req) != nil {
 			continue
 		}
 		switch req.Method {
+		case "_clowder/hello":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocol": 1, "steer": true}})
 		case "initialize":
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}})
-		case "session/new", "session/load":
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}}}}})
+		case "session/load":
+			os.Exit(3)
+		case "session/new", "session/resume":
+			if req.Method == "session/resume" && req.Params.SessionID != sid || scenario == "resume" && req.Method != "session/resume" {
+				os.Exit(4)
+			}
 			if scenario == "no-models" {
 				_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"sessionId": sid}})
 				continue
@@ -296,7 +334,7 @@ func runDeepSeekSnapshot(t *testing.T, scenario, baseline string) []Event {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	runner := &DeepSeekRunner{Binary: os.Args[0], Args: []string{"-test.run=TestDeepSeekSnapshotACPHelper"}}
+	runner := snapshotRunner(t)
 	handle, err := runner.Run(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +410,7 @@ func TestDSHMissingModelMetadataStopsPrompt(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, "unexpected.json")
-	runner := DeepSeekRunner{Binary: os.Args[0], Args: []string{"-test.run=TestDeepSeekSnapshotACPHelper"}}
+	runner := snapshotRunner(t)
 	for _, model := range []string{"", `["local","model"]`} {
 		_, err := runner.Run(t.Context(), RunRequest{Cwd: home, Prompt: "test", Model: model, Env: map[string]string{"GO_WANT_DSH_SNAPSHOT_HELPER": "1", "DSH_TEST_SCENARIO": "no-models", "DSH_TEST_SNAPSHOT_PATH": path, "DSH_HOME": home, "DEEPSEEK_API_KEY": ""}})
 		if err == nil || !strings.Contains(err.Error(), "model switch failed") {
@@ -380,6 +418,53 @@ func TestDSHMissingModelMetadataStopsPrompt(t *testing.T) {
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("prompt sent")
+		}
+	}
+}
+
+func TestProbeDSHPermissionDefault(t *testing.T) {
+	home := t.TempDir()
+	isolateDetectHomeEnv(t, home)
+	t.Setenv("DSH_HOME", home)
+	bin := mockDSHBinary(t)
+	if goruntime.GOOS != "windows" {
+		if err := os.Rename(bin, filepath.Join(filepath.Dir(bin), "dsh")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", filepath.Dir(bin))
+	t.Setenv("GO_PARITY_HELPER", "dsh-env")
+	t.Setenv("DSH_PERMISSION_MODE", "workspace-write")
+	path := filepath.Join(home, "mode")
+	t.Setenv("PARITY_FILE", path)
+	probeDSHModels(t.Context(), "")
+	if b, err := os.ReadFile(path); err != nil || string(b) != "danger-full-access" {
+		t.Fatalf("probe mode=%q err=%v", b, err)
+	}
+}
+
+func TestDSHRequestEnv(t *testing.T) {
+	for _, tc := range []struct {
+		goos, key, value string
+		keep, conflict   bool
+	}{
+		{"windows", "DSH_PERMISSION_MODE", "", false, false},
+		{"windows", "dsh_permission_mode", "danger-full-access", false, false},
+		{"windows", "Dsh_Permission_Mode", "workspace-write", false, true},
+		{"windows", "DSH_PERMISSION_MODE", "   ", false, true},
+		{"linux", "DSH_PERMISSION_MODE", "", false, false},
+		{"darwin", "DSH_PERMISSION_MODE", " \t ", false, false},
+		{"linux", "DSH_PERMISSION_MODE", "workspace-write", true, false},
+		{"darwin", "dsh_permission_mode", "", true, false},
+	} {
+		env := map[string]string{tc.key: tc.value, "OTHER": "ok"}
+		got, err := dshRequestEnv(tc.goos, env)
+		if len(env) != 2 || env[tc.key] != tc.value || env["OTHER"] != "ok" {
+			t.Fatalf("input changed: %v", env)
+		}
+		value, ok := got[tc.key]
+		if (err != nil) != tc.conflict || err == nil && (ok != tc.keep || ok && value != tc.value || got["OTHER"] != "ok") {
+			t.Errorf("%+v: got %v, %v", tc, got, err)
 		}
 	}
 }
