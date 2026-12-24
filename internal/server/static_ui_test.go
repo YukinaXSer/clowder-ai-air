@@ -105,6 +105,35 @@ func TestStaticUIHandlerServesAssetsAndSPAFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy family avatar .png falls back to .webp", func(t *testing.T) {
+		webpBytes := []byte("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00")
+		subWithAvatar := fstest.MapFS{
+			"index.html":               {Data: []byte("<!doctype html>")},
+			"avatars/family/opus.webp": {Data: webpBytes},
+		}
+		ah := newStaticUIHandler(subWithAvatar)
+
+		req := httptest.NewRequest(http.MethodGet, "/avatars/family/opus.png", nil)
+		rec := httptest.NewRecorder()
+		ah.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/webp") {
+			t.Fatalf("Content-Type = %q, want image/webp", ct)
+		}
+		if rec.Body.String() != string(webpBytes) {
+			t.Fatalf("body mismatch for webp fallback")
+		}
+
+		// Missing avatar still returns 404 (not index.html).
+		miss := httptest.NewRecorder()
+		ah.ServeHTTP(miss, httptest.NewRequest(http.MethodGet, "/avatars/family/missing.png", nil))
+		if miss.Code != http.StatusNotFound {
+			t.Fatalf("missing avatar status = %d, want 404", miss.Code)
+		}
+	})
+
 	t.Run("unknown api route returns 404 json", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/nope", nil)
 		rec := httptest.NewRecorder()

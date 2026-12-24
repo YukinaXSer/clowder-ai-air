@@ -252,9 +252,14 @@ func TestLegacyBuiltinAvatarsAndAirFamilyWhitelist(t *testing.T) {
 		t.Fatal("expected approx flags on gpt52.png and codex_box.png")
 	}
 	// Direct Air family avatar selected by user (not in legacy template map) must resolve as builtin.
-	mapped, status, _ := resolveCatAvatar(Source{}, "/avatars/family/opus.png")
-	if mapped != "/avatars/family/opus.png" || status != AvatarStatusBuiltin {
-		t.Fatalf("expected /avatars/family/opus.png to resolve as builtin, got mapped=%q status=%q", mapped, status)
+	mapped, status, _ := resolveCatAvatar(Source{}, "/avatars/family/opus.webp")
+	if mapped != "/avatars/family/opus.webp" || status != AvatarStatusBuiltin {
+		t.Fatalf("expected /avatars/family/opus.webp to resolve as builtin, got mapped=%q status=%q", mapped, status)
+	}
+	// Legacy .png family avatar path maps transparently to its .webp asset.
+	mapped, status, _ = resolveCatAvatar(Source{}, "/avatars/family/opus.png")
+	if mapped != "/avatars/family/opus.webp" || status != AvatarStatusBuiltin {
+		t.Fatalf("expected legacy /avatars/family/opus.png to map to .webp builtin, got mapped=%q status=%q", mapped, status)
 	}
 }
 
@@ -426,7 +431,7 @@ func TestPrepareCatAvatarResizeWebPAndCanon(t *testing.T) {
 		t.Fatal("expected corrupted webp to fail validation")
 	}
 	famPrep, err := PrepareCatAvatar(root, "fam")
-	if err != nil || famPrep.Status != AvatarStatusBuiltin || famPrep.DataURL != "/avatars/family/opus.png" {
+	if err != nil || famPrep.Status != AvatarStatusBuiltin || famPrep.DataURL != "/avatars/family/opus.webp" {
 		t.Fatalf("unexpected Air family avatar prep: err=%v prep=%+v", err, famPrep)
 	}
 	cnPrep, err := PrepareCatAvatar(root, "cn")

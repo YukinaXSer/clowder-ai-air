@@ -88,6 +88,19 @@ func TestNsisInstallClearsMandatoryIntegrity(t *testing.T) {
 	}
 }
 
+func TestNsisUsesSolidLZMACompression(t *testing.T) {
+	srcBytes, err := os.ReadFile(filepath.Join("..", "..", "build", "desktop", "windows", "nsis", "project.nsi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(srcBytes)
+	for _, want := range []string{"SetCompressor /SOLID lzma", "SetCompressorDictSize 64"} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("NSIS install script missing %q", want)
+		}
+	}
+}
+
 func buildDesktopZip(t *testing.T, desktop, cli string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "Clowder-AI_windows_amd64.zip")

@@ -44,7 +44,7 @@ const CLOWDER_AI_CANONICAL_IDS = [
   "opencode",
 ];
 
-test("family avatar catalog includes every canonical clowder-ai avatar with valid PNG assets", () => {
+test("family avatar catalog includes every canonical clowder-ai avatar with valid WebP assets", () => {
   const ids = new Set<string>();
   const srcs = new Set<string>();
 
@@ -61,17 +61,18 @@ test("family avatar catalog includes every canonical clowder-ai avatar with vali
       ids.add(item.id);
       srcs.add(item.src);
 
-      assert.match(item.src, /^\/avatars\/family\/[a-z0-9-]+\.png$/);
+      assert.match(item.src, /^\/avatars\/family\/[a-z0-9-]+\.webp$/);
       assert.ok(item.label.trim().length > 0, `avatar ${item.id} missing zh label`);
       assert.ok(item.labelEn.trim().length > 0, `avatar ${item.id} missing en label`);
       assert.equal(localizeFamilyAvatarLabel(item, "zh-CN"), item.label);
       assert.equal(localizeFamilyAvatarLabel(item, "en"), item.labelEn);
 
       const diskPath = path.join(publicDir, item.src.replace(/^\/+/, ""));
-      assert.ok(fs.existsSync(diskPath), `missing PNG asset on disk: ${diskPath}`);
+      assert.ok(fs.existsSync(diskPath), `missing WebP asset on disk: ${diskPath}`);
       const bytes = fs.readFileSync(diskPath);
-      assert.ok(bytes.length > 0, `empty PNG asset: ${diskPath}`);
-      assert.equal(bytes.subarray(1, 4).toString("ascii"), "PNG", `invalid PNG header: ${diskPath}`);
+      assert.ok(bytes.length > 12, `empty WebP asset: ${diskPath}`);
+      assert.equal(bytes.subarray(0, 4).toString("ascii"), "RIFF", `invalid RIFF header: ${diskPath}`);
+      assert.equal(bytes.subarray(8, 12).toString("ascii"), "WEBP", `invalid WEBP header: ${diskPath}`);
     }
   }
 
@@ -81,14 +82,18 @@ test("family avatar catalog includes every canonical clowder-ai avatar with vali
   }
 });
 
-test("getInitialAvatarGroup selects family tab for family avatars and builtin otherwise", () => {
+test("getInitialAvatarGroup selects family tab for current .webp and legacy .png family avatars", () => {
+  assert.equal(isFamilyAvatar("/avatars/family/opus55.webp"), true);
+  assert.equal(isFamilyAvatar("/avatars/family/codex.webp"), true);
   assert.equal(isFamilyAvatar("/avatars/family/opus55.png"), true);
   assert.equal(isFamilyAvatar("/avatars/family/codex.png"), true);
+  assert.equal(isFamilyAvatar("/avatars/family/nonexistent.png"), false);
   assert.equal(isFamilyAvatar("/avatars/cats/claude.jpg"), false);
   assert.equal(isFamilyAvatar(""), false);
   assert.equal(isFamilyAvatar("glyph:"), false);
   assert.equal(isFamilyAvatar("data:image/webp;base64,abc"), false);
 
+  assert.equal(getInitialAvatarGroup("/avatars/family/opus55.webp"), "family");
   assert.equal(getInitialAvatarGroup("/avatars/family/opus55.png"), "family");
   assert.equal(getInitialAvatarGroup("/avatars/family/codex61-sol.png"), "family");
   assert.equal(getInitialAvatarGroup("/avatars/cats/claude.jpg"), "builtin");
@@ -109,10 +114,11 @@ test("role avatars and the original Finn logo open in their family groups", () =
     const group = FAMILY_AVATAR_SUBGROUPS.find((entry) => entry.id === groupId);
     assert.ok(group, groupId);
     for (const id of ids) {
-      const src = `/avatars/family/${id}.png`;
+      const src = `/avatars/family/${id}.webp`;
       assert.equal(group.items.find((item) => item.id === id)?.src, src);
       assert.equal(isFamilyAvatar(src), true);
       assert.equal(getInitialAvatarGroup(src), "family");
+      assert.equal(isFamilyAvatar(`/avatars/family/${id}.png`), true);
     }
   }
 });

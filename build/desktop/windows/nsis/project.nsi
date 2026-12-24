@@ -1,5 +1,10 @@
 ﻿Unicode true
 
+; Solid LZMA with a 64 MB dictionary deduplicates shared Go runtime/SQLite/webdist
+; blocks across clowder-desktop.exe and clowder.exe (~45 MB -> ~21 MB installer).
+SetCompressor /SOLID lzma
+SetCompressorDictSize 64
+
 !define INFO_PROJECTNAME    "Clowder-AI"
 !define INFO_COMPANYNAME    "Clowder AI"
 !define INFO_PRODUCTNAME    "Clowder AI"

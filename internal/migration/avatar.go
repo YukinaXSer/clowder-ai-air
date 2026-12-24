@@ -42,88 +42,88 @@ type avatarMapping struct {
 }
 
 // LegacyBuiltinAvatars maps all 25 unique built-in avatar paths from legacy cat-template.json
-// to Air's bundled /avatars/family/*.png assets.
+// to Air's bundled /avatars/family/*.webp assets.
 var LegacyBuiltinAvatars = map[string]avatarMapping{
 	// 8 direct /avatars/family/*.png assets
-	"/avatars/family/antigravity.png": {Target: "/avatars/family/antigravity.png"},
-	"/avatars/family/codex61-sol.png": {Target: "/avatars/family/codex61-sol.png"},
-	"/avatars/family/dsh.png":         {Target: "/avatars/family/dsh.png"},
-	"/avatars/family/gemini38.png":    {Target: "/avatars/family/gemini38.png"},
-	"/avatars/family/glm52.png":       {Target: "/avatars/family/glm52.png"},
-	"/avatars/family/kimi.png":        {Target: "/avatars/family/kimi.png"},
-	"/avatars/family/opencode.png":    {Target: "/avatars/family/opencode.png"},
-	"/avatars/family/opus55.png":      {Target: "/avatars/family/opus55.png"},
+	"/avatars/family/antigravity.png": {Target: "/avatars/family/antigravity.webp"},
+	"/avatars/family/codex61-sol.png": {Target: "/avatars/family/codex61-sol.webp"},
+	"/avatars/family/dsh.png":         {Target: "/avatars/family/dsh.webp"},
+	"/avatars/family/gemini38.png":    {Target: "/avatars/family/gemini38.webp"},
+	"/avatars/family/glm52.png":       {Target: "/avatars/family/glm52.webp"},
+	"/avatars/family/kimi.png":        {Target: "/avatars/family/kimi.webp"},
+	"/avatars/family/opencode.png":    {Target: "/avatars/family/opencode.webp"},
+	"/avatars/family/opus55.png":      {Target: "/avatars/family/opus55.webp"},
 
-	// 14 legacy root paths -> /avatars/family/*.png
-	"/avatars/antig-opus.png":  {Target: "/avatars/family/antig-opus.png"},
-	"/avatars/antigravity.png": {Target: "/avatars/family/antigravity.png"},
-	"/avatars/codex.png":       {Target: "/avatars/family/codex.png"},
-	"/avatars/gemini.png":      {Target: "/avatars/family/gemini.png"},
-	"/avatars/gemini25.png":    {Target: "/avatars/family/gemini25.png"},
-	"/avatars/glm52.png":       {Target: "/avatars/family/glm52.png"},
-	"/avatars/gpt-pro.png":     {Target: "/avatars/family/gpt-pro.png"},
-	"/avatars/keeper.png":      {Target: "/avatars/family/keeper.png"},
-	"/avatars/kimi.png":        {Target: "/avatars/family/kimi.png"},
-	"/avatars/opencode.png":    {Target: "/avatars/family/opencode.png"},
-	"/avatars/opus.png":        {Target: "/avatars/family/opus.png"},
-	"/avatars/opus-45.png":     {Target: "/avatars/family/opus-45.png"},
-	"/avatars/opus-47.png":     {Target: "/avatars/family/opus-47.png"},
-	"/avatars/sonnet.png":      {Target: "/avatars/family/sonnet.png"},
+	// 14 legacy root paths -> /avatars/family/*.webp
+	"/avatars/antig-opus.png":  {Target: "/avatars/family/antig-opus.webp"},
+	"/avatars/antigravity.png": {Target: "/avatars/family/antigravity.webp"},
+	"/avatars/codex.png":       {Target: "/avatars/family/codex.webp"},
+	"/avatars/gemini.png":      {Target: "/avatars/family/gemini.webp"},
+	"/avatars/gemini25.png":    {Target: "/avatars/family/gemini25.webp"},
+	"/avatars/glm52.png":       {Target: "/avatars/family/glm52.webp"},
+	"/avatars/gpt-pro.png":     {Target: "/avatars/family/gpt-pro.webp"},
+	"/avatars/keeper.png":      {Target: "/avatars/family/keeper.webp"},
+	"/avatars/kimi.png":        {Target: "/avatars/family/kimi.webp"},
+	"/avatars/opencode.png":    {Target: "/avatars/family/opencode.webp"},
+	"/avatars/opus.png":        {Target: "/avatars/family/opus.webp"},
+	"/avatars/opus-45.png":     {Target: "/avatars/family/opus-45.webp"},
+	"/avatars/opus-47.png":     {Target: "/avatars/family/opus-47.webp"},
+	"/avatars/sonnet.png":      {Target: "/avatars/family/sonnet.webp"},
 
 	// 3 special mappings
-	"/avatars/claude-fable-5.png":          {Target: "/avatars/family/fable-5.png"},
-	"/avatars/sliced-finial/codex_box.png": {Target: "/avatars/family/spark.png", Approx: true},
-	"/avatars/gpt52.png":                   {Target: "/avatars/family/codex.png", Approx: true},
+	"/avatars/claude-fable-5.png":          {Target: "/avatars/family/fable-5.webp"},
+	"/avatars/sliced-finial/codex_box.png": {Target: "/avatars/family/spark.webp", Approx: true},
+	"/avatars/gpt52.png":                   {Target: "/avatars/family/codex.webp", Approx: true},
 }
 
-// airFamilyAvatars whitelists all bundled /avatars/family/*.png assets in Air so
+// airFamilyAvatars whitelists all bundled /avatars/family/*.webp assets in Air so
 // user-selected family avatars are recognized as valid built-ins instead of unknown.
 var airFamilyAvatars = toSet([]string{
-	"/avatars/family/antig-opus.png",
-	"/avatars/family/antigravity.png",
-	"/avatars/family/claude-se.png",
-	"/avatars/family/clover-pm.png",
-	"/avatars/family/clover-rd.png",
-	"/avatars/family/clover-ux.png",
-	"/avatars/family/codex-astra.png",
-	"/avatars/family/codex-kawaii.png",
-	"/avatars/family/codex-liquid.png",
-	"/avatars/family/codex-luna.png",
-	"/avatars/family/codex-sol.png",
-	"/avatars/family/codex-terra.png",
-	"/avatars/family/codex.png",
-	"/avatars/family/codex6-luna.png",
-	"/avatars/family/codex6-sol.png",
-	"/avatars/family/codex61-sol.png",
-	"/avatars/family/dsh-official.png",
-	"/avatars/family/dsh-pm.png",
-	"/avatars/family/dsh-rd.png",
-	"/avatars/family/dsh-se.png",
-	"/avatars/family/dsh-ux.png",
-	"/avatars/family/dsh.png",
-	"/avatars/family/fable-5.png",
-	"/avatars/family/gemini-kawaii.png",
-	"/avatars/family/gemini.png",
-	"/avatars/family/gemini25.png",
-	"/avatars/family/gemini38.png",
-	"/avatars/family/glm52.png",
-	"/avatars/family/gpt-pro.png",
-	"/avatars/family/inky-rd.png",
-	"/avatars/family/inky-se.png",
-	"/avatars/family/inky-ux.png",
-	"/avatars/family/keeper.png",
-	"/avatars/family/kimi.png",
-	"/avatars/family/opencode.png",
-	"/avatars/family/opus-45.png",
-	"/avatars/family/opus-47.png",
-	"/avatars/family/opus-kawaii.png",
-	"/avatars/family/opus.png",
-	"/avatars/family/opus5.png",
-	"/avatars/family/opus55.png",
-	"/avatars/family/pi-se.png",
-	"/avatars/family/sonnet.png",
-	"/avatars/family/spark.png",
-	"/avatars/family/swe-rd.png",
+	"/avatars/family/antig-opus.webp",
+	"/avatars/family/antigravity.webp",
+	"/avatars/family/claude-se.webp",
+	"/avatars/family/clover-pm.webp",
+	"/avatars/family/clover-rd.webp",
+	"/avatars/family/clover-ux.webp",
+	"/avatars/family/codex-astra.webp",
+	"/avatars/family/codex-kawaii.webp",
+	"/avatars/family/codex-liquid.webp",
+	"/avatars/family/codex-luna.webp",
+	"/avatars/family/codex-sol.webp",
+	"/avatars/family/codex-terra.webp",
+	"/avatars/family/codex.webp",
+	"/avatars/family/codex6-luna.webp",
+	"/avatars/family/codex6-sol.webp",
+	"/avatars/family/codex61-sol.webp",
+	"/avatars/family/dsh-official.webp",
+	"/avatars/family/dsh-pm.webp",
+	"/avatars/family/dsh-rd.webp",
+	"/avatars/family/dsh-se.webp",
+	"/avatars/family/dsh-ux.webp",
+	"/avatars/family/dsh.webp",
+	"/avatars/family/fable-5.webp",
+	"/avatars/family/gemini-kawaii.webp",
+	"/avatars/family/gemini.webp",
+	"/avatars/family/gemini25.webp",
+	"/avatars/family/gemini38.webp",
+	"/avatars/family/glm52.webp",
+	"/avatars/family/gpt-pro.webp",
+	"/avatars/family/inky-rd.webp",
+	"/avatars/family/inky-se.webp",
+	"/avatars/family/inky-ux.webp",
+	"/avatars/family/keeper.webp",
+	"/avatars/family/kimi.webp",
+	"/avatars/family/opencode.webp",
+	"/avatars/family/opus-45.webp",
+	"/avatars/family/opus-47.webp",
+	"/avatars/family/opus-kawaii.webp",
+	"/avatars/family/opus.webp",
+	"/avatars/family/opus5.webp",
+	"/avatars/family/opus55.webp",
+	"/avatars/family/pi-se.webp",
+	"/avatars/family/sonnet.webp",
+	"/avatars/family/spark.webp",
+	"/avatars/family/swe-rd.webp",
 })
 
 var (
@@ -139,6 +139,18 @@ func RedactDataURLs(s string) string {
 	})
 }
 
+func resolveAirFamilyAvatar(raw string) (string, bool) {
+	if airFamilyAvatars[raw] {
+		return raw, true
+	}
+	if strings.HasPrefix(raw, "/avatars/family/") && strings.HasSuffix(raw, ".png") {
+		if webp := strings.TrimSuffix(raw, ".png") + ".webp"; airFamilyAvatars[webp] {
+			return webp, true
+		}
+	}
+	return "", false
+}
+
 func resolveCatAvatar(s Source, raw string) (mapped, status, hint string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -150,8 +162,8 @@ func resolveCatAvatar(s Source, raw string) (mapped, status, hint string) {
 		}
 		return m.Target, AvatarStatusBuiltin, ""
 	}
-	if airFamilyAvatars[raw] {
-		return raw, AvatarStatusBuiltin, ""
+	if family, ok := resolveAirFamilyAvatar(raw); ok {
+		return family, AvatarStatusBuiltin, ""
 	}
 	if canonAvatarRe.MatchString(raw) {
 		return "", AvatarStatusCanon, "Canon 资产库头像需在设置 → 成员中手动补传"
@@ -267,11 +279,11 @@ func PrepareCatAvatar(sourceDir, catID string) (PreparedAvatar, error) {
 			Bytes:   len(m.Target),
 		}, nil
 	}
-	if airFamilyAvatars[raw] {
+	if family, ok := resolveAirFamilyAvatar(raw); ok {
 		return PreparedAvatar{
-			DataURL: raw,
+			DataURL: family,
 			Status:  AvatarStatusBuiltin,
-			Bytes:   len(raw),
+			Bytes:   len(family),
 		}, nil
 	}
 	filename := filepath.Base(raw)

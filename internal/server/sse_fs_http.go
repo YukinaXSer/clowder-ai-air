@@ -523,6 +523,11 @@ func newStaticUIHandler(sub fs.FS) http.Handler {
 		info, err := fs.Stat(sub, reqPath)
 		serveIndex := reqPath == "index.html"
 		if err != nil || info.IsDir() {
+			if fallbackPath, ok := familyAvatarWebPFallback(sub, reqPath); ok {
+				r.URL.Path = "/" + fallbackPath
+				fileServer.ServeHTTP(w, r)
+				return
+			}
 			if isStaticAssetRequest(reqPath) {
 				w.Header().Set("Cache-Control", "no-store")
 				http.NotFound(w, r)
@@ -536,6 +541,20 @@ func newStaticUIHandler(sub fs.FS) http.Handler {
 		}
 		fileServer.ServeHTTP(w, r)
 	})
+}
+
+// familyAvatarWebPFallback transparently maps legacy /avatars/family/<id>.png
+// URLs persisted in older databases to their current .webp assets.
+func familyAvatarWebPFallback(sub fs.FS, reqPath string) (string, bool) {
+	if !strings.HasPrefix(reqPath, "avatars/family/") || !strings.HasSuffix(reqPath, ".png") {
+		return "", false
+	}
+	candidate := strings.TrimSuffix(reqPath, ".png") + ".webp"
+	info, err := fs.Stat(sub, candidate)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return candidate, true
 }
 
 // staticAssetPath normalizes a URL path into an io/fs-compatible POSIX relative path.
